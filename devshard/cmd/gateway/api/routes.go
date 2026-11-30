@@ -322,45 +322,6 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request, escrowPin string) 
 	s.offerToCache(r.Context(), key, entry, cacheRefusal, requestID, normalized.Model)
 }
 
-// servedBy stamps the entry with what the cache's invalidation reads: the winning nonce, its participant and the generation the race began in.
-func servedBy(entry cachedResponse, outcome engine.RaceOutcome, generation uint64) (cachedResponse, string) {
-	entry.nonce = outcome.WinnerNonce
-	entry.generation = generation
-	if winner := outcome.Winner(); winner != nil {
-		if winner.Suspicious {
-			return cachedResponse{}, cacheRefusedInvalidated
-		}
-		entry.participant = winner.Participant
-	}
-	return entry, filters.CacheStorable
-}
-
-func (s *Server) offerToCache(ctx context.Context, key cacheKey, entry cachedResponse, refusal, requestID, model string) {
-	if refusal == filters.CacheStorable {
-		refusal = s.cache.put(key, entry, s.now())
-	}
-	s.countCacheResult(model, refusal)
-	if refusal == filters.CacheRefusedUnfinished {
-		s.events.ReplyNotCached(journal.RequestLine{RequestID: requestID, TraceID: traceIDOf(ctx), Model: model, EscrowID: entry.escrowID})
-	}
-}
-
-func (s *Server) finishReplay(ctx context.Context, requestID, model, apiKeyID, escrowID string, stream bool, written int64, prompt requestPrompt) {
-	hitCount := prompt.countSoFar()
-	s.events.RequestFinished(journal.RequestLine{
-		RequestID: requestID, TraceID: traceIDOf(ctx), Model: model, APIKeyID: apiKeyID, EscrowID: escrowID,
-		ClientStream: stream, Bytes: written, CacheHit: true,
-		Outcome: engine.RaceOutcome{InputTokens: hitCount.tokens, InputTokensSource: hitCount.source},
-	})
-}
-
-func (s *Server) countCacheResult(model, refusal string) {
-	if s.cacheResults == nil {
-		return
-	}
-	s.cacheResults.CacheResult(model, cmp.Or(refusal, cacheResultStored))
-}
-
 func (s *Server) servedModelVocabulary(model string) int {
 	if s.stopTokenVocabulary == nil || !s.escrows.Serves(model) {
 		return filters.VocabularySizeUnknown
@@ -501,37 +462,4 @@ func (s *Server) race(w http.ResponseWriter, r *http.Request, identity credentia
 		return outcome, client.rewriteFailure()
 	}
 	return outcome, cmp.Or(closeErr, client.replayRefusal())
-}
-
-func affinityKey(r *http.Request, identity credentials, normalized filters.Result) affinity.Key {
-	if !identity.apiKey && !identity.admin {
-		return affinity.NoKey
-	}
-	bearer, _ := bearerKey(r.Header.Get("Authorization"))
-	return affinity.KeyFor(bearer, normalized.Model, normalized.Affinity.PromptCacheKey, normalized.Affinity.LeadingMessages)
-}
-
-type conversation struct {
-	lookup affinity.Key
-	digest affinity.Key
-	issued string
-}
-
-func (s *Server) conversation(r *http.Request, identity credentials, normalized filters.Result) conversation {
-	lookup := affinityKey(r, identity, normalized)
-	if lookup == affinity.NoKey || normalized.Affinity.PromptCacheKey != filters.NoPromptCacheKey {
-		return conversation{lookup: lookup, digest: lookup, issued: affinity.NoSession}
-	}
-	issued := s.issuedSession(lookup)
-	bearer, _ := bearerKey(r.Header.Get("Authorization"))
-	return conversation{lookup: lookup, digest: affinity.KeyFor(bearer, normalized.Model, issued, nil), issued: issued}
-}
-
-func (s *Server) issuedSession(lookup affinity.Key) string {
-	if s.issuedSessions != nil {
-		if issued := s.issuedSessions.Session(lookup); issued != affinity.NoSession {
-			return issued
-		}
-	}
-	return affinity.NewSession()
 }
