@@ -15,7 +15,7 @@ func weightedCapsCapacity(hostRoom TokenCost) ModelCapacity {
 }
 
 // Test flow:
-//  1. Ask a limiter for the caps of five capacities that differ in configured caps, weight earned, host room and scale factor.
+//  1. Ask a limiter for the caps of six capacities that differ in configured caps, weight earned, host room and scale factor.
 //  2. Assert each side names the term that sets it: the configured cap, the scaled cap, the weight, the host windows or nothing.
 func TestCapsNameTheTermThatSetsEachLimit(t *testing.T) {
 	t.Parallel()
