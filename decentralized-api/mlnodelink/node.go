@@ -1,0 +1,486 @@
+package mlnodelink
+
+import (
+	"context"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"common/logging"
+	"decentralized-api/mlnodelink/mlnodeapi"
+	"github.com/productscience/inference/x/inference/types"
+)
+
+// nodeDeps is what every node shares.
+type nodeDeps struct {
+	cfg       Config
+	restarts  *restartTracker
+	ledger    *validationLedger
+	events    *hub
+	fleetSize func() int
+	transport *mlnodeapi.Transports
+}
+
+type capabilityReading struct {
+	value  bool
+	known  bool
+	readAt time.Time
+}
+
+// capabilityAt returns the capability as of now: a reading older than [capabilityMaxAge] fails closed.
+func capabilityAt(c capabilityReading, now time.Time) Capability {
+	switch {
+	case !c.known, now.Sub(c.readAt) > capabilityMaxAge:
+		return CapabilityUnknown
+	case c.value:
+		return CapabilityYes
+	default:
+		return CapabilityNo
+	}
+}
+
+// nodeView is what routing reads without a lock.
+type nodeView struct {
+	status        Status
+	capability    capabilityReading
+	maxConcurrent int
+}
+
+// noActionError is the last action error of a node whose last action succeeded.
+const noActionError = ""
+
+// node runs one ML node: probes it, keeps its verdict and plans and runs actions. Its mutex guards every field except view.
+type node struct {
+	deps *nodeDeps
+	view atomic.Pointer[nodeView]
+	// kick wakes the serving probe loop when vLLM starts being expected to serve.
+	kick chan struct{}
+
+	mutex         sync.Mutex
+	spec          Spec
+	client        *mlnodeapi.Client
+	runCtx        context.Context
+	stopped       bool
+	stopRun       context.CancelFunc
+	loops         sync.WaitGroup
+	generation    uint64
+	verdict       verdict
+	progress      nodeProgress
+	observed      Mode
+	pocStatus     string
+	version       string
+	loadedModel   string
+	capability    capabilityReading
+	acting        ActionKind
+	cancelAction  context.CancelFunc
+	retryAfter    time.Time
+	actionEndedAt time.Time
+	awaitingState bool
+	lastActionErr string
+	published     Status
+	// lastTrafficOK is when a real request last succeeded.
+	lastTrafficOK time.Time
+	// lastServingProbe is when a serving probe last started.
+	lastServingProbe time.Time
+}
+
+func newNode(spec Spec, deps *nodeDeps) *node {
+	n := &node{deps: deps, spec: spec, client: mlnodeapi.New(spec.Endpoint, deps.transport), kick: make(chan struct{}, 1)}
+	n.mutex.Lock()
+	defer n.mutex.Unlock()
+	n.publishLocked(time.Now())
+	return n
+}
+
+// start launches the probe loops. Until then the node only follows what is fed to it.
+func (n *node) start(ctx context.Context) {
+	n.mutex.Lock()
+	defer n.mutex.Unlock()
+	n.runCtx, n.stopRun = context.WithCancel(ctx)
+	runCtx := n.runCtx
+	n.loops.Go(func() { n.probeLoop(runCtx, planeControl) })
+	n.loops.Go(func() { n.probeLoop(runCtx, planeServing) })
+	n.maybeActLocked(time.Now())
+}
+
+// stop ends the node's loops and cancels its action.
+func (n *node) stop() {
+	n.mutex.Lock()
+	defer n.mutex.Unlock()
+	n.stopped = true
+	if n.stopRun != nil {
+		n.stopRun()
+	}
+}
+
+// wait blocks until the loops and actions have ended, which happens once the context given to start ends.
+func (n *node) wait() {
+	n.loops.Wait()
+}
+
+func (n *node) setSpec(spec Spec) {
+	n.mutex.Lock()
+	defer n.mutex.Unlock()
+	wasServing := n.servesVLLMLocked()
+	endpointChanged := spec.Endpoint != n.spec.Endpoint
+	desiredChanged := !spec.Desired.equal(n.spec.Desired)
+	// A running restart redeploys this deployment, so it stays valid while vLLM stays wanted.
+	keepsRestart := n.acting == ActionRestart && !endpointChanged && spec.Desired.Mode.runsVLLM() && sameDeployment(spec.Desired.Deployment, n.spec.Desired.Deployment)
+	n.spec = spec
+	if endpointChanged {
+		n.client = mlnodeapi.New(spec.Endpoint, n.deps.transport)
+		n.setVerdictLocked(verdict{})
+		n.observed = ModeUnknown
+		n.pocStatus = pocStatusUnknown
+		n.capability = capabilityReading{}
+		n.progress = nodeProgress{}
+		n.lastTrafficOK = time.Time{}
+		n.lastServingProbe = time.Time{}
+	}
+	if endpointChanged || desiredChanged {
+		n.retryAfter = time.Time{}
+		n.awaitingState = false
+		n.lastActionErr = noActionError
+		if !keepsRestart {
+			n.generation++
+			if n.cancelAction != nil {
+				n.cancelAction()
+			}
+		}
+	}
+	now := time.Now()
+	if desiredChanged && n.progress.RestartPending && !spec.Desired.Mode.runsVLLM() {
+		n.setVerdictLocked(restartCancelled(n.verdict, now))
+	}
+	n.kickServingLocked(wasServing)
+	n.publishLocked(now)
+	n.maybeActLocked(now)
+}
+
+func (n *node) probeLoop(ctx context.Context, plane plane) {
+	var kick <-chan struct{}
+	if plane == planeServing {
+		kick = n.kick
+	}
+	for {
+		n.probeOnce(ctx, plane)
+		timer := time.NewTimer(n.probeInterval())
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-kick:
+			timer.Stop()
+		case <-timer.C:
+		}
+	}
+}
+
+func (n *node) servesVLLMLocked() bool {
+	return n.spec.Desired.Mode.runsVLLM() && n.observed == ModeInference
+}
+
+// kickServingLocked starts a serving probe at once when vLLM becomes expected to serve.
+func (n *node) kickServingLocked(wasServing bool) {
+	if !wasServing && n.servesVLLMLocked() {
+		select {
+		case n.kick <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (n *node) probeInterval() time.Duration {
+	n.mutex.Lock()
+	defer n.mutex.Unlock()
+	switch n.verdict.Health {
+	case HealthOK, HealthDown:
+		return n.deps.cfg.ProbeInterval
+	default:
+		return suspectProbeInterval
+	}
+}
+
+func (n *node) probeOnce(ctx context.Context, plane plane) {
+	n.mutex.Lock()
+	client := n.client
+	now := time.Now()
+	shouldProbeServing := n.conditionsLocked(now).ServesVLLM && !n.trafficProvesServingLocked(now)
+	if shouldProbeServing {
+		n.lastServingProbe = now
+	}
+	previousPoCStatus, afterAction := n.pocStatus, n.awaitingState
+	n.mutex.Unlock()
+
+	var obs observation
+	switch {
+	case plane == planeControl:
+		obs = probeControl(ctx, client, n.deps.cfg.ControlTimeout, previousPoCStatus, afterAction)
+	case shouldProbeServing:
+		obs = probeServing(ctx, client, n.deps.cfg.ServingTimeout)
+	default:
+		return
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	n.mutex.Lock()
+	defer n.mutex.Unlock()
+	if client == n.client && !n.stopped {
+		n.applyLocked(obs)
+	}
+}
+
+// trafficProvesServingLocked reports whether a healthy node serves real requests, which makes a serving probe redundant.
+// Any other health keeps probing, because only a probe confirms a node coming back; one failed request already makes the node Suspect.
+// A probe still runs once per [servingProbeMaxGap], because a request can succeed while /health fails.
+func (n *node) trafficProvesServingLocked(now time.Time) bool {
+	return n.verdict.Health == HealthOK && now.Sub(n.lastTrafficOK) < n.deps.cfg.ProbeInterval && now.Sub(n.lastServingProbe) < servingProbeMaxGap
+}
+
+// reportOutcome feeds the result of a real inference request.
+func (n *node) reportOutcome(o Outcome) {
+	n.mutex.Lock()
+	defer n.mutex.Unlock()
+	if n.stopped {
+		return
+	}
+	obs := o.observation()
+	if obs.OK {
+		n.lastTrafficOK = o.At
+	}
+	n.applyLocked(obs)
+}
+
+// refresh re-evaluates the node without new evidence: a hold may have ended or a count changed.
+func (n *node) refresh(extra ...EventKind) {
+	n.mutex.Lock()
+	defer n.mutex.Unlock()
+	if n.stopped {
+		return
+	}
+	now := time.Now()
+	n.advanceLocked(now, func(prev verdict, cond conditions) verdict { return tickVerdict(prev, now, cond) })
+	n.publishLocked(now, extra...)
+	n.maybeActLocked(now)
+}
+
+// applyLocked feeds one observation, then the serving evidence its state answer carries when vLLM should serve, and publishes and plans once.
+func (n *node) applyLocked(obs observation) {
+	n.applyEvidenceLocked(obs)
+	if unhealthy, ok := inferenceUnhealthyObservation(obs); ok && n.servesVLLMLocked() {
+		n.applyEvidenceLocked(unhealthy)
+	}
+	n.publishLocked(obs.At)
+	n.maybeActLocked(obs.At)
+}
+
+func (n *node) applyEvidenceLocked(obs observation) {
+	if obs.plane == planeControl && obs.OK {
+		wasServing := n.servesVLLMLocked()
+		n.recordStateLocked(obs)
+		n.kickServingLocked(wasServing)
+	}
+	if obs.plane == planeServing && !obs.OK && n.acting.disruptive() {
+		obs.CountsAsError = false
+	}
+	n.advanceLocked(obs.At, func(prev verdict, cond conditions) verdict { return nextVerdict(prev, obs, cond) })
+}
+
+func (n *node) recordStateLocked(obs observation) {
+	if !obs.Started.Before(n.actionEndedAt) {
+		n.awaitingState = false
+	}
+	n.version = obs.State.Version
+	n.loadedModel = obs.State.LoadedModel
+	n.capability = capabilityReading{value: obs.State.PoCValidationInference, known: true, readAt: obs.At}
+	switch obs.State.State {
+	case mlnodeapi.StateInference:
+		n.observed = ModeInference
+		if obs.PoC != nil {
+			n.pocStatus = obs.PoC.Status
+		}
+	case mlnodeapi.StatePoW:
+		n.observed = ModePoCGenerate
+		n.pocStatus = pocStatusUnknown
+	case mlnodeapi.StateStopped:
+		n.observed = ModeStopped
+		n.pocStatus = pocStatusUnknown
+	default:
+		n.observed = ModeUnknown
+	}
+}
+
+func (n *node) conditionsLocked(now time.Time) conditions {
+	cond := conditions{VLLMExpected: n.spec.Desired.Mode.runsVLLM(), ServesVLLM: n.servesVLLMLocked()}
+	if n.deps.ledger.Outstanding(n.spec.Node, now) > 0 {
+		cond.Hold = HoldValidation
+	} else {
+		cond.Hold = n.deps.restarts.Hold(n.spec.Node, now, n.deps.fleetSize())
+	}
+	return cond
+}
+
+// advanceLocked applies step and claims a restart slot when the verdict enters Restarting.
+// If another node took the last slot meanwhile, the verdict is recomputed with that hold.
+func (n *node) advanceLocked(now time.Time, step func(verdict, conditions) verdict) {
+	prev := n.verdict
+	cond := n.conditionsLocked(now)
+	next := step(prev, cond)
+	if next.Health == HealthRestarting && prev.Health != HealthRestarting {
+		if hold := n.deps.restarts.Begin(n.spec.Node, now, n.deps.fleetSize()); hold != HoldNone {
+			cond.Hold = hold
+			next = step(prev, cond)
+		} else {
+			n.progress.RestartPending = true
+		}
+	}
+	n.setVerdictLocked(next)
+	if next.Health == HealthOK && now.Sub(next.Since) >= restartBackoffReset {
+		n.deps.restarts.Reset(n.spec.Node)
+	}
+}
+
+// setVerdictLocked stores a verdict; leaving Restarting before the restart action started gives the fleet slot back.
+func (n *node) setVerdictLocked(next verdict) {
+	if n.verdict.Health == HealthRestarting && next.Health != HealthRestarting && n.progress.RestartPending {
+		n.progress.RestartPending = false
+		n.deps.restarts.Abandon(n.spec.Node)
+	}
+	n.verdict = next
+}
+
+func (n *node) maybeActLocked(now time.Time) {
+	if n.runCtx == nil || n.runCtx.Err() != nil || n.acting != ActionNone {
+		return
+	}
+	kind := planAction(n.spec.Desired, n.statusLocked(now), n.progress)
+	if kind == ActionNone {
+		return
+	}
+	if kind != ActionRestart && (n.awaitingState || now.Before(n.retryAfter)) {
+		return
+	}
+	if kind == ActionRestart {
+		n.progress.RestartPending = false
+	}
+	ctx, cancel := context.WithCancel(n.runCtx)
+	n.acting = kind
+	n.cancelAction = cancel
+	id, generation, client, desired, progress := n.spec.Node, n.generation, n.client, n.spec.Desired, n.progress
+	if kind == ActionRestart {
+		logging.Info("ML node restart begun", types.Nodes, "node_id", id, "reason", n.verdict.Reason)
+	}
+	n.publishLocked(now)
+	n.loops.Go(func() {
+		defer cancel()
+		next, err := runAction(ctx, id, client, kind, desired, progress)
+		n.finishAction(kind, generation, next, err)
+	})
+}
+
+func (n *node) finishAction(kind ActionKind, generation uint64, progress nodeProgress, err error) {
+	n.mutex.Lock()
+	defer n.mutex.Unlock()
+	if n.stopped {
+		// A removed node must not release restart slots that a node with the same id may hold by now.
+		return
+	}
+	now := time.Now()
+	stale := generation != n.generation
+	shuttingDown := n.runCtx.Err() != nil
+	n.actionEndedAt = now
+	n.acting = ActionNone
+	n.cancelAction = nil
+	if kind == ActionRestart {
+		n.deps.restarts.Finish(n.spec.Node, now)
+	}
+
+	var extra []EventKind
+	switch {
+	case err != nil:
+		if kind == ActionRestart {
+			n.verdict = restartFailed(n.verdict, now, err.Error())
+		}
+		if !shuttingDown && (kind == ActionRestart || !stale) {
+			logging.Warn("ML node action failed", types.Nodes, "node_id", n.spec.Node, "action", kind, "error", err)
+		}
+		if !stale {
+			n.lastActionErr = err.Error()
+			n.retryAfter = now.Add(actionRetryDelay)
+			extra = append(extra, EventActionFailed)
+		}
+	case stale:
+		if kind == ActionRestart {
+			n.verdict = restartFailed(n.verdict, now, "restart superseded")
+			logging.Info("ML node restart superseded", types.Nodes, "node_id", n.spec.Node)
+		}
+	default:
+		n.lastActionErr = noActionError
+		progress.RestartPending = n.progress.RestartPending
+		n.progress = progress
+		n.awaitingState = true
+		if kind == ActionRestart {
+			n.verdict = restartSucceeded(n.verdict, now)
+			logging.Info("ML node restart finished", types.Nodes, "node_id", n.spec.Node)
+		}
+	}
+	n.publishLocked(now, extra...)
+	n.maybeActLocked(now)
+}
+
+func (n *node) status(now time.Time) Status {
+	n.mutex.Lock()
+	defer n.mutex.Unlock()
+	return n.statusLocked(now)
+}
+
+func (n *node) statusLocked(now time.Time) Status {
+	status := Status{
+		Node:                  n.spec.Node,
+		Health:                n.verdict.Health,
+		Hold:                  n.verdict.Hold,
+		Observed:              n.observed,
+		Desired:               n.spec.Desired.Mode,
+		PoCStatus:             n.pocStatus,
+		Acting:                n.acting,
+		Reason:                n.reasonLocked(),
+		HealthSince:           n.verdict.Since,
+		RecentErrors:          n.verdict.RecentErrors(now),
+		LastControlOK:         n.verdict.lastControlOK,
+		LastServingOK:         n.verdict.lastServingOK,
+		Version:               n.version,
+		LoadedModel:           n.loadedModel,
+		ValidationInference:   capabilityAt(n.capability, now),
+		ValidationOutstanding: n.deps.ledger.Outstanding(n.spec.Node, now),
+		Revision:              n.published.Revision,
+	}
+	status.Converged = converged(n.spec.Desired, status, n.progress)
+	status.ActionFailed = n.lastActionErr != noActionError && !status.Converged
+	return status
+}
+
+func (n *node) reasonLocked() string {
+	if n.lastActionErr != noActionError {
+		return n.lastActionErr
+	}
+	return n.verdict.Reason
+}
+
+func (n *node) currentClient() *mlnodeapi.Client {
+	n.mutex.Lock()
+	defer n.mutex.Unlock()
+	return n.client
+}
+
+func (n *node) nodeNum() uint64 {
+	n.mutex.Lock()
+	defer n.mutex.Unlock()
+	return n.spec.NodeNum
+}
+
+func (n *node) deploysModel(model string) bool {
+	n.mutex.Lock()
+	defer n.mutex.Unlock()
+	return n.spec.Desired.Deployment.GovernanceID == model
+}

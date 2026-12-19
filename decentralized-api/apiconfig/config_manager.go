@@ -151,6 +151,12 @@ func (cm *ConfigManager) GetEarlyShareGuardConfig() EarlyShareGuardConfig {
 	return cm.currentConfig.EarlyShareGuard
 }
 
+func (cm *ConfigManager) GetMLNodeLinkConfig() MLNodeLinkConfig {
+	cm.mutex.Lock()
+	defer cm.mutex.Unlock()
+	return cm.currentConfig.MLNodeLink
+}
+
 func (cm *ConfigManager) GetApiConfig() ApiConfig {
 	cm.mutex.Lock()
 	defer cm.mutex.Unlock()
@@ -683,11 +689,11 @@ func readConfig(provider koanf.Provider) (Config, error) {
 	if err != nil {
 		log.Fatalf("error loading env: %v", err)
 	}
-	// Pre-seed early-share guard defaults so any field absent from yaml/env keeps
+	// Pre-seed early-share guard and ML node link defaults so any field absent from yaml/env keeps
 	// its default while explicitly-set values override. koanf unmarshals with
 	// ZeroFields=false, so only keys actually present overwrite these. This is
-	// the single defaulting mechanism for the guard (works for the bool too).
-	config := Config{EarlyShareGuard: DefaultEarlyShareGuardConfig()}
+	// the single defaulting mechanism for them (works for the bool too).
+	config := Config{EarlyShareGuard: DefaultEarlyShareGuardConfig(), MLNodeLink: DefaultMLNodeLinkConfig()}
 	err = k.Unmarshal("", &config)
 	if err != nil {
 		log.Fatalf("error unmarshalling config: %v", err)

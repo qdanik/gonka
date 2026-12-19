@@ -5,7 +5,9 @@ import (
 	"math"
 	"regexp"
 	"strings"
+	"time"
 
+	"decentralized-api/mlnodelink"
 	"decentralized-api/poc/earlyshare"
 
 	"github.com/productscience/inference/x/inference/types"
@@ -33,6 +35,7 @@ type Config struct {
 	TransferAgentAccessCache TransferAgentAccessCache `koanf:"-" json:"-"` // not persisted, synced from chain
 	DevshardVersionsCache    DevshardVersionsCache    `koanf:"-" json:"-"` // not persisted, synced from chain
 	EarlyShareGuard          EarlyShareGuardConfig    `koanf:"early_share_guard" json:"early_share_guard"`
+	MLNodeLink               MLNodeLinkConfig         `koanf:"mlnode_link" json:"mlnode_link"`
 }
 
 type NatsServerConfig struct {
@@ -405,4 +408,35 @@ func DefaultEarlyShareGuardConfig() EarlyShareGuardConfig {
 		RequireInclusionProof: d.RequireInclusionProof,
 		InclusionSampleSize:   d.InclusionSampleSize,
 	}
+}
+
+// MLNodeLinkConfig holds the tunable thresholds of the ML node link.
+// Defaults live once in the mlnodelink package, which also owns the validation; see [MLNodeLinkConfig.LinkConfig].
+type MLNodeLinkConfig struct {
+	ProbeInterval            time.Duration `koanf:"probe_interval" json:"probe_interval"`
+	ControlTimeout           time.Duration `koanf:"control_timeout" json:"control_timeout"`
+	ServingTimeout           time.Duration `koanf:"serving_timeout" json:"serving_timeout"`
+	ValidationInferenceShare float64       `koanf:"validation_inference_share" json:"validation_inference_share"`
+}
+
+// DefaultMLNodeLinkConfig returns the link defaults that pre-seed the config before koanf unmarshalling.
+func DefaultMLNodeLinkConfig() MLNodeLinkConfig {
+	d := mlnodelink.DefaultConfig()
+	return MLNodeLinkConfig{
+		ProbeInterval:            d.ProbeInterval,
+		ControlTimeout:           d.ControlTimeout,
+		ServingTimeout:           d.ServingTimeout,
+		ValidationInferenceShare: d.ValidationInferenceShare,
+	}
+}
+
+// LinkConfig converts the keys to the link's config and rejects values the link cannot run with.
+func (c MLNodeLinkConfig) LinkConfig() (mlnodelink.Config, error) {
+	cfg := mlnodelink.Config{
+		ProbeInterval:            c.ProbeInterval,
+		ControlTimeout:           c.ControlTimeout,
+		ServingTimeout:           c.ServingTimeout,
+		ValidationInferenceShare: c.ValidationInferenceShare,
+	}
+	return cfg, cfg.Validate()
 }

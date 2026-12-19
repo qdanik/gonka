@@ -18,7 +18,11 @@ dapi learns about its ML nodes by polling. Every 60 s a status scan reads `/api/
 
 Signals dapi already receives are edge triggers: real inference outcomes, PoC verdict callbacks and chain phase changes. A level-triggered per-node reconciler with a short probe cadence is the safety net. The validation ledger counts dispatched and answered validation jobs per node, built from verdict callbacks that every PoC v2 image already sends. It is the signal that tells dapi when a node's validation work is done, and so when to lift the inference cap.
 
-Pure files take `now time.Time` as an argument and start no goroutines: `errorwindow.go`, `verdict.go`, `admission.go`, `planner.go`, `restarts.go`, `validation.go`. The loop in `node.go` runs one round per probe tick; `round(ctx, now)` can be driven synchronously. `mlnodeapi` is the HTTP client, `mlnodetest` an in-memory fake ML node.
+A control probe reads `poc_status` and `inference_healthy` from `/api/v1/state`. The state answer's `poc_status` is not the `/api/v1/inference/pow/status` aggregate: the ML node serves it from a status cache refreshed about every 2 s, shows all-VALIDATING as VALIDATING where `/pow/status` shows MIXED, and shows a backend status it cannot read (stopped, empty or a failed read) as IDLE where `/pow/status` shows MIXED. Admission and the planner treat GENERATING, VALIDATING and MIXED alike, so only the IDLE difference changes a decision. The probe reads `/pow/status` live when the state answer has no `poc_status` (older images), right after an action, and when the state answer says IDLE after a status that was not IDLE; every other probe uses the state answer.
+
+A node that is OK and had a real request succeed within `ProbeInterval` skips its serving probe while vLLM should serve, because the outcomes are the evidence. A serving probe still runs at least once per error window, because a request can succeed while `/health` fails. Every other health keeps probing, and probing resumes once the traffic stops.
+
+Pure files hold no state and start no goroutines: `errorwindow.go` and `verdict.go` take `now time.Time` as an argument, `admission.go` and `planner.go` need no time. `restarts.go` and `validation.go` are mutex-guarded trackers that take the time as an argument and read no clock. `node.go` runs two probe loops per node, control and serving, so a hung `/health` never delays the control probe. Four entry points of a node, all under its mutex, are probe and traffic evidence, a refresh, a new spec and an action result; each updates the verdict, publishes the status and plans the next action. `mlnodeapi` is the HTTP client, `mlnodetest` an in-memory fake ML node.
 
 ## Node health verdict
 
@@ -27,6 +31,7 @@ Only evidence that the node's serving or control plane is broken counts toward t
 | Signal | Counts | Why |
 |---|---|---|
 | Serving probe `/health` fails: transport error, non-200, or no answer within `ServingTimeout` | yes | a tiny request that vLLM answers in milliseconds when healthy |
+| Control probe: `/api/v1/state` reports `inference_healthy` false while vLLM should serve | yes | the ML node's own view of its vLLM backends, without waiting for the next `/health` probe |
 | Real inference: transport error (refused, reset, EOF, dial failure) | yes | the serving plane did not answer at all |
 | Real inference: HTTP 5xx | yes | nginx, the ML node proxy or vLLM failed the request; vLLM answers bad input with 4xx |
 | Real inference: timeout or caller cancellation | no | duration depends on prompt, output length and, during validation, on PoC work running first |
@@ -34,36 +39,43 @@ Only evidence that the node's serving or control plane is broken counts toward t
 | Control probe `/api/v1/state` fails | no | a restart is sent through the control plane; three consecutive misses make the node Down instead |
 | PoC dispatch failure | no | validation retries already route around it |
 
-`errorwindow.go` keeps the times of counted errors in the last `ErrorWindow` (15 s). Errors closer together than `ErrorCoalesce` (1 s) count once. Successes do not clear the window. The window is cleared when a restart completes.
+`inference_healthy` false counts as a failed serving probe in the transitions below, not only as a counted error.
+
+`errorwindow.go` keeps the times of counted errors in the last 15 s, the error window. Errors closer together than 1 s count once. Successes do not clear the window. The window is cleared when a restart completes and when a node leaves Down.
 
 | From | To | When |
 |---|---|---|
-| Unknown | OK | first successful control probe (and serving probe, if the observed mode runs vLLM) |
+| Unknown | OK | first successful control probe, and a successful serving probe if the observed mode runs vLLM |
+| Unknown | Suspect | the first serving probe fails |
+| Unknown, OK or Suspect | Failing or Restarting | a restart is owed, the control plane is reachable and the desired mode runs vLLM: Restarting when no hold applies, else Failing under the hold |
 | OK | Suspect | one counted error, or one control miss |
-| Suspect | OK | no counted error in the last `ErrorWindow`, last control probe OK, and the last serving probe OK if vLLM should run |
-| Suspect | Restarting | the third counted error inside `ErrorWindow`, control plane reachable, desired mode runs vLLM, backoff elapsed, under the fleet cap, no outstanding validation |
+| Suspect | OK | no counted error in the error window, last control probe OK, and the last serving probe OK if vLLM should run |
+| Suspect | Restarting | the third counted error inside the error window, control plane reachable, desired mode runs vLLM, backoff elapsed, under the fleet cap, no outstanding validation |
 | Suspect | Failing | the restart rule is met but one hold applies (backoff, fleet cap, validation, desired mode does not run vLLM) |
-| Failing | Restarting | the hold ends and the node still has a counted error inside `ErrorWindow` or its last serving probe failed |
-| Failing | OK | the node healed: no counted error in `ErrorWindow` and the last serving probe OK; the pending restart is dropped |
-| Restarting | OK | the restart succeeded and a serving probe succeeds; the error window is cleared |
-| Restarting | Failing | the restart failed or timed out; backoff doubles |
-| any | Down | `ControlMissesToDown` consecutive control misses |
-| Down | Unknown | `SuccessesToLeaveDown` consecutive control successes; the next probe decides |
+| Failing | Restarting | the hold ends, the control plane is reachable, the desired mode runs vLLM, and the node still has a counted error in the error window, a failed last serving probe, or no vLLM serving |
+| Failing | OK | the node healed: no counted error in the error window, no failed last serving probe, and vLLM serving whenever the desired mode runs it; the pending restart is dropped. While a restart is owed, a healthy serving probe is required as well |
+| Restarting | OK | the restart succeeded and a serving probe succeeds; the error window is cleared and no restart is owed |
+| Restarting | Failing | the restart failed, was superseded or timed out; a restart is owed, the backoff doubles and the node stays Failing until it ends, then restarts again under the fleet cap |
+| any | Down | three consecutive control misses |
+| Down | Unknown | two consecutive control successes; the next probe decides |
 
-A Suspect node keeps receiving traffic, ranked last. `HardwareStatus` keeps the chain vocabulary: OK and Suspect map to INFERENCE in inference mode and to POC in PoC modes, stopped maps to STOPPED, Failing, Restarting and Down map to FAILED, Unknown maps to UNKNOWN.
+A restart is owed from a failed restart or restart timeout until a healthy serving probe answers while vLLM is expected and serving, or until the desired mode stops running vLLM. A control-plane outage in between does not clear it, so the backoff still applies when the node comes back.
+
+A Suspect node keeps receiving traffic, ranked last. `HardwareStatus` keeps the chain vocabulary: OK and Suspect map to INFERENCE in inference mode and to POC in PoC modes, stopped maps to STOPPED, Failing, Restarting and Down map to FAILED, Unknown maps to UNKNOWN. A node whose last action failed and that is not yet what Desired asks for (`Status.ActionFailed`, for example an inference up that keeps failing) maps to FAILED whatever its health, as `broker` does for every failed command.
 
 ## Planner
 
-`Plan(desired, status, hold, now)` is pure. Rules, in order:
+`planAction(desired, status, progress)` is pure; progress is what the link remembers of its own work on the node: the deployed fingerprint, the PoC stages started and stopped, and a pending restart. Rules, in order:
 
 1. Down or Unknown: no action. A restart of an unobserved node is never safe, and this prevents restarts after a dapi restart.
-2. An action is in flight for the current generation: no action. A new generation cancels the old action through its context.
+2. An action is in flight: no action. A new desired state cancels the old action through its context, except a restart when the new desired mode runs vLLM and the deployment is the same.
 3. Health Restarting is entered: restart (stop, then inference up with the desired deployment).
-4. Desired inference, observed inference, model matches: keep inference (stop a running PoC only) or no action.
+4. Desired inference, observed inference, loaded model and deployment fingerprint match: keep inference (stop a running PoC only) or no action.
 5. Desired inference, observed not inference: inference up.
-6. Desired PoC generate: PoC start unless the node already generates the same stage.
+6. Desired PoC generate: during a wind-down, PoC stop while PoC work runs; else PoC start unless the node already generates the same stage, where a PoC of unknown stage counts as the same stage.
 7. Desired PoC validate: stop PoC generation once per stage, then no action. If vLLM is not running, inference up with the desired deployment, because validation runs inside vLLM.
 8. Desired stopped: stop unless observed stopped.
+9. Failing or Restarting: no inference up from rule 5 or 7; only the restart brings vLLM back, so that backoff and the fleet cap apply.
 
 ## Validation with concurrent inference
 
@@ -74,7 +86,7 @@ A non-preserved node in the validation phase has desired mode PoC validate; vLLM
 | inference | any | OK | routable, configured limit, normal rank |
 | inference | any | Suspect | routable, configured limit, suspect rank |
 | PoC validate | yes (fresh) | OK, outstanding 0 | routable, configured limit, normal rank |
-| PoC validate | yes (fresh) | OK, outstanding > 0 | routable, `ValidationInferenceCap(configured)`, validating rank |
+| PoC validate | yes (fresh) | OK, outstanding > 0 | routable, the validation cap, validating rank |
 | PoC validate | yes (fresh) | Suspect | routable, cap if outstanding > 0, suspect rank |
 | PoC validate | no or unknown | any | not routable |
 | any | any | Unknown, Failing, Restarting, Down | not routable |
@@ -82,35 +94,35 @@ A non-preserved node in the validation phase has desired mode PoC validate; vLLM
 
 Validation stays first in two layers. Inside the ML node, vLLM's priority scheduling serves PoC requests ahead of inference where the image has it. In dapi, the cap `max(1, floor(configured * ValidationInferenceShare))` applies while the node has outstanding validation jobs; requests already running are not interrupted. A validating node ranks after an equally loaded non-validating node.
 
-The cap is lifted by the ledger. A dispatched job enters the ledger only after the ML node accepted it. A verdict removes it, attributed by `node_id` when the callback carries a non-zero value (node numbers start at 1), otherwise to the only node holding an outstanding job with that key. An ambiguous key records the answer and releases nobody; the job leaves through expiry. Duplicate verdicts count once. `Admission` reads the outstanding count on every call, so the cap is gone on the next request after the last verdict. A lost callback holds the cap and any restart for at most `ValidationJobExpiry`; the stage is cleared at the end-of-validation block.
+The cap is lifted by the ledger. A dispatched job enters the ledger only after the ML node accepted it. A verdict removes it, attributed by `node_id` when the callback carries a non-zero value (node numbers start at 1), otherwise to the only node holding an outstanding job with that key. An ambiguous key is ignored; the job leaves through expiry. Duplicate verdicts count once. `Admission` reads the outstanding count on every call, so the cap is gone on the next request after the last verdict. A lost callback holds the cap and any restart for at most the job expiry; a job older than that is not counted, and its drained event can come up to one probe interval later. The stage is cleared at the end-of-validation block.
 
 A node with outstanding validation jobs that meets the restart rule goes to Failing with a validation hold: it leaves inference routing at once, and the restart waits until the jobs are answered or expire, because a restart discards queued jobs.
 
-Capability freshness: the last `poc_validation_inference` value read from `/api/v1/state` is kept with its time. A failed read does not reset it; the value becomes unknown when older than `CapabilityMaxAge`, which fails closed.
+Capability freshness: the last `poc_validation_inference` value read from `/api/v1/state` is kept with its time. A failed read does not reset it; the value becomes unknown when older than the capability max age, which fails closed.
 
 ## Constants and configuration
 
-| Constant | Value | Why |
+| Name | Value | Why |
 |---|---|---|
 | `ProbeInterval` | 5 s | under one request per second per node |
-| `SuspectProbeInterval` | 2 s | confirm or clear an error quickly |
+| `suspectProbeInterval` | 2 s | confirm or clear an error quickly |
 | `ControlTimeout` | 2 s | the control plane answers in milliseconds |
 | `ServingTimeout` | 5 s | vLLM `/health` under load |
 | `DialTimeout` | 2 s | the default transport waits up to 30 s |
 | `ProbeIdleConnTimeout` | 30 s | below nginx's default 75 s keep-alive |
-| `ErrorWindow`, `ErrorsToRestart`, `ErrorCoalesce` | 15 s, 3, 1 s | decision 3 |
-| `ControlMissesToDown`, `SuccessesToLeaveDown` | 3, 2 | one lucky answer from a flapping node does not route traffic to it |
-| `RestartBackoffBase`, `RestartBackoffMax`, `RestartBackoffReset` | 1 min, 15 min, 30 min | doubling per consecutive restart of the same node, reset after 30 min OK |
-| `RestartCapFraction` | 0.25 (at least 1) | a fleet-wide cause is not fixed by restarting the fleet |
-| `ResyncInterval` | 30 s | level-triggered safety net |
-| `StopTimeout`, `InferenceUpTimeout`, `PoCCommandTimeout` | 2 min, 15 min, 30 s | bounds on actions |
-| `ValidationDispatchTimeout` | 20 s | bound on queueing one validation job |
-| `ValidationInferenceShare` | 0.25 | share of `MaxConcurrent` admitted while validation is outstanding |
-| `ValidationJobExpiry` | 5 min | a job with no verdict after this no longer holds the cap or a restart |
-| `CapabilityMaxAge` | 15 s | three probe intervals |
-| `SubscriberBuffer` | 64 | events per subscriber before coalescing |
+| `errorWindowSpan`, `errorsToRestart`, `errorCoalesce` | 15 s, 3, 1 s | decision 3 |
+| `controlMissesToDown`, `successesToLeaveDown` | 3, 2 | one lucky answer from a flapping node does not route traffic to it |
+| `restartBackoffBase`, `restartBackoffMax`, `restartBackoffReset` | 1 min, 15 min, 30 min | doubling per consecutive restart of the same node, reset after 30 min of OK health |
+| `restartCapFraction` | 0.25 (at least 1) | a fleet-wide cause is not fixed by restarting the fleet |
+| `actionRetryDelay` | 30 s | wait before retrying a failed action; probes and verdict changes re-plan every node at once, so there is no separate resync timer |
+| `restartConfirmTimeout` | 1 min | a finished restart that sees no healthy serving probe in this time falls to Failing under backoff |
+| `stopTimeout`, `inferenceUpTimeout`, `pocCommandTimeout` | 2 min, 15 min, 30 s | bounds on actions |
+| `validationDispatchTimeout` | 20 s | bound on queueing one validation job |
+| `ValidationInferenceShare` | 0.25 (configurable) | share of `MaxConcurrent` admitted while validation is outstanding |
+| `validationJobExpiry` | 5 min | a job with no verdict after this no longer holds the cap or a restart |
+| `capabilityMaxAge` | 15 s | three probe intervals |
 
-Environment variables, validated so that every timeout is at most half its interval: `MLNODE_LINK_PROBE_INTERVAL`, `MLNODE_LINK_CONTROL_TIMEOUT`, `MLNODE_LINK_SERVING_TIMEOUT`, `MLNODE_LINK_VALIDATION_INFERENCE_SHARE`.
+Keys of the `mlnode_link` section of the dapi config (`apiconfig`), also read from the environment, validated so that the control timeout is at most half the probe interval and three failed serving probes, spaced one serving timeout plus the suspect probe interval apart, span less than the error window (with the defaults a serving timeout of 5.5 s or more is rejected): `DAPI_MLNODE_LINK__PROBE_INTERVAL`, `DAPI_MLNODE_LINK__CONTROL_TIMEOUT`, `DAPI_MLNODE_LINK__SERVING_TIMEOUT`, `DAPI_MLNODE_LINK__VALIDATION_INFERENCE_SHARE`.
 
 ## Migration steps
 
@@ -126,5 +138,5 @@ There is no runtime switch back to the old code.
 
 1. What share of `MaxConcurrent` should a capable node admit while it has outstanding validation jobs? It starts at 0.25 and should be tuned from metrics.
 2. Should validation dispatch prefer idle executors over capable nodes that are serving?
-3. Is five minutes right for `ValidationJobExpiry` at the largest sample sizes and slowest models?
+3. Is five minutes right for the validation job expiry at the largest sample sizes and slowest models?
 4. Does every deployed vLLM PoC plugin submit PoC requests at higher priority than inference and echo `node_id` in verdict callbacks?

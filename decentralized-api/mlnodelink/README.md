@@ -1,0 +1,42 @@
+# mlnodelink
+
+Everything dapi says to an ML node and everything it concludes about one lives here: probing, a per-node health verdict, actuation (stop, inference up, PoC start and stop, restart), the validation ledger, and the admission rule routing asks before it sends inference to a node. The package is not wired into the broker yet.
+
+See [proposals/mlnode-link/README.md](../../proposals/mlnode-link/README.md) for the design.
+
+## Owns
+
+- The HTTP client (`mlnodeapi`) and an in-memory fake ML node for tests (`mlnodetest`).
+- One verdict per node: Unknown, OK, Suspect, Failing, Restarting, Down. Counted errors restart vLLM, subject to a per-node backoff and a fleet cap; the thresholds are in [Constants and configuration](../../proposals/mlnode-link/README.md#constants-and-configuration).
+- The planner and the actions that converge a node on its desired mode.
+- The validation ledger: jobs dispatched to a node and not yet answered. While a node has outstanding jobs, `Admission` caps the inference it takes; the cap is gone on the call after the last verdict, or once every outstanding job has expired.
+
+## Does not own
+
+- Which node serves a request (least-busy, affinity): the broker. The link answers only whether a node may take one more request and how it ranks.
+- PoC sampling, proof checks, vote submission and the validation retry policy.
+- What each node should do: the broker computes the desired mode and calls `Upsert`.
+
+## Files
+
+| File | What |
+|---|---|
+| `link.go`, `dispatch.go` | `Link` interface and its `Service`; validation dispatch and verdicts |
+| `node.go`, `publish.go`, `probe.go`, `actions.go` | one node: probe loops, verdict, plan, act, published status |
+| `verdict.go`, `errorwindow.go`, `observation.go`, `traffic.go` | pure health state machine and its evidence |
+| `admission.go`, `planner.go` | pure admission rule and planner |
+| `restarts.go`, `validation.go` | clock-free trackers: restart backoff and cap, validation ledger |
+| `events.go` | event fan-out that never blocks the link |
+| `config.go`, `spec.go`, `status.go` | constants and environment, input contract, published status |
+
+`errorwindow.go`, `verdict.go` and the trackers take the time as an argument; no pure file starts a goroutine.
+
+A control probe takes `poc_status` and `inference_healthy` from the state answer and a node that had a real request succeed within `ProbeInterval` while vLLM should serve skips its serving probe; the rules, including when `/pow/status` is read live, are in the [proposal](../../proposals/mlnode-link/README.md).
+
+## Configuration
+
+the `mlnode_link` keys `probe_interval`, `control_timeout`, `serving_timeout` and `validation_inference_share` of the dapi config, or `DAPI_MLNODE_LINK__PROBE_INTERVAL`, `DAPI_MLNODE_LINK__CONTROL_TIMEOUT`, `DAPI_MLNODE_LINK__SERVING_TIMEOUT` and `DAPI_MLNODE_LINK__VALIDATION_INFERENCE_SHARE` in the environment; defaults and validation rules are in [Constants and configuration](../../proposals/mlnode-link/README.md#constants-and-configuration). Every other threshold is a named constant in `config.go`.
+
+## Tests
+
+Pure files are tested with explicit times. Loops, hung requests and expiry run in `testing/synctest` bubbles against `mlnodetest`, so no test waits on real time.

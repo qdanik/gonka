@@ -5,10 +5,12 @@ import (
 	"common/logging"
 	"context"
 	"decentralized-api/apiconfig"
+	"decentralized-api/mlnodelink"
 	"errors"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/knadh/koanf/providers/rawbytes"
 	"github.com/productscience/inference/x/inference/types"
@@ -65,6 +67,53 @@ func TestEarlyShareGuardDefaults(t *testing.T) {
 		// Untouched fields keep their defaults.
 		require.Equal(t, apiconfig.DefaultEarlyShareGuardConfig().FirstFraction, got.FirstFraction)
 	})
+}
+
+// Test flow:
+// 1. Load the config from yaml with no mlnode_link keys and no environment overrides.
+// 2. Assert the link keys equal the mlnodelink defaults and convert to a valid link config.
+func TestMLNodeLinkDefaults(t *testing.T) {
+	m := &apiconfig.ConfigManager{KoanProvider: rawbytes.Provider([]byte(testYaml))}
+	require.NoError(t, m.Load())
+
+	got := m.GetMLNodeLinkConfig()
+
+	require.Equal(t, apiconfig.DefaultMLNodeLinkConfig(), got)
+	linkConfig, err := got.LinkConfig()
+	require.NoError(t, err)
+	require.Equal(t, mlnodelink.DefaultConfig(), linkConfig)
+}
+
+// Test flow:
+// 1. Set the four DAPI_MLNODE_LINK__ variables and load the config.
+// 2. Assert the values are read and convert to the link config.
+func TestMLNodeLinkEnvOverrides(t *testing.T) {
+	t.Setenv("DAPI_MLNODE_LINK__PROBE_INTERVAL", "8s")
+	t.Setenv("DAPI_MLNODE_LINK__CONTROL_TIMEOUT", "2s")
+	t.Setenv("DAPI_MLNODE_LINK__SERVING_TIMEOUT", "4s")
+	t.Setenv("DAPI_MLNODE_LINK__VALIDATION_INFERENCE_SHARE", "0.5")
+	m := &apiconfig.ConfigManager{KoanProvider: rawbytes.Provider([]byte(testYaml))}
+	require.NoError(t, m.Load())
+
+	linkConfig, err := m.GetMLNodeLinkConfig().LinkConfig()
+
+	require.NoError(t, err)
+	require.Equal(t, mlnodelink.Config{ProbeInterval: 8 * time.Second, ControlTimeout: 2 * time.Second, ServingTimeout: 4 * time.Second, ValidationInferenceShare: 0.5}, linkConfig)
+}
+
+// Test flow:
+// 1. Set a control timeout above half the default probe interval and load the config.
+// 2. Assert LinkConfig rejects it and a single override leaves the other keys at their defaults.
+func TestMLNodeLinkRejectsInvalidValues(t *testing.T) {
+	t.Setenv("DAPI_MLNODE_LINK__CONTROL_TIMEOUT", "3s")
+	m := &apiconfig.ConfigManager{KoanProvider: rawbytes.Provider([]byte(testYaml))}
+	require.NoError(t, m.Load())
+
+	got := m.GetMLNodeLinkConfig()
+	_, err := got.LinkConfig()
+
+	require.Error(t, err)
+	require.Equal(t, apiconfig.DefaultMLNodeLinkConfig().ProbeInterval, got.ProbeInterval)
 }
 
 func TestNewPoCParamsCache(t *testing.T) {
