@@ -14,6 +14,15 @@ def get_service_name(request: Request):
     path = request.url.path
     return path.removeprefix(API_PREFIX).lstrip("/").split("/")[0].upper()
 
+def service_state_of(pow_running: bool, inference_running: bool, train_running: bool) -> ServiceState:
+    if pow_running:
+        return ServiceState.POW
+    if inference_running:
+        return ServiceState.INFERENCE
+    if train_running:
+        return ServiceState.TRAIN
+    return ServiceState.STOPPED
+
 async def update_service_state(request: Request):
     pow_running = request.app.state.pow_manager.is_running()
     inference_running = request.app.state.inference_manager.is_running()
@@ -30,14 +39,7 @@ async def update_service_state(request: Request):
             detail="Multiple services detected. MLNode allows only one service to run at a time. All running services have been stopped."
         )
 
-    if pow_running:
-        request.app.state.service_state = ServiceState.POW
-    elif inference_running:
-        request.app.state.service_state = ServiceState.INFERENCE
-    elif train_running:
-        request.app.state.service_state = ServiceState.TRAIN
-    else:
-        request.app.state.service_state = ServiceState.STOPPED
+    request.app.state.service_state = service_state_of(pow_running, inference_running, train_running)
 
 def handle_conflicts(request: Request):
     requested_service = get_service_name(request)

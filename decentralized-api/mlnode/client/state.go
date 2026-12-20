@@ -19,6 +19,7 @@ type State struct {
 	PoCStatus string `json:"poc_status,omitempty"`
 	// InferenceHealthy is the ML node's own view of its vLLM backends; nil when not reported.
 	InferenceHealthy *bool `json:"inference_healthy,omitempty"`
+	EventStream      int   `json:"event_stream,omitempty"`
 }
 
 // State reads the ML node's mode and self-reported capabilities from the control plane.

@@ -414,6 +414,7 @@ type MLNodeLinkConfig struct {
 	ControlTimeout           time.Duration `koanf:"control_timeout" json:"control_timeout"`
 	ServingTimeout           time.Duration `koanf:"serving_timeout" json:"serving_timeout"`
 	ValidationInferenceShare float64       `koanf:"validation_inference_share" json:"validation_inference_share"`
+	EventStreamEnabled       bool          `koanf:"event_stream_enabled" json:"event_stream_enabled"`
 }
 
 // DefaultMLNodeLinkConfig returns the link defaults that pre-seed the config before koanf unmarshalling.
@@ -424,6 +425,7 @@ func DefaultMLNodeLinkConfig() MLNodeLinkConfig {
 		ControlTimeout:           d.ControlTimeout,
 		ServingTimeout:           d.ServingTimeout,
 		ValidationInferenceShare: d.ValidationInferenceShare,
+		EventStreamEnabled:       d.EventStreamEnabled,
 	}
 }
 
@@ -434,6 +436,7 @@ func (c MLNodeLinkConfig) LinkConfig() (mlnode.Config, error) {
 		ControlTimeout:           c.ControlTimeout,
 		ServingTimeout:           c.ServingTimeout,
 		ValidationInferenceShare: c.ValidationInferenceShare,
+		EventStreamEnabled:       c.EventStreamEnabled,
 	}
 	return cfg, cfg.Validate()
 }

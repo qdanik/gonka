@@ -56,7 +56,9 @@ type node struct {
 	deps *nodeDeps
 	view atomic.Pointer[nodeView]
 	// kick wakes the serving probe loop when vLLM starts being expected to serve.
-	kick chan struct{}
+	kick        chan struct{}
+	controlKick chan struct{}
+	streamWake  chan struct{}
 
 	mutex         sync.Mutex
 	spec          Spec
@@ -83,11 +85,16 @@ type node struct {
 	// lastTrafficOK is when a real request last succeeded.
 	lastTrafficOK time.Time
 	// lastServingProbe is when a serving probe last started.
-	lastServingProbe time.Time
+	lastServingProbe  time.Time
+	eventStream       int
+	streamLive        bool
+	streamCancel      context.CancelFunc
+	streamBootID      string
+	streamLastEventID string
 }
 
 func newNode(spec Spec, deps *nodeDeps) *node {
-	n := &node{deps: deps, spec: spec, client: client.New(spec.Endpoint, deps.transport), kick: make(chan struct{}, 1)}
+	n := &node{deps: deps, spec: spec, client: client.New(spec.Endpoint, deps.transport), kick: make(chan struct{}, 1), controlKick: make(chan struct{}, 1), streamWake: make(chan struct{}, 1)}
 	n.progress.DeployedFingerprint = spec.AppliedFingerprint
 	n.mutex.Lock()
 	defer n.mutex.Unlock()
@@ -103,6 +110,9 @@ func (n *node) start(ctx context.Context) {
 	runCtx := n.runCtx
 	n.loops.Go(func() { n.probeLoop(runCtx, planeControl) })
 	n.loops.Go(func() { n.probeLoop(runCtx, planeServing) })
+	if n.deps.cfg.EventStreamEnabled && n.deps.transport.Stream != nil {
+		n.loops.Go(func() { n.streamLoop(runCtx) })
+	}
 	n.maybeActLocked(time.Now())
 }
 
@@ -143,6 +153,7 @@ func (n *node) setSpec(spec Spec) {
 		n.progress = nodeProgress{}
 		n.lastTrafficOK = time.Time{}
 		n.lastServingProbe = time.Time{}
+		n.resetStreamLocked()
 	}
 	if endpointChanged || desiredChanged {
 		n.retryAfter = time.Time{}
@@ -178,13 +189,13 @@ func (n *node) dropValidationJobsLocked() {
 }
 
 func (n *node) probeLoop(ctx context.Context, plane plane) {
-	var kick <-chan struct{}
+	kick := n.controlKick
 	if plane == planeServing {
 		kick = n.kick
 	}
 	for {
 		n.probeOnce(ctx, plane)
-		timer := time.NewTimer(n.probeInterval())
+		timer := time.NewTimer(n.probeInterval(plane))
 		select {
 		case <-ctx.Done():
 			timer.Stop()
@@ -240,7 +251,7 @@ func (n *node) refresh(extra ...EventKind) {
 // applyLocked feeds one observation, then the serving evidence its state answer carries when vLLM should serve, and publishes and plans once.
 func (n *node) applyLocked(obs observation) {
 	n.applyEvidenceLocked(obs)
-	if unhealthy, ok := inferenceUnhealthyObservation(obs); ok && n.servesVLLMLocked() {
+	if unhealthy, ok := inferenceUnhealthyObservation(obs); ok && obs.source == sourceProbe && n.servesVLLMLocked() {
 		n.applyEvidenceLocked(unhealthy)
 	}
 	n.publishLocked(obs.At)
@@ -249,9 +260,13 @@ func (n *node) applyLocked(obs observation) {
 
 func (n *node) applyEvidenceLocked(obs observation) {
 	if obs.plane == planeControl && obs.OK {
-		wasServing := n.servesVLLMLocked()
-		n.recordStateLocked(obs)
-		n.kickServingLocked(wasServing)
+		if obs.State != nil {
+			wasServing := n.servesVLLMLocked()
+			n.recordStateLocked(obs)
+			n.kickServingLocked(wasServing)
+		} else if n.capability.known {
+			n.capability.readAt = obs.At
+		}
 	}
 	if obs.plane == planeServing && !obs.OK && n.acting.disruptive() {
 		obs.CountsAsError = false
@@ -260,8 +275,12 @@ func (n *node) applyEvidenceLocked(obs observation) {
 }
 
 func (n *node) recordStateLocked(obs observation) {
-	if !obs.Started.Before(n.actionEndedAt) {
+	if obs.source == sourceProbe && !obs.Started.Before(n.actionEndedAt) {
 		n.awaitingState = false
+	}
+	n.eventStream = obs.State.EventStream
+	if n.eventStream >= supportedStreamVersion {
+		signal(n.streamWake)
 	}
 	n.version = obs.State.Version
 	n.loadedModel = obs.State.LoadedModel
@@ -444,6 +463,7 @@ func (n *node) statusLocked(now time.Time) Status {
 		DeployedFingerprint:   n.progress.DeployedFingerprint,
 		ValidationInference:   capabilityAt(n.capability, now),
 		ValidationOutstanding: n.deps.ledger.Outstanding(n.spec.Node, now),
+		EventStream:           n.streamLive,
 		Revision:              n.published.Revision,
 	}
 	status.Converged = converged(n.spec.Desired, status, n.progress)

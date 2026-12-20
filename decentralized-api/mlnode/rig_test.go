@@ -96,9 +96,13 @@ func (r *rig) dispatch(name string) error {
 }
 
 func withRig(t *testing.T, body func(r *rig)) {
+	withRigConfig(t, DefaultConfig(), body)
+}
+
+func withRigConfig(t *testing.T, cfg Config, body func(r *rig)) {
 	synctest.Test(t, func(t *testing.T) {
 		fake := mlnodetest.New()
-		link, err := New(DefaultConfig(), Deps{Transports: fake.Transports()})
+		link, err := New(cfg, Deps{Transports: fake.Transports()})
 		if err != nil {
 			t.Fatalf("New: %v", err)
 		}

@@ -11,7 +11,7 @@ dapi learns about its ML nodes by polling. Every 60 s a status scan reads `/api/
 1. Inference stays available on a node during PoC validation, and validation has priority over inference. Nodes whose image lacks the capability fall back to the older behaviour, per node.
 2. Automatic vLLM restart is on, with no switch.
 3. A Suspect node keeps receiving traffic. A restart is triggered by three counted errors in less than 15 s when the latest serving probe has also failed, so request errors alone, such as cancels an older devshardd reports as transport errors, never restart a node whose `/health` answers. A quarter of the fleet at most restarts in parallel, and restarts of the same node back off.
-4. An ML node event stream is a later step, an extra signal source on images that support it. Polling stays for older images.
+4. The ML node event stream is an extra signal source on images that serve it, switched by `DAPI_MLNODE_LINK__EVENT_STREAM_ENABLED`. Polling stays for older images and never stops.
 5. There is no runtime fallback to the old code. A switch exists only where it gates new behaviour, and is named `..._ENABLED`.
 
 ## Architecture
@@ -106,6 +106,36 @@ A node with outstanding validation jobs that meets the restart rule goes to Fail
 
 Capability freshness: the last `poc_validation_inference` value read from `/api/v1/state` is kept with its time. A failed read does not reset it; the value becomes unknown when older than the capability max age, which fails closed.
 
+## Event stream
+
+The ML node serves `GET /api/v1/events` on its control port as `text/event-stream` and advertises it with `event_stream: 1` in `GET /api/v1/state`; images without it omit the field and keep being polled. The link opens the stream only when `DAPI_MLNODE_LINK__EVENT_STREAM_ENABLED` is on and the last state answer advertised it.
+
+Every event has the id `<boot_id>:<seq>`, where `boot_id` changes with each start of the ML node process. The events:
+
+| Event | Payload | Sent |
+|---|---|---|
+| `hello` | `{"boot_id", "state"}`, the `/state` snapshot | first on a connection that cannot be replayed (no `Last-Event-ID`, another boot, an id the ring no longer holds) |
+| `heartbeat` | `{}` | after every 2 s without another event; carries the current sequence number |
+| `state` | the `/state` snapshot | the manager state, loaded model, capability flag or backend health in `/state` changed |
+| `pow` | the `/state` snapshot | only the PoC status changed |
+| `backend` | `{"port", "healthy"}` | the ML node's own health loop flipped a vLLM backend |
+
+The ML node keeps the last 64 events. A reconnect with `Last-Event-ID` of the same boot and a sequence still held gets the missed events and no `hello`; any other reconnect gets a `hello`. A subscriber that stops reading is dropped, and at most 16 streams are served at once (`503` beyond that).
+
+The link treats the first event of a connection as proof that the stream is live, and reads the rest as evidence:
+
+- A heartbeat is a successful control observation without a state. It also refreshes the age of the capability reading, because the ML node pushes a `state` event when the flag changes.
+- A `hello` or `state` event is a successful control observation with its state; a `pow` event likewise. An IDLE status right after an active one is not taken from the push: a control probe reads it live, as for a probe answer. Events never end the wait for the state after an action; only a probe does.
+- A `backend` event with `healthy: false` is one counted serving error when the node is expected to serve vLLM. Serving probes keep their cadence, so a dead vLLM is still confirmed by `/health`.
+- A `hello` with another `boot_id` than the one seen before is a resync: an immediate control probe and an immediate serving probe.
+- Silence for three heartbeat intervals (6 s), or a connection that ends, counts one control miss and asks for an immediate control probe. Three misses make a node Down, so the lost stream is the first miss of a node whose control plane is gone, and a node whose control plane answers is probed once and stays OK.
+- A connection that delivers nothing within 5 s is dropped without a miss and the node stays on polling, as behind a proxy that buffers the stream.
+- Reconnects wait the base 1 s doubled per consecutive failure up to 30 s, shortened by up to 50 % at random, and the wait is back to the base after a connection that delivered an event. The link resumes with the last id it saw.
+
+While the stream is live and the node is OK with no action waiting for its state, control probes relax from `ProbeInterval` to 30 s. Serving probes and every other health are unchanged. The control loop takes the longer wait when it next schedules a probe, so the probe already scheduled still runs.
+
+`deploy/join/nginx.conf` serves `/api/v1/events` and `/v3.0.8/api/v1/events` on port 8080 with `proxy_buffering off` and a 30 s read timeout; the `X-Accel-Buffering: no` header of the ML node asks the same of any other proxy.
+
 ## Constants and configuration
 
 | Name | Value | Why |
@@ -127,8 +157,12 @@ Capability freshness: the last `poc_validation_inference` value read from `/api/
 | `ValidationInferenceShare` | 0.25 (configurable) | share of `MaxConcurrent` admitted while validation is outstanding |
 | `validationJobExpiry` | 5 min | a job with no verdict after this no longer holds the cap or a restart |
 | `capabilityMaxAge` | 15 s | three probe intervals |
+| `streamControlProbeInterval` | 30 s | control probes while a live stream delivers heartbeats |
+| `streamHelloTimeout` | 5 s | the first event of a connection, or the stream is dropped and polling continues |
+| `streamHeartbeatInterval`, `streamHeartbeatMisses` | 2 s, 3 | silence for 6 s is one control miss |
+| `streamReconnectBase`, `streamReconnectMax`, `streamReconnectJitter` | 1 s, 30 s, 0.5 | doubling per failed connection, shortened by up to the jitter fraction |
 
-Keys of the `mlnode_link` section of the dapi config (`apiconfig`), also read from the environment, validated so that the control timeout is at most half the probe interval and three failed serving probes, spaced one serving timeout plus the suspect probe interval apart, span less than the error window (with the defaults a serving timeout of 5.5 s or more is rejected): `DAPI_MLNODE_LINK__PROBE_INTERVAL`, `DAPI_MLNODE_LINK__CONTROL_TIMEOUT`, `DAPI_MLNODE_LINK__SERVING_TIMEOUT`, `DAPI_MLNODE_LINK__VALIDATION_INFERENCE_SHARE`.
+Keys of the `mlnode_link` section of the dapi config (`apiconfig`), also read from the environment, validated so that the control timeout is at most half the probe interval and three failed serving probes, spaced one serving timeout plus the suspect probe interval apart, span less than the error window (with the defaults a serving timeout of 5.5 s or more is rejected): `DAPI_MLNODE_LINK__PROBE_INTERVAL`, `DAPI_MLNODE_LINK__CONTROL_TIMEOUT`, `DAPI_MLNODE_LINK__SERVING_TIMEOUT`, `DAPI_MLNODE_LINK__VALIDATION_INFERENCE_SHARE`. `DAPI_MLNODE_LINK__EVENT_STREAM_ENABLED` (default `true`, `false` turns the stream off) gates only the stream; polling is unaffected.
 
 ## Migration steps
 
@@ -136,7 +170,7 @@ Keys of the `mlnode_link` section of the dapi config (`apiconfig`), also read fr
 2. Core: verdict, error window, admission, planner, restarts, ledger, node loop, facade. Not wired into the broker.
 3. Health and control switch: wire the broker, routing, inference outcomes and version handling to the link, and delete the old polling, reconciler and client.
 4. Validation with concurrent inference: dispatch and verdicts through the link, the admission cap, executor selection, capability freshness.
-5. Event stream: an ML node endpoint, `client.Events`, a stream reader. Old images keep polling.
+5. Event stream: an ML node endpoint, `client.Events`, a stream reader in the link, an nginx location. Old images keep polling; dapi works with both.
 
 There is no runtime switch back to the old code.
 

@@ -102,6 +102,7 @@ type Status struct {
 	DeployedFingerprint   string
 	ValidationInference   Capability
 	ValidationOutstanding int
+	EventStream           bool
 	// Revision increases on every change of the status.
 	Revision uint64
 }

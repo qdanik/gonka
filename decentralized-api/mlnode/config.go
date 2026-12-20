@@ -56,6 +56,18 @@ const (
 	capabilityMaxAge                = 15 * time.Second
 )
 
+// Event stream timing; see "Event stream" in proposals/mlnode-link/README.md.
+const (
+	streamControlProbeInterval = 30 * time.Second
+	streamHelloTimeout         = 5 * time.Second
+	streamHeartbeatInterval    = 2 * time.Second
+	streamHeartbeatMisses      = 3
+	streamLostAfter            = streamHeartbeatMisses * streamHeartbeatInterval
+	streamReconnectBase        = time.Second
+	streamReconnectMax         = 30 * time.Second
+	streamReconnectJitter      = 0.5
+)
+
 // Config holds the tunable thresholds of the link. The rest are constants of the package.
 // The caller supplies it; apiconfig reads the keys.
 type Config struct {
@@ -63,6 +75,7 @@ type Config struct {
 	ControlTimeout           time.Duration
 	ServingTimeout           time.Duration
 	ValidationInferenceShare float64
+	EventStreamEnabled       bool
 }
 
 // DefaultConfig returns the defaults.
@@ -72,6 +85,7 @@ func DefaultConfig() Config {
 		ControlTimeout:           defaultControlTimeout,
 		ServingTimeout:           defaultServingTimeout,
 		ValidationInferenceShare: defaultValidationInferenceShare,
+		EventStreamEnabled:       true,
 	}
 }
 

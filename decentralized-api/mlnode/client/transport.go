@@ -20,10 +20,12 @@ const (
 )
 
 // Transports holds the HTTP clients a [Client] uses. Probes and actions use separate connection pools so a hung action cannot starve probes.
-// Neither client sets a timeout: every call takes its deadline from its context.
+// No client sets a timeout: every call takes its deadline from its context.
+// Stream carries the long-lived event stream on its own pool; the link opens no stream when it is nil.
 type Transports struct {
 	Probe  *http.Client
 	Action *http.Client
+	Stream *http.Client
 }
 
 // NewTransports returns transports with the dial and idle timeouts above.
@@ -31,6 +33,7 @@ func NewTransports() *Transports {
 	return &Transports{
 		Probe:  &http.Client{Transport: newTransport(ProbeIdleConnTimeout)},
 		Action: &http.Client{Transport: newTransport(ActionIdleConnTimeout)},
+		Stream: &http.Client{Transport: newTransport(ProbeIdleConnTimeout)},
 	}
 }
 

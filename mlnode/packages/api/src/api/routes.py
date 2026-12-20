@@ -1,10 +1,21 @@
 from typing import Optional
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, FastAPI, HTTPException, Request
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from api.events import (
+    EVENT_STREAM_VERSION,
+    LAST_EVENT_ID_HEADER,
+    SSE_HEADERS,
+    SSE_MEDIA_TYPE,
+    EventBus,
+    TooManySubscribers,
+    stream_events,
+)
 from api.service_management import (
     ServiceState,
+    service_state_of,
     update_service_state
 )
 from api.version import get_mlnode_version
@@ -31,6 +42,7 @@ class StateResponse(VersionedResponse):
     inference_healthy: Optional[bool] = None  # True when ≥1 vLLM backend is up
     loaded_model: Optional[str] = None        # Model the current vLLM process was started with
     poc_validation_inference: bool = False
+    event_stream: int = EVENT_STREAM_VERSION  # Version of GET /events; absent on images without the stream
 
 
 class VersionsResponse(VersionedResponse):
@@ -77,11 +89,16 @@ async def _query_vllm_versions(
     return versions_response
 
 
-@router.get("/state")
-async def state(request: Request) -> StateResponse:
-    await update_service_state(request)
-    current_state: ServiceState = request.app.state.service_state
+def current_service_state(app: FastAPI) -> ServiceState:
+    """The service state read without stopping anything, unlike update_service_state."""
+    return service_state_of(
+        app.state.pow_manager.is_running(),
+        app.state.inference_manager.is_running(),
+        app.state.train_manager.is_running(),
+    )
 
+
+async def build_state(app: FastAPI, current_state: ServiceState) -> StateResponse:
     if current_state != ServiceState.INFERENCE:
         return StateResponse(state=current_state)
 
@@ -104,7 +121,7 @@ async def state(request: Request) -> StateResponse:
     else:
         poc_status = "IDLE"
 
-    runner = getattr(request.app.state.inference_manager, "vllm_runner", None)
+    runner = getattr(app.state.inference_manager, "vllm_runner", None)
     loaded_model = getattr(runner, "model", None) if runner is not None else None
     versions_response = await _query_vllm_versions(healthy_ports, loaded_model)
 
@@ -114,6 +131,30 @@ async def state(request: Request) -> StateResponse:
         inference_healthy=True,
         loaded_model=loaded_model,
         poc_validation_inference=versions_response.poc_validation_inference,
+    )
+
+
+@router.get("/state")
+async def state(request: Request) -> StateResponse:
+    await update_service_state(request)
+    return await build_state(request.app, request.app.state.service_state)
+
+
+@router.get("/events")
+async def events(request: Request) -> StreamingResponse:
+    bus: EventBus = request.app.state.event_bus
+    try:
+        subscriber = bus.subscribe()
+    except TooManySubscribers:
+        raise HTTPException(status_code=503, detail="Too many event streams")
+
+    async def snapshot() -> dict:
+        return (await build_state(request.app, current_service_state(request.app))).model_dump(mode="json")
+
+    return StreamingResponse(
+        stream_events(bus, subscriber, request.headers.get(LAST_EVENT_ID_HEADER), snapshot),
+        media_type=SSE_MEDIA_TYPE,
+        headers=SSE_HEADERS,
     )
 
 

@@ -40,12 +40,13 @@ type Request struct {
 type Fake struct {
 	mutex    sync.Mutex
 	replies  map[string]Reply
+	streams  map[string]*Stream
 	requests []Request
 }
 
 // New returns a fake with no scripted answers.
 func New() *Fake {
-	return &Fake{replies: map[string]Reply{}}
+	return &Fake{replies: map[string]Reply{}, streams: map[string]*Stream{}}
 }
 
 func routeKey(method, rawURL string) string {
@@ -67,11 +68,12 @@ func (f *Fake) Script(method, rawURL string, reply Reply) {
 	f.replies[routeKey(method, rawURL)] = reply
 }
 
-// Transports returns transports that send both probes and actions to the fake.
+// Transports returns transports that send probes, actions and streams to the fake.
 func (f *Fake) Transports() *client.Transports {
 	return &client.Transports{
 		Probe:  &http.Client{Transport: f},
 		Action: &http.Client{Transport: f},
+		Stream: &http.Client{Transport: f},
 	}
 }
 
@@ -104,7 +106,9 @@ func (f *Fake) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	f.mutex.Lock()
 	f.requests = append(f.requests, Request{Method: req.Method, Host: req.URL.Host, Path: req.URL.Path, Body: body})
-	reply, scripted := f.replies[requestKey(req.Method, req.URL.Host, req.URL.Path)]
+	key := requestKey(req.Method, req.URL.Host, req.URL.Path)
+	reply, scripted := f.replies[key]
+	stream := f.streams[key]
 	f.mutex.Unlock()
 
 	trace := httptrace.ContextClientTrace(req.Context())
@@ -122,6 +126,12 @@ func (f *Fake) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	if trace.WroteRequest != nil {
 		trace.WroteRequest(httptrace.WroteRequestInfo{})
+	}
+	if stream != nil {
+		if trace.GotFirstResponseByte != nil {
+			trace.GotFirstResponseByte()
+		}
+		return stream.respond(req), nil
 	}
 	if reply.Hang {
 		<-req.Context().Done()

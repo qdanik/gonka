@@ -1,6 +1,8 @@
 from fastapi import FastAPI
 from typing import List
 
+from api.events import EventBus, state_event_type
+from api.routes import build_state, current_service_state
 from common.manager import IManager
 
 import asyncio
@@ -37,3 +39,18 @@ async def watch_managers(
                 if unhealthy_counts[manager] > 0:
                     logger.info(f"Manager {manager.__class__.__name__} is healthy again, resetting unhealthy count")
                     unhealthy_counts[manager] = 0
+
+
+async def watch_state_changes(app: FastAPI, bus: EventBus, interval: float = 2):
+    """Publishes a `state` or `pow` event whenever the /state snapshot changes; reads the state without stopping anything."""
+    previous = None
+    while True:
+        try:
+            current = (await build_state(app, current_service_state(app))).model_dump(mode="json")
+        except Exception:
+            logger.exception("Reading the state for the event stream failed")
+        else:
+            if previous is not None and current != previous:
+                bus.publish(state_event_type(previous, current), current)
+            previous = current
+        await asyncio.sleep(interval)

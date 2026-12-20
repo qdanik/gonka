@@ -20,6 +20,7 @@ type source uint8
 const (
 	sourceProbe source = iota
 	sourceTraffic
+	sourceStream
 )
 
 // observation is one piece of evidence about an ML node.

@@ -407,6 +407,26 @@
         }
       }
     },
+    "/api/v1/events": {
+      "get": {
+        "tags": [
+          "API",
+          "API v1"
+        ],
+        "summary": "Events",
+        "operationId": "events_api_v1_events_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/stop": {
       "post": {
         "tags": [
@@ -652,6 +672,11 @@
         "properties": {
           "state": {
             "$ref": "#/components/schemas/ServiceState"
+          },
+          "event_stream": {
+            "type": "integer",
+            "title": "Event Stream",
+            "default": 1
           }
         },
         "type": "object",

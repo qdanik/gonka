@@ -58,6 +58,14 @@ def test_state_response_includes_version(client):
     assert data["version"]  # non-empty
 
 
+def test_state_response_advertises_the_event_stream(client):
+    """The API node opens GET /events only on nodes that report event_stream."""
+    response = client.get("/api/v1/state")
+
+    assert response.status_code == 200
+    assert response.json()["event_stream"] == 1
+
+
 def test_state_response_reports_release_version(client, monkeypatch):
     monkeypatch.setenv("MLNODE_RELEASE_VERSION", "3.0.14-post2")
 

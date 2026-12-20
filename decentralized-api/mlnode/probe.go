@@ -28,8 +28,7 @@ func probeControl(ctx context.Context, api *client.Client, timeout time.Duration
 	if state.State != client.StateInference {
 		return obs
 	}
-	idleAfterActive := state.PoCStatus == pocStatusIdle && previousPoCStatus != pocStatusIdle
-	if state.PoCStatus == pocStatusUnknown || afterAction || idleAfterActive {
+	if state.PoCStatus == pocStatusUnknown || afterAction || idleAfterActive(state.PoCStatus, previousPoCStatus) {
 		if poc, err := api.PoCStatus(callCtx); err == nil {
 			obs.PoC = &poc
 		}
@@ -65,11 +64,22 @@ func failedObservation(plane plane, err error, started time.Time) observation {
 	return observation{At: time.Now(), Started: started, plane: plane, source: sourceProbe, Reason: err.Error()}
 }
 
-func (n *node) probeInterval() time.Duration {
+// idleAfterActive reports whether a state answer says IDLE right after a status that was not IDLE, which needs a live read to confirm.
+func idleAfterActive(status, previous string) bool {
+	return status == pocStatusIdle && previous != pocStatusIdle
+}
+
+// probeInterval is the wait before the next probe of plane; a live event stream relaxes the control plane's while the node is OK and no action awaits its state.
+func (n *node) probeInterval(plane plane) time.Duration {
 	n.mutex.Lock()
 	defer n.mutex.Unlock()
 	switch n.verdict.Health {
-	case HealthOK, HealthDown:
+	case HealthOK:
+		if plane == planeControl && n.streamLive && !n.awaitingState {
+			return streamControlProbeInterval
+		}
+		return n.deps.cfg.ProbeInterval
+	case HealthDown:
 		return n.deps.cfg.ProbeInterval
 	default:
 		return suspectProbeInterval

@@ -28,15 +28,16 @@ See [proposals/mlnode-link/README.md](../../proposals/mlnode-link/README.md) for
 | `admission.go`, `planner.go` | pure admission rule and planner |
 | `restarts.go`, `validation.go` | clock-free trackers: restart backoff and cap, validation ledger |
 | `events.go` | event fan-out that never blocks the link |
+| `stream.go` | one node's event stream: reconnect, events as observations, resync |
 | `config.go`, `spec.go`, `status.go` | constants and environment, input contract, published status |
 
 `errorwindow.go`, `verdict.go` and the trackers take the time as an argument; no pure file starts a goroutine.
 
-A control probe takes `poc_status` and `inference_healthy` from the state answer and a node that had a real request succeed within `ProbeInterval` while vLLM should serve skips its serving probe; the rules, including when `/pow/status` is read live, are in the [proposal](../../proposals/mlnode-link/README.md). Every control probe also sets the node's `dapi_mlnode_ping_up` and `dapi_mlnode_ping_rtt_seconds` series, and removing a node deletes its series.
+A control probe takes `poc_status` and `inference_healthy` from the state answer and a node that had a real request succeed within `ProbeInterval` while vLLM should serve skips its serving probe; the rules, including when `/pow/status` is read live, are in the [proposal](../../proposals/mlnode-link/README.md). A node whose state answer reports `event_stream` also gets an event stream (`GET /api/v1/events`, see [Event stream](../../proposals/mlnode-link/README.md#event-stream)): its events become observations, and control probes relax to 30 s while the stream delivers heartbeats. Every control probe also sets the node's `dapi_mlnode_ping_up` and `dapi_mlnode_ping_rtt_seconds` series, and removing a node deletes its series.
 
 ## Configuration
 
-the `mlnode_link` keys `probe_interval`, `control_timeout`, `serving_timeout` and `validation_inference_share` of the dapi config, or `DAPI_MLNODE_LINK__PROBE_INTERVAL`, `DAPI_MLNODE_LINK__CONTROL_TIMEOUT`, `DAPI_MLNODE_LINK__SERVING_TIMEOUT` and `DAPI_MLNODE_LINK__VALIDATION_INFERENCE_SHARE` in the environment; defaults and validation rules are in [Constants and configuration](../../proposals/mlnode-link/README.md#constants-and-configuration). Every other threshold is a named constant in `config.go`.
+the `mlnode_link` keys `probe_interval`, `control_timeout`, `serving_timeout`, `validation_inference_share` and `event_stream_enabled` of the dapi config, or `DAPI_MLNODE_LINK__PROBE_INTERVAL`, `DAPI_MLNODE_LINK__CONTROL_TIMEOUT`, `DAPI_MLNODE_LINK__SERVING_TIMEOUT`, `DAPI_MLNODE_LINK__VALIDATION_INFERENCE_SHARE` and `DAPI_MLNODE_LINK__EVENT_STREAM_ENABLED` (default `true`) in the environment; defaults and validation rules are in [Constants and configuration](../../proposals/mlnode-link/README.md#constants-and-configuration). Every other threshold is a named constant in `config.go`.
 
 ## Tests
 

@@ -71,7 +71,7 @@ func TestEarlyShareGuardDefaults(t *testing.T) {
 
 // Test flow:
 // 1. Load the config from yaml with no mlnode_link keys and no environment overrides.
-// 2. Assert the link keys equal the mlnode defaults and convert to a valid link config.
+// 2. Assert the link keys equal the mlnode defaults, with the event stream on, and convert to a valid link config.
 func TestMLNodeLinkDefaults(t *testing.T) {
 	m := &apiconfig.ConfigManager{KoanProvider: rawbytes.Provider([]byte(testYaml))}
 	require.NoError(t, m.Load())
@@ -82,23 +82,25 @@ func TestMLNodeLinkDefaults(t *testing.T) {
 	linkConfig, err := got.LinkConfig()
 	require.NoError(t, err)
 	require.Equal(t, mlnode.DefaultConfig(), linkConfig)
+	require.True(t, linkConfig.EventStreamEnabled)
 }
 
 // Test flow:
-// 1. Set the four DAPI_MLNODE_LINK__ variables and load the config.
+// 1. Set the five DAPI_MLNODE_LINK__ variables, the stream switch to false, and load the config.
 // 2. Assert the values are read and convert to the link config.
 func TestMLNodeLinkEnvOverrides(t *testing.T) {
 	t.Setenv("DAPI_MLNODE_LINK__PROBE_INTERVAL", "8s")
 	t.Setenv("DAPI_MLNODE_LINK__CONTROL_TIMEOUT", "2s")
 	t.Setenv("DAPI_MLNODE_LINK__SERVING_TIMEOUT", "4s")
 	t.Setenv("DAPI_MLNODE_LINK__VALIDATION_INFERENCE_SHARE", "0.5")
+	t.Setenv("DAPI_MLNODE_LINK__EVENT_STREAM_ENABLED", "false")
 	m := &apiconfig.ConfigManager{KoanProvider: rawbytes.Provider([]byte(testYaml))}
 	require.NoError(t, m.Load())
 
 	linkConfig, err := m.GetMLNodeLinkConfig().LinkConfig()
 
 	require.NoError(t, err)
-	require.Equal(t, mlnode.Config{ProbeInterval: 8 * time.Second, ControlTimeout: 2 * time.Second, ServingTimeout: 4 * time.Second, ValidationInferenceShare: 0.5}, linkConfig)
+	require.Equal(t, mlnode.Config{ProbeInterval: 8 * time.Second, ControlTimeout: 2 * time.Second, ServingTimeout: 4 * time.Second, ValidationInferenceShare: 0.5, EventStreamEnabled: false}, linkConfig)
 }
 
 // Test flow:

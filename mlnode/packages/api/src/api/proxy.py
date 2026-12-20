@@ -1,6 +1,6 @@
 import asyncio
 import os
-from typing import Dict, List, Optional, Set
+from typing import Callable, Dict, List, Optional, Set
 
 import uvicorn
 import httpx
@@ -42,6 +42,8 @@ compatibility_app: Optional[FastAPI] = None
 compatibility_server_task: Optional[asyncio.Task] = None
 compatibility_server: Optional[object] = None  # uvicorn.Server instance
 health_check_task: Optional[asyncio.Task] = None
+# Called with (port, healthy) when the health loop flips a backend; the app wires it to the event bus.
+on_backend_change: Optional[Callable[[int, bool], None]] = None
 
 
 class ProxyMiddleware(BaseHTTPMiddleware):
@@ -263,6 +265,8 @@ async def _health_check_vllm(interval: float = 2.0):
             prev = vllm_healthy.get(p)
             if prev != ok:
                 logger.info("%s:%d is %s", VLLM_HOST, p, "UP" if ok else "DOWN")
+                if on_backend_change is not None:
+                    on_backend_change(p, ok)
             vllm_healthy[p] = ok
             
             # Poll PoC status for healthy backends
