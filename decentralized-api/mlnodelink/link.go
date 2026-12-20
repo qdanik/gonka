@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"decentralized-api/mlnodelink/mlnodeapi"
+	"decentralized-api/observability"
 )
 
 // Link is what the rest of dapi uses to talk to its ML nodes.
@@ -30,7 +31,7 @@ type Link interface {
 
 	ReportOutcome(node NodeID, o Outcome)
 	DispatchValidation(ctx context.Context, node NodeID, job ValidationJob) error
-	RecordVerdict(model string, verdict mlnodeapi.ValidatedResult)
+	RecordVerdict(model string, verdict mlnodeapi.ValidatedResultV2)
 	// ForgetValidationStage drops the jobs of a stage at the end of its validation phase.
 	ForgetValidationStage(stage int64)
 	ValidationExecutors(model string) []NodeID
@@ -157,6 +158,7 @@ func (s *Service) Remove(id NodeID) {
 	}
 	s.nodes.Store(&next)
 	removed.stop()
+	observability.DeleteMLNodePingMetrics(string(id))
 	s.retired[removed] = struct{}{}
 	go s.release(removed)
 	s.deps.restarts.Forget(id)

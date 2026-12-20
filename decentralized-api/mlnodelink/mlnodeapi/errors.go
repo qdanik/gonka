@@ -3,6 +3,7 @@ package mlnodeapi
 import (
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 )
@@ -43,6 +44,14 @@ func (e *PhaseError) Unwrap() error { return e.Err }
 type StatusError struct {
 	Code int
 	Body string
+}
+
+// ErrNotImplemented is the cause of a call to an endpoint that the ML node does not serve; an older ML node answers it with 404 or 405.
+var ErrNotImplemented = errors.New("endpoint not implemented by the ML node")
+
+// Is reports whether the answer says that the ML node does not serve the endpoint.
+func (e *StatusError) Is(target error) bool {
+	return target == ErrNotImplemented && (e.Code == http.StatusNotFound || e.Code == http.StatusMethodNotAllowed)
 }
 
 // Error reports the status code and the answer body.

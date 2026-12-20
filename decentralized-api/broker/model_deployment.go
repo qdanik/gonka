@@ -1,14 +1,10 @@
 package broker
 
 import (
-	"common/logging"
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"reflect"
 	"strings"
-	"time"
 
 	"decentralized-api/apiconfig"
 
@@ -91,13 +87,6 @@ func modelArgsFromConfig(config apiconfig.ModelConfig) ModelArgs {
 	}
 }
 
-func modelConfigFromArgs(config ModelArgs) apiconfig.ModelConfig {
-	return apiconfig.ModelConfig{
-		Args:          append([]string(nil), config.Args...),
-		ModelOverride: copyModelOverride(config.ModelOverride),
-	}
-}
-
 func copyModelOverride(override *apiconfig.ModelOverride) *apiconfig.ModelOverride {
 	if override == nil {
 		return nil
@@ -106,110 +95,11 @@ func copyModelOverride(override *apiconfig.ModelOverride) *apiconfig.ModelOverri
 	return &copy
 }
 
-func modelArgsEqual(a, b ModelArgs) bool {
-	return reflect.DeepEqual(a, b)
-}
-
-// activeDeploymentChanged reports whether the currently assigned deployment
-// changed. Inactive-model edits do not count. If the assigned model was removed
-// from local support, assignedModelRemoved is true and changed is false so DAPI
-// waits for a new chain assignment instead of deploying a fallback.
-func activeDeploymentChanged(
-	epochMLNodes map[string]types.MLNodeInfo,
-	oldModels map[string]ModelArgs,
-	newModels map[string]ModelArgs,
-) (changed bool, assignedModelRemoved bool) {
-	oldID, oldOK := ResolveNodeModelID(epochMLNodes, oldModels)
-	newID, newOK := ResolveNodeModelID(epochMLNodes, newModels)
-	if oldOK && !newOK {
-		return false, true
-	}
-	if !newOK {
-		return false, false
-	}
-	if !oldOK || oldID != newID {
-		return true, false
-	}
-	return !modelArgsEqual(oldModels[oldID], newModels[newID]), false
-}
-
-func (b *Broker) refreshDeploymentUpdatePendingFromApplied(nodeID string) {
-	if b.configManager == nil {
-		return
-	}
-	b.mu.RLock()
-	node, exists := b.nodes[nodeID]
-	if !exists {
-		b.mu.RUnlock()
-		return
-	}
-	nodeModels := make(map[string]ModelArgs, len(node.Node.Models))
-	for id, config := range node.Node.Models {
-		nodeModels[id] = modelArgsFromConfig(modelConfigFromArgs(config))
-	}
-	epochNodes := make(map[string]types.MLNodeInfo, len(node.State.EpochMLNodes))
-	for id, info := range node.State.EpochMLNodes {
-		epochNodes[id] = info
-	}
-	epochModels := make(map[string]types.Model, len(node.State.EpochModels))
-	for id, model := range node.State.EpochModels {
-		epochModels[id] = model
-	}
-	b.mu.RUnlock()
-
-	if b.hasStaleApplied(nodeID) {
-		// Delete timed out or failed. A leftover row can match this
-		// registration's fingerprint and skip redeploy on a new host.
-		b.markDeploymentUpdatePending(nodeID)
-		ctx, cancel := context.WithTimeout(context.Background(), appliedDeploymentDeleteTimeout)
-		err := b.configManager.DeleteAppliedDeploymentsForNode(ctx, nodeID)
-		cancel()
-		if err != nil {
-			logging.Warn("Failed to retry applied-deployment delete for stale node", types.Config,
-				"node_id", nodeID, "error", err)
-		} else {
-			b.clearStaleApplied(nodeID)
-		}
-		return
-	}
-
-	modelID, ok := b.resolveSupportedNodeModelID(epochNodes, nodeModels)
-	if !ok {
-		return
-	}
-	local := nodeModels[modelID]
-	model, ok := epochModels[modelID]
-	if !ok {
-		return
-	}
-	expected := b.ResolveModelDeployment(model, local)
-	applied, found, err := b.configManager.GetAppliedDeployment(context.Background(), nodeID)
-	if err != nil {
-		logging.Warn("Failed to load applied model deployment", types.Config,
-			"node_id", nodeID, "model_id", modelID, "error", err)
-		return
-	}
-
-	if !found {
-		// Missing record: redeploy only for overrides; baseline nodes stay serving.
-		if local.ModelOverride != nil {
-			b.markDeploymentUpdatePending(nodeID)
-		}
-		return
-	}
-	if applied.ModelID != expected.GovernanceID ||
-		applied.Fingerprint != expected.Fingerprint() {
-		b.markDeploymentUpdatePending(nodeID)
-	}
-}
-
-func (b *Broker) markDeploymentUpdatePending(nodeID string) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if current, ok := b.nodes[nodeID]; ok {
-		current.State.DeploymentUpdatePending = true
-		current.State.DeploymentRetryAfter = time.Time{}
-	}
+// assignedModelRemoved reports whether the edit drops the model the chain assigned to the node, so DAPI waits for a new chain assignment instead of deploying a fallback.
+func assignedModelRemoved(epochMLNodes map[string]types.MLNodeInfo, oldModels, newModels map[string]ModelArgs) bool {
+	_, oldOK := ResolveNodeModelID(epochMLNodes, oldModels)
+	_, newOK := ResolveNodeModelID(epochMLNodes, newModels)
+	return oldOK && !newOK
 }
 
 func (b *Broker) noteStaleApplied(nodeID string) {

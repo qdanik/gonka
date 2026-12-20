@@ -1,5 +1,4 @@
 // Package mlnodeapi is the HTTP client for the ML node's control and serving APIs; every failure is a [PhaseError] naming the phase the exchange stalled in.
-// Its PoC wire types alias those of mlnodeclient; the state, inference-up and models bodies are copies that TestWireFormatMatchesMlnodeclient checks.
 //
 // See proposals/mlnode-link/README.md.
 package mlnodeapi

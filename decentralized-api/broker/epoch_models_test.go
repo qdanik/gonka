@@ -231,13 +231,13 @@ func TestUpdateNodeWithEpochData_ConfirmationGenerationRecoversOwnModelAfterSubg
 	params.startPoCBlockHeight = 500
 	scheduledModel := func() string {
 		broker.mu.RLock()
-		state := broker.nodes["node-1"].State
+		node := *broker.nodes["node-1"]
 		broker.mu.RUnlock()
-		cmd, ok := broker.getCommandForState("node-1", &state, nodeModels, params, nil, 1, &types.ConfirmationPoCEvent{TriggerHeight: 500}).(StartPoCNodeCommandV2)
-		if !ok {
+		spec, ok := broker.specFor(&node, *broker.phaseTracker.GetCurrentEpochState(), params, nil, "")
+		if !ok || spec.Desired.PoC == nil {
 			return ""
 		}
-		return cmd.Model
+		return spec.Desired.PoC.Model
 	}
 	epochState := broker.phaseTracker.GetCurrentEpochState()
 

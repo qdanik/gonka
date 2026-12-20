@@ -18,10 +18,13 @@ func (r *rig) stops(name string) int {
 }
 
 func (r *rig) triggerRestart(name string) {
+	health := servingURL(name) + "/health"
+	r.script(http.MethodGet, health, mlnodetest.Reply{Status: http.StatusServiceUnavailable})
 	for i := 0; i < errorsToRestart; i++ {
 		r.outcome(name, OutcomeServerError)
 		r.advance(3 * time.Second)
 	}
+	r.script(http.MethodGet, health, mlnodetest.Reply{})
 }
 
 // Test flow:
@@ -417,6 +420,55 @@ func TestUnhealthyInferenceReportedAfterARestartCountsAsEvidence(t *testing.T) {
 		status := r.status("a")
 		if status.Health != HealthRestarting || status.Reason != inferenceUnhealthyReason {
 			t.Fatalf("health %v, reason %q; want restarting with %q", status.Health, status.Reason, inferenceUnhealthyReason)
+		}
+	})
+}
+
+// Test flow:
+// 1. Run a healthy inference node whose /health answers, as it does after users cancel requests an older devshardd reports as transport errors.
+// 2. Report three transport-error outcomes 2 s apart.
+// 3. Assert the node is Suspect and vLLM is not stopped, then advance past the error window and assert the node is OK again.
+func TestTrafficErrorsWithAnAnsweringHealthProbeDoNotRestart(t *testing.T) {
+	withRig(t, func(r *rig) {
+		r.scriptHealthy("a", false)
+		r.link.Upsert(specFor("a", 1, ModeInference))
+		r.start()
+		r.advance(defaultProbeInterval)
+
+		for i := 0; i < errorsToRestart; i++ {
+			r.outcome("a", OutcomeTransportError)
+			r.advance(2 * time.Second)
+		}
+
+		if health := r.status("a").Health; health != HealthSuspect {
+			t.Fatalf("after three transport errors: %v, want suspect", health)
+		}
+		r.advance(errorWindowSpan + defaultProbeInterval)
+		if stops := r.stops("a"); stops != 0 {
+			t.Fatalf("vLLM stopped %d times on a node whose /health answers", stops)
+		}
+		if health := r.status("a").Health; health != HealthOK {
+			t.Fatalf("after the window: %v, want ok", health)
+		}
+	})
+}
+
+// Test flow:
+// 1. Run a healthy inference node, then make /health answer 503.
+// 2. Run until the three counted probe failures fall inside the error window.
+// 3. Assert vLLM was stopped once and no traffic error was needed.
+func TestFailingHealthProbesRestartWithoutTrafficErrors(t *testing.T) {
+	withRig(t, func(r *rig) {
+		r.scriptHealthy("a", false)
+		r.link.Upsert(specFor("a", 1, ModeInference))
+		r.start()
+		r.advance(defaultProbeInterval)
+
+		r.script(http.MethodGet, servingURL("a")+"/health", mlnodetest.Reply{Status: http.StatusServiceUnavailable})
+		r.advance(defaultProbeInterval + errorsToRestart*suspectProbeInterval)
+
+		if stops := r.stops("a"); stops != 1 {
+			t.Fatalf("vLLM stopped %d times after failing probes, want 1", stops)
 		}
 	})
 }

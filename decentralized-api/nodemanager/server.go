@@ -15,6 +15,7 @@ import (
 	"decentralized-api/apiconfig"
 	"decentralized-api/broker"
 	"decentralized-api/chainphase"
+	"decentralized-api/mlnodelink"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -26,7 +27,6 @@ import (
 type brokerAcquirer interface {
 	AcquireMLNode(ctx context.Context, model string, skipNodeIDs []string) (lockID, endpoint, nodeID string, err error)
 	ReleaseMLNode(lockID string, outcome broker.InferenceResult) (nodeID string, err error)
-	TriggerStatusQuery(bypassDebounce bool)
 	GetNodes() ([]broker.NodeResponse, error)
 }
 
@@ -130,9 +130,6 @@ func (s *Server) ReleaseMLNode(ctx context.Context, req *gen.ReleaseMLNodeReques
 	outcome := outcomeFromProto(req.Outcome)
 	nodeID, err := s.broker.ReleaseMLNode(lockID, outcome)
 	if err == nil {
-		if req.Outcome == gen.ReleaseOutcome_TRANSPORT_ERROR || req.Outcome == gen.ReleaseOutcome_TIMEOUT {
-			s.broker.TriggerStatusQuery(false)
-		}
 		logMLNodeStage(ctx, slog.LevelInfo, StageMLNodeRelease,
 			"lock_id", lockID,
 			"node_id", nodeID,
@@ -183,7 +180,7 @@ func (s *Server) ListNodeCapacity(_ context.Context, _ *gen.ListNodeCapacityRequ
 		ServedAtUnix: time.Now().Unix(),
 	}
 	for _, nr := range nodes {
-		statusStr := nr.State.CurrentStatus.String()
+		statusStr := nr.State.HardwareStatus().String()
 		maxConcurrent := int32(nr.Node.MaxConcurrent)
 		lockCount := int32(nr.State.LockCount)
 		if len(nr.Node.Models) == 0 {
@@ -239,12 +236,12 @@ func outcomeFromProto(o gen.ReleaseOutcome) broker.InferenceResult {
 	case gen.ReleaseOutcome_SUCCESS:
 		return broker.InferenceSuccess{}
 	case gen.ReleaseOutcome_TRANSPORT_ERROR:
-		return broker.InferenceError{Message: "transport error"}
+		return broker.InferenceError{Message: "transport error", OutcomeKind: mlnodelink.OutcomeTransportError}
 	case gen.ReleaseOutcome_APPLICATION_ERROR:
-		return broker.InferenceError{Message: "application error"}
+		return broker.InferenceError{Message: "application error", OutcomeKind: mlnodelink.OutcomeClientError}
 	case gen.ReleaseOutcome_TIMEOUT:
-		return broker.InferenceError{Message: "timeout"}
+		return broker.InferenceError{Message: "timeout", OutcomeKind: mlnodelink.OutcomeTimeout}
 	default:
-		return broker.InferenceError{Message: fmt.Sprintf("unknown outcome: %v", o)}
+		return broker.InferenceError{Message: fmt.Sprintf("unknown outcome: %v", o), OutcomeKind: mlnodelink.OutcomeClientError}
 	}
 }

@@ -7,6 +7,7 @@ import (
 
 	"decentralized-api/broker"
 	"decentralized-api/chainphase"
+	"decentralized-api/mlnodelink"
 
 	"github.com/productscience/inference/x/inference/types"
 	"github.com/stretchr/testify/require"
@@ -245,7 +246,7 @@ func TestFilterNodesForValidation_UnderChallengeNothingPreserved(t *testing.T) {
 	nodes := []broker.NodeResponse{{
 		Node: broker.Node{Id: "n1"},
 		State: broker.NodeState{
-			CurrentStatus:   types.HardwareNodeStatus_POC,
+			Link:            &mlnodelink.Status{Health: mlnodelink.HealthOK, Desired: mlnodelink.ModePoCGenerate},
 			PreservedModels: map[string]bool{"m": true},
 			AdminState:      broker.AdminState{Enabled: true, Epoch: 0},
 		},
@@ -259,7 +260,7 @@ func TestFilterNodesForValidation_NotUnderChallengeKeepsPreserved(t *testing.T) 
 	nodes := []broker.NodeResponse{{
 		Node: broker.Node{Id: "n1"},
 		State: broker.NodeState{
-			CurrentStatus:   types.HardwareNodeStatus_POC,
+			Link:            &mlnodelink.Status{Health: mlnodelink.HealthOK, Desired: mlnodelink.ModePoCGenerate},
 			PreservedModels: map[string]bool{"m": true},
 			AdminState:      broker.AdminState{Enabled: true, Epoch: 0},
 		},

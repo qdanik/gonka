@@ -11,7 +11,6 @@ import (
 	"testing"
 	"testing/synctest"
 
-	"decentralized-api/mlnodeclient"
 	"decentralized-api/mlnodelink/mlnodeapi"
 	"decentralized-api/mlnodelink/mlnodetest"
 )
@@ -53,9 +52,9 @@ func (r *recorder) take() []recordedRequest {
 
 // Test flow:
 // 1. Start a control and a serving httptest server that record every request.
-// 2. For each client method, call the mlnodeclient equivalent, then the mlnodeapi one.
-// 3. Assert both sent the same requests (server, method, path, body) and that each sent exactly one.
-func TestWireFormatMatchesMlnodeclient(t *testing.T) {
+// 2. Call each client method once.
+// 3. Assert each call sent exactly one request with the server, method, path and body the ML node API expects.
+func TestWireFormat(t *testing.T) {
 	var rec recorder
 	control := httptest.NewServer(rec.handler("control"))
 	defer control.Close()
@@ -63,48 +62,71 @@ func TestWireFormatMatchesMlnodeclient(t *testing.T) {
 	defer serving.Close()
 
 	ctx := context.Background()
-	existingClient := mlnodeclient.NewNodeClient(control.URL, serving.URL)
-	linkClient := mlnodeapi.New(mlnodeapi.Endpoint{ControlURL: control.URL, ServingURL: serving.URL}, mlnodeapi.NewTransports())
+	client := mlnodeapi.New(mlnodeapi.Endpoint{ControlURL: control.URL, ServingURL: serving.URL}, mlnodeapi.NewTransports())
 	deployment := mlnodeapi.Deployment{LoadModel: "model-a", Args: []string{"--tp", "2"}}
-	initRequest := mlnodeapi.PoCInitRequest{BlockHash: "hash", BlockHeight: 7, PublicKey: "key", NodeId: 3, NodeCount: 5, PocStrongerRng: true}
-	generateRequest := mlnodeapi.PoCGenerateRequest{BlockHash: "hash", BlockHeight: 7, PublicKey: "key", NodeId: 3, Nonces: []int64{1, 2}}
+	initRequest := mlnodeapi.PoCInitGenerateRequestV2{BlockHash: "hash", BlockHeight: 7, PublicKey: "key", NodeId: 3, NodeCount: 5, PocStrongerRng: true}
+	generateRequest := mlnodeapi.PoCGenerateRequestV2{BlockHash: "hash", BlockHeight: 7, PublicKey: "key", NodeId: 3, Nonces: []int64{1, 2}}
+	commit := "abc"
+	model := mlnodeapi.Model{HfRepo: "org/model", HfCommit: &commit}
+	const modelBody = `{"hf_repo":"org/model","hf_commit":"abc"}`
 
 	cases := []struct {
-		name        string
-		viaExisting func() error
-		viaLink     func() error
-		wantLen     int
+		name string
+		call func() error
+		want recordedRequest
 	}{
-		{"state", func() error { _, err := existingClient.NodeState(ctx); return err }, func() error { _, err := linkClient.State(ctx); return err }, 1},
-		{"serving health", func() error { _, err := existingClient.InferenceHealth(ctx); return err }, func() error { return linkClient.ServingHealth(ctx) }, 1},
-		{"loaded models", func() error { _, err := existingClient.GetLoadedModels(ctx); return err }, func() error { _, err := linkClient.LoadedModels(ctx); return err }, 1},
-		{"stop", func() error { return existingClient.Stop(ctx) }, func() error { return linkClient.Stop(ctx) }, 1},
-		{"inference up", func() error { return existingClient.InferenceUp(ctx, "model-a", []string{"--tp", "2"}) }, func() error { return linkClient.InferenceUp(ctx, deployment) }, 1},
-		{"poc status", func() error { _, err := existingClient.GetPowStatusV2(ctx); return err }, func() error { _, err := linkClient.PoCStatus(ctx); return err }, 1},
-		{"poc init", func() error { _, err := existingClient.InitGenerateV2(ctx, initRequest); return err }, func() error { _, err := linkClient.PoCInit(ctx, initRequest); return err }, 1},
-		{"poc generate", func() error { _, err := existingClient.GenerateV2(ctx, generateRequest); return err }, func() error { _, err := linkClient.PoCGenerate(ctx, generateRequest); return err }, 1},
-		{"poc stop", func() error { _, err := existingClient.StopPowV2(ctx); return err }, func() error { _, err := linkClient.PoCStop(ctx); return err }, 1},
+		{"state", func() error { _, err := client.State(ctx); return err }, recordedRequest{"control", http.MethodGet, "/api/v1/state", ""}},
+		{"serving health", func() error { return client.ServingHealth(ctx) }, recordedRequest{"serving", http.MethodGet, "/health", ""}},
+		{"loaded models", func() error { _, err := client.LoadedModels(ctx); return err }, recordedRequest{"serving", http.MethodGet, "/v1/models", ""}},
+		{"stop", func() error { return client.Stop(ctx) }, recordedRequest{"control", http.MethodPost, "/api/v1/stop", ""}},
+		{"inference up", func() error { return client.InferenceUp(ctx, deployment) }, recordedRequest{"control", http.MethodPost, "/api/v1/inference/up", `{"model":"model-a","dtype":"auto","additional_args":["--tp","2"]}`}},
+		{"poc status", func() error { _, err := client.PoCStatus(ctx); return err }, recordedRequest{"control", http.MethodGet, "/api/v1/inference/pow/status", ""}},
+		{"poc init", func() error { _, err := client.PoCInit(ctx, initRequest); return err }, recordedRequest{"control", http.MethodPost, "/api/v1/inference/pow/init/generate", `{"block_hash":"hash","block_height":7,"public_key":"key","node_id":3,"node_count":5,"params":{"model":"","seq_len":0},"poc_stronger_rng":true}`}},
+		{"poc generate", func() error { _, err := client.PoCGenerate(ctx, generateRequest); return err }, recordedRequest{"control", http.MethodPost, "/api/v1/inference/pow/generate", `{"block_hash":"hash","block_height":7,"public_key":"key","node_id":3,"node_count":0,"nonces":[1,2],"params":{"model":"","seq_len":0}}`}},
+		{"poc stop", func() error { _, err := client.PoCStop(ctx); return err }, recordedRequest{"control", http.MethodPost, "/api/v1/inference/pow/stop", `{}`}},
+		{"model status", func() error { _, err := client.CheckModelStatus(ctx, model); return err }, recordedRequest{"control", http.MethodPost, "/api/v1/models/status", modelBody}},
+		{"model download", func() error { _, err := client.DownloadModel(ctx, model); return err }, recordedRequest{"control", http.MethodPost, "/api/v1/models/download", modelBody}},
+		{"model delete", func() error { _, err := client.DeleteModel(ctx, model); return err }, recordedRequest{"control", http.MethodDelete, "/api/v1/models", modelBody}},
+		{"model list", func() error { _, err := client.ListModels(ctx); return err }, recordedRequest{"control", http.MethodGet, "/api/v1/models/list", ""}},
+		{"disk space", func() error { _, err := client.GetDiskSpace(ctx); return err }, recordedRequest{"control", http.MethodGet, "/api/v1/models/space", ""}},
+		{"gpu devices", func() error { _, err := client.GetGPUDevices(ctx); return err }, recordedRequest{"control", http.MethodGet, "/api/v1/gpu/devices", ""}},
+		{"gpu driver", func() error { _, err := client.GetGPUDriver(ctx); return err }, recordedRequest{"control", http.MethodGet, "/api/v1/gpu/driver", ""}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			rec.take()
-			if err := tc.viaExisting(); err != nil {
-				t.Fatalf("mlnodeclient call: %v", err)
-			}
-			want := rec.take()
-			if err := tc.viaLink(); err != nil {
-				t.Fatalf("mlnodeapi call: %v", err)
+			if err := tc.call(); err != nil {
+				t.Fatalf("call: %v", err)
 			}
 			got := rec.take()
-			if len(want) != tc.wantLen || len(got) != tc.wantLen {
-				t.Fatalf("request count: mlnodeclient %d, mlnodeapi %d, want %d", len(want), len(got), tc.wantLen)
-			}
-			for i := range want {
-				if want[i] != got[i] {
-					t.Fatalf("request %d differs:\n mlnodeclient %+v\n mlnodeapi    %+v", i, want[i], got[i])
-				}
+			if len(got) != 1 || got[0] != tc.want {
+				t.Fatalf("requests = %+v, want exactly %+v", got, tc.want)
 			}
 		})
+	}
+}
+
+// Test flow:
+// 1. Script 404 on the model status route, 405 on the GPU devices route and 500 on the GPU driver route.
+// 2. Call all three.
+// 3. Assert the 404 and the 405 match ErrNotImplemented and the 500 does not.
+func TestOldMLNodeEndpointsAreNotImplemented(t *testing.T) {
+	fake := mlnodetest.New()
+	fake.Script(http.MethodPost, controlURL+"/api/v1/models/status", mlnodetest.Reply{Status: http.StatusNotFound})
+	fake.Script(http.MethodGet, controlURL+"/api/v1/gpu/devices", mlnodetest.Reply{Status: http.StatusMethodNotAllowed})
+	fake.Script(http.MethodGet, controlURL+"/api/v1/gpu/driver", mlnodetest.Reply{Status: http.StatusInternalServerError})
+	client := mlnodeapi.New(mlnodeapi.Endpoint{ControlURL: controlURL, ServingURL: servingURL}, fake.Transports())
+	ctx := context.Background()
+
+	_, statusErr := client.CheckModelStatus(ctx, mlnodeapi.Model{HfRepo: "org/model"})
+	_, devicesErr := client.GetGPUDevices(ctx)
+	_, driverErr := client.GetGPUDriver(ctx)
+
+	if !errors.Is(statusErr, mlnodeapi.ErrNotImplemented) || !errors.Is(devicesErr, mlnodeapi.ErrNotImplemented) {
+		t.Fatalf("404 and 405 must match ErrNotImplemented, got %v and %v", statusErr, devicesErr)
+	}
+	if errors.Is(driverErr, mlnodeapi.ErrNotImplemented) {
+		t.Fatalf("a 500 must not match ErrNotImplemented, got %v", driverErr)
 	}
 }
 

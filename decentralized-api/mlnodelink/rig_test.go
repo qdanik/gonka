@@ -85,13 +85,13 @@ func (r *rig) outcome(name string, kind OutcomeKind) {
 }
 
 func (r *rig) verdict(number int) {
-	r.link.RecordVerdict(testModel, mlnodeapi.ValidatedResult{BlockHeight: 100, PublicKey: "validatee", NodeId: number})
+	r.link.RecordVerdict(testModel, mlnodeapi.ValidatedResultV2{BlockHeight: 100, PublicKey: "validatee", NodeId: number})
 }
 
 func (r *rig) dispatch(name string) error {
 	return r.link.DispatchValidation(context.Background(), NodeID(name), ValidationJob{
 		Key:     JobKey{Stage: 100, Model: testModel, Validatee: "validatee"},
-		Request: mlnodeapi.PoCGenerateRequest{BlockHeight: 100, PublicKey: "validatee"},
+		Request: mlnodeapi.PoCGenerateRequestV2{BlockHeight: 100, PublicKey: "validatee"},
 	})
 }
 

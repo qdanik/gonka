@@ -2,11 +2,11 @@ package mlnodelink
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
 	"common/logging"
-	"decentralized-api/mlnodeclient"
 	"decentralized-api/mlnodelink/mlnodeapi"
 	"github.com/productscience/inference/x/inference/types"
 )
@@ -18,6 +18,8 @@ const (
 	pocStatusIdle       = "IDLE"
 	// pocStatusUnknown is the PoC status of a node that is not running vLLM or has not reported one.
 	pocStatusUnknown = ""
+	// defaultRevision is the commit of a deployment that loads the model's default revision.
+	defaultRevision = ""
 )
 
 // pocStatusNeedsStop reports whether the ML node's aggregate PoC status means generation or validation work is running.
@@ -27,15 +29,18 @@ func pocStatusNeedsStop(status string) bool {
 
 // runAction executes one action against the ML node, each call under its own deadline.
 // It returns the progress after the action; on error the progress is unchanged.
-func runAction(ctx context.Context, node NodeID, client *mlnodeapi.Client, kind ActionKind, desired Desired, progress nodeProgress) (nodeProgress, error) {
+// beforeStop is called once, right before a redeploy takes vLLM down.
+func runAction(ctx context.Context, node NodeID, client *mlnodeapi.Client, kind ActionKind, desired Desired, progress nodeProgress, beforeStop func()) (nodeProgress, error) {
 	switch kind {
 	case ActionStop:
 		if err := callWithin(ctx, stopTimeout, client.Stop); err != nil {
 			return progress, fmt.Errorf("stop: %w", err)
 		}
 		return nodeProgress{}, nil
-	case ActionInferenceUp, ActionRestart:
-		return redeploy(ctx, client, desired.Deployment, progress)
+	case ActionInferenceUp:
+		return redeploy(ctx, node, client, desired.Deployment, progress, true, beforeStop)
+	case ActionRestart:
+		return redeploy(ctx, node, client, desired.Deployment, progress, false, beforeStop)
 	case ActionKeepInference:
 		return keepInference(ctx, node, client, progress), nil
 	case ActionPoCStart:
@@ -53,7 +58,18 @@ func callWithin(ctx context.Context, timeout time.Duration, call func(context.Co
 	return call(callCtx)
 }
 
-func redeploy(ctx context.Context, client *mlnodeapi.Client, deployment Deployment, progress nodeProgress) (nodeProgress, error) {
+// errDeploymentDeferred is the cause of a redeploy that waits for the model to be downloaded while the running deployment keeps serving.
+var errDeploymentDeferred = errors.New("deployment deferred until the model is downloaded")
+
+// redeploy stops vLLM and brings it up with the deployment.
+// With keepServing, a vLLM that still answers is left running until the deployment's model is downloaded.
+func redeploy(ctx context.Context, node NodeID, client *mlnodeapi.Client, deployment Deployment, progress nodeProgress, keepServing bool, beforeStop func()) (nodeProgress, error) {
+	if keepServing && callWithin(ctx, modelCheckTimeout, client.ServingHealth) == nil {
+		if err := ensureModelDownloaded(ctx, node, client, deployment); err != nil {
+			return progress, err
+		}
+	}
+	beforeStop()
 	if err := callWithin(ctx, stopTimeout, client.Stop); err != nil {
 		return progress, fmt.Errorf("stop: %w", err)
 	}
@@ -62,6 +78,36 @@ func redeploy(ctx context.Context, client *mlnodeapi.Client, deployment Deployme
 		return progress, fmt.Errorf("inference up: %w", err)
 	}
 	return nodeProgress{DeployedFingerprint: deployment.Fingerprint}, nil
+}
+
+// ensureModelDownloaded defers a redeploy of a serving node until the target model is in the ML node's cache, and starts the download when it is missing.
+// An ML node without the model endpoints does not defer.
+func ensureModelDownloaded(ctx context.Context, node NodeID, client *mlnodeapi.Client, deployment Deployment) error {
+	var commit *string
+	if deployment.LoadCommit != defaultRevision {
+		commit = &deployment.LoadCommit
+	}
+	target := mlnodeapi.Model{HfRepo: deployment.LoadModel, HfCommit: commit}
+	callCtx, cancel := context.WithTimeout(ctx, modelCheckTimeout)
+	defer cancel()
+	status, err := client.CheckModelStatus(callCtx, target)
+	switch {
+	case errors.Is(err, mlnodeapi.ErrNotImplemented):
+		return nil
+	case err != nil && ctx.Err() != nil:
+		return fmt.Errorf("check model status: %w", err)
+	case err != nil:
+		return fmt.Errorf("%w: check model status: %v", errDeploymentDeferred, err)
+	case status.Status == mlnodeapi.ModelStatusDownloaded:
+		return nil
+	case status.Status != mlnodeapi.ModelStatusDownloading:
+		downloadCtx, cancelDownload := context.WithTimeout(ctx, modelCheckTimeout)
+		defer cancelDownload()
+		if _, err := client.DownloadModel(downloadCtx, target); err != nil {
+			logging.Warn("Model download did not start", types.Nodes, "node_id", node, "model", deployment.LoadModel, "error", err)
+		}
+	}
+	return fmt.Errorf("%w: model %s is %s", errDeploymentDeferred, deployment.LoadModel, status.Status)
 }
 
 // keepInference stops a PoC that is still running; a failure is not an error because vLLM already serves.
@@ -111,14 +157,14 @@ func startPoC(ctx context.Context, client *mlnodeapi.Client, desired Desired, pr
 	return progress, nil
 }
 
-func pocInitRequest(start *PoCStart) mlnodeapi.PoCInitRequest {
-	return mlnodeapi.PoCInitRequest{
+func pocInitRequest(start *PoCStart) mlnodeapi.PoCInitGenerateRequestV2 {
+	return mlnodeapi.PoCInitGenerateRequestV2{
 		BlockHash:      start.BlockHash,
 		BlockHeight:    start.BlockHeight,
 		PublicKey:      start.PublicKey,
 		NodeId:         int(start.NodeNum),
 		NodeCount:      start.TotalNodes,
-		Params:         mlnodeclient.PoCParamsForScheme(start.Model, start.SeqLen, start.DecodeSteps, start.Scheme),
+		Params:         mlnodeapi.PoCParamsForScheme(start.Model, start.SeqLen, start.DecodeSteps, start.Scheme),
 		URL:            start.CallbackURL,
 		PocStrongerRng: start.StrongerRng,
 	}

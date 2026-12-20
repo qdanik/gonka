@@ -168,7 +168,8 @@ func (v verdict) settle(now time.Time, cond conditions) verdict {
 	clean := count == 0 && v.controlMisses == 0 && v.controlOK && !servingFailed
 	// A node that should run vLLM but does not, such as after a failed restart, only leaves Failing through another restart.
 	vllmMissing := cond.VLLMExpected && !cond.ServesVLLM
-	restartRule := count >= errorsToRestart && v.controlOK
+	// Counted errors restart a node only when the latest serving probe also failed, because request errors alone can come from user cancels; a node with no serving plane has no probe to wait for.
+	restartRule := count >= errorsToRestart && v.controlOK && (servingFailed || !cond.ServesVLLM)
 
 	if !cond.VLLMExpected || (cond.ServesVLLM && v.servingSeen && v.servingProbeOK) {
 		v.restartOwed = false

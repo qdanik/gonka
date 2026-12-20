@@ -35,5 +35,5 @@ type observation struct {
 	Reason        string
 	// State and PoC are set on a successful control probe.
 	State *mlnodeapi.State
-	PoC   *mlnodeapi.PoCStatus
+	PoC   *mlnodeapi.PoCStatusResponseV2
 }

@@ -8,13 +8,13 @@ import (
 	"decentralized-api/cosmosclient"
 	"decentralized-api/internal/bls"
 	"decentralized-api/internal/event_listener"
-	"decentralized-api/internal/mlnodeping"
 	"decentralized-api/internal/modelmanager"
 	"decentralized-api/internal/nats/server"
 	adminserver "decentralized-api/internal/server/admin"
 	mlserver "decentralized-api/internal/server/mlnode"
 	pserver "decentralized-api/internal/server/public"
-	"decentralized-api/mlnodeclient"
+	"decentralized-api/mlnodelink"
+	"decentralized-api/mlnodelink/mlnodeapi"
 	"decentralized-api/payloadstorage"
 	"decentralized-api/poc"
 	"decentralized-api/poc/artifacts"
@@ -185,7 +185,24 @@ func main() {
 		return
 	}
 	chainBridge := broker.NewBrokerChainBridgeImpl(recorder, configManager.GetChainNodeConfig().Url)
-	nodeBroker := broker.NewBroker(chainBridge, chainPhaseTracker, participantInfo, configManager.GetApiConfig().PoCCallbackUrl, &mlnodeclient.HttpClientFactory{}, configManager)
+	linkConfig, err := configManager.GetMLNodeLinkConfig().LinkConfig()
+	if err != nil {
+		logging.Error("Invalid mlnode_link config", types.Config, "error", err)
+		return
+	}
+	mlnodeTransports := mlnodeapi.NewTransports()
+	nodeLink, err := mlnodelink.New(linkConfig, mlnodelink.Deps{Transports: mlnodeTransports})
+	if err != nil {
+		logging.Error("Failed to create the ML node link", types.Nodes, "error", err)
+		return
+	}
+	linkCtx, cancelLink := context.WithCancel(context.Background())
+	if err := nodeLink.Start(linkCtx); err != nil {
+		cancelLink()
+		logging.Error("Failed to start the ML node link", types.Nodes, "error", err)
+		return
+	}
+	nodeBroker := broker.NewBroker(chainBridge, chainPhaseTracker, participantInfo, configManager.GetApiConfig().PoCCallbackUrl, nodeLink, mlnodeTransports, configManager)
 
 	nodes := configManager.GetNodes()
 	for _, node := range nodes {
@@ -303,15 +320,10 @@ func main() {
 		configManager,
 		chainPhaseTracker,
 		nodeBroker,
-		&mlnodeclient.HttpClientFactory{},
+		mlnodeTransports,
 		30*time.Minute,
 	)
 	go mlnodeBackgroundManager.Start(ctx)
-
-	mlnodePingJob := mlnodeping.New(nodeBroker, mlnodeping.Config{
-		Disabled: configManager.GetApiConfig().MLNodePingDisabled,
-	})
-	mlnodePingJob.Start(ctx)
 
 	addr := fmt.Sprintf(":%v", configManager.GetApiConfig().PublicServerPort)
 	logging.Info("start public server on addr", types.Server, "addr", addr)
@@ -403,7 +415,8 @@ func main() {
 	logging.Info("Servers started", types.Server, "addr", addr)
 
 	<-ctx.Done()
-	mlnodePingJob.Stop()
+	cancelLink()
+	nodeLink.Stop()
 
 	ctxFlush, cancelFlush := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancelFlush()

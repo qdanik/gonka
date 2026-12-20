@@ -61,9 +61,9 @@ When the chain reaches the PoC start block height (determined by `IsStartOfPocSt
 
 ### Stage 2: ML Node PoC Generation
 
-**API Node Orchestration (decentralized-api/broker/node_worker_commands.go)**:
-- API node executes StartPoCNodeCommand for each managed ML node
-- Commands are dispatched through the broker's node worker system
+**API Node Orchestration (decentralized-api/broker/link_sync.go)**:
+- API node states the PoC generation intent of each managed ML node to the ML node link (`mlnodelink`), which sends the start request
+- The broker builds the PoC start parameters in `pocStartFor` and the link converges the node in `decentralized-api/mlnodelink/actions.go`
 - Each ML node receives initialization parameters including block hash, public key, and callback URL
 
 **ML Node Computation (mlnode/packages/pow/src/pow/compute/)**:
@@ -199,7 +199,8 @@ The modified system in `cosmos_changes.md` ensures:
 
 ### API Node Orchestration  
 - `decentralized-api/internal/poc/node_orchestrator.go` - PoC workflow coordination
-- `decentralized-api/broker/node_worker_commands.go` - ML node command execution
+- `decentralized-api/broker/link_sync.go` - ML node intent stated to the ML node link
+- `decentralized-api/mlnodelink/actions.go` - ML node actions (stop, inference up, PoC start and stop)
 - `decentralized-api/internal/event_listener/new_block_dispatcher.go` - Chain event processing
 
 ### ML Node Computation

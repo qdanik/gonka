@@ -3,15 +3,18 @@ package poc
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"sync"
 	"testing"
 	"time"
 
 	"decentralized-api/broker"
 	"decentralized-api/cosmosclient"
-	"decentralized-api/mlnodeclient"
+	"decentralized-api/mlnodelink/mlnodeapi"
+	"decentralized-api/mlnodelink/mlnodetest"
 	"decentralized-api/poc/earlyshare"
 
 	"github.com/productscience/inference/x/inference/types"
@@ -66,10 +69,31 @@ func (f *cancellingProofFetcher) FetchAndVerifyProofsByNonce(_ context.Context, 
 
 // stubNodeBroker implements nodeBrokerFacade for tests.
 type stubNodeBroker struct {
-	client mlnodeclient.MLNodeClient
+	client *mlnodeapi.Client
 }
 
-func (s *stubNodeBroker) NewNodeClient(_ *broker.Node) mlnodeclient.MLNodeClient {
+const (
+	testMLNodeControlURL = "http://ml-node.test"
+	testGeneratePath     = "/api/v1/inference/pow/generate"
+)
+
+func newFakeMLNodeClient(generateStatus int) (*mlnodeapi.Client, *mlnodetest.Fake) {
+	fake := mlnodetest.New()
+	fake.Script(http.MethodPost, testMLNodeControlURL+testGeneratePath, mlnodetest.Reply{Status: generateStatus, Body: `{"status":"queued"}`})
+	return mlnodeapi.New(mlnodeapi.Endpoint{ControlURL: testMLNodeControlURL, ServingURL: testMLNodeControlURL}, fake.Transports()), fake
+}
+
+func okGenerateClient() *mlnodeapi.Client {
+	client, _ := newFakeMLNodeClient(http.StatusOK)
+	return client
+}
+
+func failingGenerateClient() *mlnodeapi.Client {
+	client, _ := newFakeMLNodeClient(http.StatusServiceUnavailable)
+	return client
+}
+
+func (s *stubNodeBroker) NewNodeClient(_ *broker.Node) *mlnodeapi.Client {
 	return s.client
 }
 
@@ -79,12 +103,12 @@ func (s *stubNodeBroker) GetNodes() ([]broker.NodeResponse, error) {
 
 // runValidateParticipant is a helper that runs validateParticipant with fixed
 // test fixtures and returns the captured GenerateV2 request.
-func runValidateParticipant(t *testing.T, pocParams *types.PocParams, artifact VerifiedArtifact) *mlnodeclient.PoCGenerateRequestV2 {
+func runValidateParticipant(t *testing.T, pocParams *types.PocParams, artifact VerifiedArtifact) *mlnodeapi.PoCGenerateRequestV2 {
 	t.Helper()
-	mockClient := mlnodeclient.NewMockClient()
+	client, fake := newFakeMLNodeClient(http.StatusOK)
 
 	v := &OffChainValidator{
-		nodeBroker:  &stubNodeBroker{client: mockClient},
+		nodeBroker:  &stubNodeBroker{client: client},
 		callbackUrl: "http://callback",
 	}
 
@@ -124,18 +148,18 @@ func runValidateParticipant(t *testing.T, pocParams *types.PocParams, artifact V
 
 	require.Equal(t, validateDispatched, result)
 
-	mockClient.Mu.Lock()
-	require.Equal(t, 1, mockClient.GenerateV2Called, "GenerateV2 should be called once")
-	require.NotNil(t, mockClient.LastGenerateV2Req)
-	req := *mockClient.LastGenerateV2Req
-	mockClient.Mu.Unlock()
+	require.Equal(t, 1, fake.Count(http.MethodPost, testMLNodeControlURL+testGeneratePath), "PoC generate should be called once")
+	var req mlnodeapi.PoCGenerateRequestV2
+	for _, recorded := range fake.Requests() {
+		if recorded.Path == testGeneratePath {
+			require.NoError(t, json.Unmarshal([]byte(recorded.Body), &req))
+		}
+	}
 	return &req
 }
 
 // TestValidateParticipant_StrongerRngPropagated asserts that PocStrongerRng from
 // PocParams reaches the GenerateV2 call sent to the ML node during validation.
-// This is the validation (validator.go) path, analogous to
-// TestStartPoCNodeCommandV2_StrongerRngPropagated for the broker (InitGenerateV2) path.
 func TestValidateParticipant_StrongerRngPropagated(t *testing.T) {
 	artifact := VerifiedArtifact{LeafIndex: 0, Nonce: 1, VectorB64: ""}
 	t.Run("enabled", func(t *testing.T) {
@@ -280,16 +304,6 @@ func TestWorkerReportsInvalidAfterRetryExhaustion(t *testing.T) {
 	recorder.AssertExpectations(t)
 }
 
-// generateFailingNodeClient fails only the GenerateV2 dispatch, i.e. our own side.
-type generateFailingNodeClient struct {
-	*mlnodeclient.MockClient
-	err error
-}
-
-func (c *generateFailingNodeClient) GenerateV2(context.Context, mlnodeclient.PoCGenerateRequestV2) (*mlnodeclient.PoCGenerateResponseV2, error) {
-	return nil, c.err
-}
-
 func nodeForModel(modelID string) broker.NodeResponse {
 	return broker.NodeResponse{
 		Node: broker.Node{
@@ -379,7 +393,7 @@ func runAbstainWorker(
 // verify against the commit but this validator has no ML node for the model.
 func TestValidateParticipantAbstainsWithoutModelExecutor(t *testing.T) {
 	v := &OffChainValidator{
-		nodeBroker:  &stubNodeBroker{client: mlnodeclient.NewMockClient()},
+		nodeBroker:  &stubNodeBroker{client: okGenerateClient()},
 		callbackUrl: "http://callback",
 	}
 
@@ -403,7 +417,7 @@ func TestWorkerAbstainsWithoutModelExecutor(t *testing.T) {
 
 	v := &OffChainValidator{
 		recorder:    recorder,
-		nodeBroker:  &stubNodeBroker{client: mlnodeclient.NewMockClient()},
+		nodeBroker:  &stubNodeBroker{client: okGenerateClient()},
 		callbackUrl: "http://callback",
 		config: ValidationConfig{
 			MaxRetries:   3,
@@ -439,7 +453,7 @@ func TestWorkerReportsInvalidWhenProofsFailWithoutModelExecutor(t *testing.T) {
 
 	v := &OffChainValidator{
 		recorder:    recorder,
-		nodeBroker:  &stubNodeBroker{client: mlnodeclient.NewMockClient()},
+		nodeBroker:  &stubNodeBroker{client: okGenerateClient()},
 		callbackUrl: "http://callback",
 		config: ValidationConfig{
 			MaxRetries:   3,
@@ -464,11 +478,8 @@ func TestWorkerAbstainsWhenMLNodeRequestFails(t *testing.T) {
 	recorder := &cosmosclient.MockCosmosMessageClient{}
 
 	v := &OffChainValidator{
-		recorder: recorder,
-		nodeBroker: &stubNodeBroker{client: &generateFailingNodeClient{
-			MockClient: mlnodeclient.NewMockClient(),
-			err:        errors.New("ml node unreachable"),
-		}},
+		recorder:    recorder,
+		nodeBroker:  &stubNodeBroker{client: failingGenerateClient()},
 		callbackUrl: "http://callback",
 		config: ValidationConfig{
 			MaxRetries:   1,
@@ -492,10 +503,7 @@ func TestWorkerAbstainsWhenMLNodeRequestFails(t *testing.T) {
 // proves they did not.
 func TestValidateParticipantSkipsValidateeChecksOncePassed(t *testing.T) {
 	v := &OffChainValidator{
-		nodeBroker: &stubNodeBroker{client: &generateFailingNodeClient{
-			MockClient: mlnodeclient.NewMockClient(),
-			err:        errors.New("ml node unreachable"),
-		}},
+		nodeBroker:  &stubNodeBroker{client: failingGenerateClient()},
 		callbackUrl: "http://callback",
 	}
 
@@ -523,7 +531,7 @@ func TestWorkerAbstainsOnLocalRequestFailure(t *testing.T) {
 
 	v := &OffChainValidator{
 		recorder:    recorder,
-		nodeBroker:  &stubNodeBroker{client: mlnodeclient.NewMockClient()},
+		nodeBroker:  &stubNodeBroker{client: okGenerateClient()},
 		callbackUrl: "http://callback",
 		config: ValidationConfig{
 			MaxRetries:   1,
@@ -553,7 +561,7 @@ func TestWorkerAbstainsWhenWindowCloses(t *testing.T) {
 
 	v := &OffChainValidator{
 		recorder:    recorder,
-		nodeBroker:  &stubNodeBroker{client: mlnodeclient.NewMockClient()},
+		nodeBroker:  &stubNodeBroker{client: okGenerateClient()},
 		callbackUrl: "http://callback",
 		config: ValidationConfig{
 			MaxRetries:   1, // no retries left, so the result settles immediately
@@ -594,11 +602,8 @@ func TestValidateeChecksRunOnceAcrossDispatchRetries(t *testing.T) {
 	recorder := &cosmosclient.MockCosmosMessageClient{}
 
 	v := &OffChainValidator{
-		recorder: recorder,
-		nodeBroker: &stubNodeBroker{client: &generateFailingNodeClient{
-			MockClient: mlnodeclient.NewMockClient(),
-			err:        errors.New("ml node unreachable"),
-		}},
+		recorder:    recorder,
+		nodeBroker:  &stubNodeBroker{client: failingGenerateClient()},
 		callbackUrl: "http://callback",
 		config: ValidationConfig{
 			MaxRetries:   4,
@@ -672,7 +677,7 @@ func TestWorkerAbstainsOnEarlyGuardLocalFailure(t *testing.T) {
 
 	v := &OffChainValidator{
 		recorder:    recorder,
-		nodeBroker:  &stubNodeBroker{client: mlnodeclient.NewMockClient()},
+		nodeBroker:  &stubNodeBroker{client: okGenerateClient()},
 		callbackUrl: "http://callback",
 		pubKey:      "pub",
 		config: ValidationConfig{

@@ -71,7 +71,7 @@ func (d Desired) equal(other Desired) bool {
 
 // sameDeployment reports whether two deployments run the same vLLM; an empty argument list equals none.
 func sameDeployment(a, b Deployment) bool {
-	return a.GovernanceID == b.GovernanceID && a.LoadModel == b.LoadModel && a.Fingerprint == b.Fingerprint && slices.Equal(a.Args, b.Args)
+	return a.GovernanceID == b.GovernanceID && a.LoadModel == b.LoadModel && a.LoadCommit == b.LoadCommit && a.Fingerprint == b.Fingerprint && slices.Equal(a.Args, b.Args)
 }
 
 // runsVLLM reports whether a desired mode keeps vLLM up, so serving evidence applies and a restart makes sense.
@@ -82,9 +82,11 @@ func (m Mode) runsVLLM() bool {
 // Spec is the input contract for one ML node.
 // NodeNum is echoed by verdict callbacks as node_id; MaxConcurrent is the node's configured inference limit.
 type Spec struct {
-	Node          NodeID
-	NodeNum       uint64
-	Endpoint      Endpoint
-	MaxConcurrent int
-	Desired       Desired
+	// AppliedFingerprint is the fingerprint of the deployment a previous dapi run applied; it seeds a node that has no progress yet.
+	AppliedFingerprint string
+	Node               NodeID
+	NodeNum            uint64
+	Endpoint           Endpoint
+	MaxConcurrent      int
+	Desired            Desired
 }

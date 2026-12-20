@@ -1,4 +1,4 @@
-package mlnodeclient
+package mlnodeapi
 
 import (
 	"encoding/json"
@@ -112,4 +112,15 @@ func TestStatTestParamsFromChain_AlphaReachesMLNodeAsFraudThreshold(t *testing.T
 	require.NoError(t, json.Unmarshal(body, &wire))
 	require.InDelta(t, 0.02, wire["fraud_threshold"], 1e-9)
 	require.NotContains(t, wire, "p_value_threshold")
+}
+
+// Test flow:
+// 1. Build the callback URL of a model id with a slash for each PoC scheme.
+// 2. Compare it with the URL the ML node is given.
+// 3. Assert the scheme picks the path version and the model id is escaped twice.
+func TestPoCCallbackURL(t *testing.T) {
+	const base = "http://localhost:8080/callback"
+
+	require.Equal(t, base+"/v2/poc-batches/org%252Fmodel-b", PoCCallbackURL(base, types.PocScheme_POC_SCHEME_PREFILL, "org/model-b"))
+	require.Equal(t, base+"/v3/poc-batches/org%252Fmodel-b", PoCCallbackURL(base, types.PocScheme_POC_SCHEME_DECODE, "org/model-b"))
 }

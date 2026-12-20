@@ -58,34 +58,23 @@ func TestLoadedModelsContain(t *testing.T) {
 	require.False(t, loadedModelsContain([]string{"alias-a"}, "missing"))
 }
 
-func TestActiveDeploymentChanged(t *testing.T) {
+// Test flow:
+// 1. Edit the models of a node whose chain-assigned model is model-a: change only an inactive model, then drop model-a, then swap the assignment source.
+// 2. Ask whether the assigned model was removed.
+// 3. Assert only dropping the assigned model counts.
+func TestAssignedModelRemoved(t *testing.T) {
 	epoch := map[string]types.MLNodeInfo{"model-a": {NodeId: "node-1"}}
 	old := map[string]ModelArgs{
 		"model-a": {Args: []string{"--a"}},
 		"model-b": {Args: []string{"--old"}},
 	}
 
-	changed, removed := activeDeploymentChanged(epoch, old, map[string]ModelArgs{
+	require.False(t, assignedModelRemoved(epoch, old, map[string]ModelArgs{
 		"model-a": {Args: []string{"--a"}},
 		"model-b": {Args: []string{"--new"}},
-	})
-	require.False(t, changed)
-	require.False(t, removed)
-
-	changed, removed = activeDeploymentChanged(epoch, old, map[string]ModelArgs{
-		"model-a": {Args: []string{"--changed"}},
+	}))
+	require.True(t, assignedModelRemoved(epoch, old, map[string]ModelArgs{
 		"model-b": {Args: []string{"--old"}},
-	})
-	require.True(t, changed)
-	require.False(t, removed)
-
-	changed, removed = activeDeploymentChanged(epoch, old, map[string]ModelArgs{
-		"model-b": {Args: []string{"--old"}},
-	})
-	require.False(t, changed)
-	require.True(t, removed)
-
-	changed, removed = activeDeploymentChanged(nil, map[string]ModelArgs{"model-a": {}}, map[string]ModelArgs{"model-b": {}})
-	require.True(t, changed)
-	require.False(t, removed)
+	}))
+	require.False(t, assignedModelRemoved(nil, map[string]ModelArgs{"model-a": {}}, map[string]ModelArgs{"model-b": {}}))
 }

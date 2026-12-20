@@ -6,7 +6,8 @@ import (
 	"decentralized-api/apiconfig"
 	"decentralized-api/chainphase"
 	"decentralized-api/cosmosclient"
-	"decentralized-api/mlnodeclient"
+	"decentralized-api/mlnodelink"
+	"decentralized-api/mlnodelink/mlnodeapi"
 	"decentralized-api/participant"
 	"encoding/hex"
 	"encoding/json"
@@ -136,30 +137,30 @@ func (b *BrokerChainBridgeImpl) GetEpochPocRecipe(epochIndex uint64) (*types.Que
 }
 
 type Broker struct {
-	highPriorityCommands chan Command
-	lowPriorityCommands  chan Command
-	nodes                map[string]*NodeWithState
-	mu                   sync.RWMutex
-	curMaxNodesNum       atomic.Uint64
-	pocNodeNumbersMu     sync.Mutex
-	pocNodeNumbers       *pocNodeNumbers
-	nextRegistrationSeq  atomic.Uint64
-	chainBridge          BrokerChainBridge
-	nodeWorkGroup        *NodeWorkGroup
-	phaseTracker         *chainphase.ChainPhaseTracker
-	participantInfo      participant.CurrenParticipantInfo
-	callbackUrl          string
-	mlNodeClientFactory  mlnodeclient.ClientFactory
-	reconcileTrigger     chan struct{}
-	lastEpochIndex       uint64
-	lastEpochPhase       types.EpochPhase
-	statusQueryTrigger   chan statusQuerySignal
-	configManager        *apiconfig.ConfigManager
-	lockMap              map[string]lockEntry
-	lockMapMu            sync.Mutex
-	afterSnapshot        func()
-	staleApplied         map[string]struct{}
-	ownEpochModels       map[string]bool
+	highPriorityCommands  chan Command
+	lowPriorityCommands   chan Command
+	nodes                 map[string]*NodeWithState
+	mu                    sync.RWMutex
+	curMaxNodesNum        atomic.Uint64
+	pocNodeNumbersMu      sync.Mutex
+	pocNodeNumbers        *pocNodeNumbers
+	nextRegistrationSeq   atomic.Uint64
+	chainBridge           BrokerChainBridge
+	link                  nodeLink
+	transports            *mlnodeapi.Transports
+	phaseTracker          *chainphase.ChainPhaseTracker
+	participantInfo       participant.CurrenParticipantInfo
+	callbackUrl           string
+	reconcileTrigger      chan struct{}
+	lastEpochIndex        uint64
+	lastEpochPhase        types.EpochPhase
+	persistedFingerprints sync.Map
+	lastDeployments       map[string]mlnodelink.Deployment
+	configManager         *apiconfig.ConfigManager
+	lockMap               map[string]lockEntry
+	lockMapMu             sync.Mutex
+	staleApplied          map[string]struct{}
+	ownEpochModels        map[string]bool
 }
 
 type lockEntry struct {
@@ -181,25 +182,6 @@ func hexEncodeSeed(seed []byte) string {
 		return ""
 	}
 	return hex.EncodeToString(seed)
-}
-
-func challengeGenerateNeedsDispatch(node *NodeWithState, epochState chainphase.EpochState) bool {
-	if node == nil {
-		return false
-	}
-	if node.State.IntendedStatus != types.HardwareNodeStatus_POC ||
-		node.State.PocIntendedStatus != PocStatusGenerating {
-		return false
-	}
-	ch := overlayGeneratingChallengeWork(&epochState)
-	if ch == nil {
-		return false
-	}
-	if node.State.LastPocV2BlockHeight != ch.StartHeight() ||
-		node.State.LastPocV2BlockHash != hexEncodeSeed(ch.Seed()) {
-		return true
-	}
-	return overlayInCommitLead(&epochState)
 }
 
 type ModelArgs struct {
@@ -255,27 +237,17 @@ type AdminState struct {
 }
 
 type NodeState struct {
-	IntendedStatus     types.HardwareNodeStatus `json:"intended_status"`
-	CurrentStatus      types.HardwareNodeStatus `json:"current_status"`
-	ReconcileInfo      *ReconcileInfo           `json:"reconcile_info,omitempty"`
-	cancelInFlightTask func()
+	IntendedStatus    types.HardwareNodeStatus `json:"intended_status"`
+	PocIntendedStatus PocStatus                `json:"poc_intended_status"`
 
-	PocIntendedStatus PocStatus `json:"poc_intended_status"`
-	PocCurrentStatus  PocStatus `json:"poc_current_status"`
+	// Link is the ML node link's status of the node; it is set on the copies GetNodes returns.
+	Link *mlnodelink.Status `json:"-"`
 
-	LockCount       int        `json:"lock_count"`
-	FailureReason   string     `json:"failure_reason"`
+	LockCount     int    `json:"lock_count"`
+	FailureReason string `json:"failure_reason"`
+	// StatusTimestamp is the link's HealthSince; GetNodes sets it on the copies it returns.
 	StatusTimestamp time.Time  `json:"status_timestamp"`
 	AdminState      AdminState `json:"admin_state"`
-	// Self-reported by the node. Informational only — do not use for authorization or capability gating.
-	MlNodeVersion string `json:"ml_node_version"`
-	// Self-reported by the node. Informational only - can serve inference while PoC validation runs inside vLLM.
-	PoCValidationInference  bool      `json:"poc_validation_inference"`
-	DeploymentUpdatePending bool      `json:"deployment_update_pending"`
-	DeploymentRetryAfter    time.Time `json:"deployment_retry_after,omitempty"`
-	// DeploymentGeneration increments for each dispatched reconciliation so
-	// late results from a cancelled attempt cannot be applied to a newer one.
-	DeploymentGeneration uint64 `json:"deployment_generation,omitempty"`
 	// RegistrationSeq is assigned once at RegisterNode. It does not
 	// reset across reconciles; re-registering the same id gets a new value.
 	RegistrationSeq uint64 `json:"registration_seq,omitempty"`
@@ -286,59 +258,27 @@ type NodeState struct {
 	EpochModels     map[string]types.Model      `json:"epoch_models"`
 	EpochMLNodes    map[string]types.MLNodeInfo `json:"epoch_ml_nodes"`
 	PreservedModels map[string]bool             `json:"preserved_models"`
-
-	// Last dispatched PoC v2 generate params. StartPoCNodeCommandV2 skips
-	// InitGenerateV2 only when the node is already GENERATING with these values.
-	LastPocV2BlockHeight int64  `json:"last_poc_v2_block_height,omitempty"`
-	LastPocV2BlockHash   string `json:"last_poc_v2_block_hash,omitempty"`
 }
 
+// MarshalJSON derives current_status, poc_current_status, ml_node_version and poc_validation_inference from the link status.
 func (s NodeState) MarshalJSON() ([]byte, error) {
 	type Alias NodeState
+	view := linkView(s.Link)
 	return json.Marshal(&struct {
-		IntendedStatus string `json:"intended_status"`
-		CurrentStatus  string `json:"current_status"`
+		IntendedStatus         string    `json:"intended_status"`
+		CurrentStatus          string    `json:"current_status"`
+		PocCurrentStatus       PocStatus `json:"poc_current_status"`
+		MlNodeVersion          string    `json:"ml_node_version"`
+		PoCValidationInference bool      `json:"poc_validation_inference"`
 		Alias
 	}{
-		IntendedStatus: s.IntendedStatus.String(),
-		CurrentStatus:  s.CurrentStatus.String(),
-		Alias:          (Alias)(s),
+		IntendedStatus:         s.IntendedStatus.String(),
+		CurrentStatus:          view.hardware.String(),
+		PocCurrentStatus:       view.poc,
+		MlNodeVersion:          view.version,
+		PoCValidationInference: view.validationInference,
+		Alias:                  (Alias)(s),
 	})
-}
-
-type ReconcileInfo struct {
-	Status     types.HardwareNodeStatus `json:"status"`
-	PocStatus  PocStatus                `json:"poc_status"`
-	Generation uint64                   `json:"generation,omitempty"`
-}
-
-func (s *NodeState) UpdateStatusAt(time time.Time, status types.HardwareNodeStatus) {
-	s.CurrentStatus = status
-	s.StatusTimestamp = time
-}
-
-func (s *NodeState) UpdateStatusWithPocStatusNow(status types.HardwareNodeStatus, pocStatus PocStatus) {
-	s.UpdateStatusWithPocStatusAt(time.Now(), status, pocStatus)
-}
-
-func (s *NodeState) UpdateStatusWithPocStatusAt(time time.Time, status types.HardwareNodeStatus, pocStatus PocStatus) {
-	s.CurrentStatus = status
-	s.PocCurrentStatus = pocStatus
-	s.StatusTimestamp = time
-}
-
-func (s *NodeState) UpdateStatusNow(status types.HardwareNodeStatus) {
-	s.CurrentStatus = status
-	s.StatusTimestamp = time.Now()
-}
-
-func (s *NodeState) Failure(reason string) {
-	s.FailureReason = reason
-	s.UpdateStatusNow(types.HardwareNodeStatus_FAILED)
-}
-
-func (s *NodeState) IsOperational() bool {
-	return s.CurrentStatus != types.HardwareNodeStatus_FAILED
 }
 
 // ShouldBeOperational checks if node should be operational based on admin state and current epoch
@@ -350,14 +290,6 @@ func (s *NodeState) ShouldBeOperational(latestEpoch uint64, currentPhase types.E
 // snapshot for any of its models and should keep serving inference.
 func (s *NodeState) ShouldContinueInference() bool {
 	return len(s.PreservedModels) > 0
-}
-
-// ServesInferenceDuringValidation reports whether a node can take inference while
-// running PoC validation: capable nodes run PoC v2 inside vLLM, so it stays up.
-func (s *NodeState) ServesInferenceDuringValidation() bool {
-	return s.PoCValidationInference &&
-		s.IntendedStatus == types.HardwareNodeStatus_POC &&
-		s.PocIntendedStatus == PocStatusValidating
 }
 
 func ShouldBeOperational(adminState AdminState, latestEpoch uint64, currentPhase types.EpochPhase) bool {
@@ -377,7 +309,7 @@ type NodeResponse struct {
 	State NodeState `json:"state"`
 }
 
-func NewBroker(chainBridge BrokerChainBridge, phaseTracker *chainphase.ChainPhaseTracker, participantInfo participant.CurrenParticipantInfo, callbackUrl string, clientFactory mlnodeclient.ClientFactory, configManager *apiconfig.ConfigManager) *Broker {
+func NewBroker(chainBridge BrokerChainBridge, phaseTracker *chainphase.ChainPhaseTracker, participantInfo participant.CurrenParticipantInfo, callbackUrl string, link nodeLink, transports *mlnodeapi.Transports, configManager *apiconfig.ConfigManager) *Broker {
 	broker := &Broker{
 		highPriorityCommands: make(chan Command, 100),
 		lowPriorityCommands:  make(chan Command, 10000),
@@ -386,34 +318,18 @@ func NewBroker(chainBridge BrokerChainBridge, phaseTracker *chainphase.ChainPhas
 		phaseTracker:         phaseTracker,
 		participantInfo:      participantInfo,
 		callbackUrl:          callbackUrl,
-		mlNodeClientFactory:  clientFactory,
+		link:                 link,
+		transports:           transports,
 		reconcileTrigger:     make(chan struct{}, 1),
-		statusQueryTrigger:   make(chan statusQuerySignal, 1),
+		lastDeployments:      make(map[string]mlnodelink.Deployment),
 		configManager:        configManager,
 		lockMap:              make(map[string]lockEntry),
 	}
 
-	// Initialize NodeWorkGroup
-	broker.nodeWorkGroup = NewNodeWorkGroup()
-
 	go broker.processCommands()
 	go nodeSyncWorker(broker)
-	// Reconciliation is now triggered by OnNewBlockDispatcher
-	// go nodeReconciliationWorker(broker)
-	go nodeStatusQueryWorker(broker)
 	go broker.reconcilerLoop()
 	return broker
-}
-
-type statusQuerySignal struct {
-	BypassDebounce bool
-}
-
-func (b *Broker) TriggerStatusQuery(bypassDebounce bool) {
-	select {
-	case b.statusQueryTrigger <- statusQuerySignal{BypassDebounce: bypassDebounce}:
-	default: // Non-blocking send
-	}
 }
 
 func (b *Broker) GetChainBridge() BrokerChainBridge {
@@ -520,8 +436,6 @@ func (b *Broker) executeCommand(command Command) {
 		command.Execute(b)
 	case SyncNodesCommand:
 		b.syncNodes()
-	case SetNodesActualStatusCommand:
-		command.Execute(b)
 	case SetNodeAdminStateCommand:
 		command.Execute(b)
 	case UpdateNodeHardwareCommand:
@@ -531,8 +445,6 @@ func (b *Broker) executeCommand(command Command) {
 	case StartPocCommand:
 		command.Execute(b)
 	case InitValidateCommand:
-		command.Execute(b)
-	case UpdateNodeResultCommand:
 		command.Execute(b)
 	default:
 		logging.Error("Unregistered command type", types.Nodes, "type", reflect.TypeOf(command).String())
@@ -552,8 +464,6 @@ func (b *Broker) QueueMessage(command Command) error {
 	return nil
 }
 
-var errWorkerStopping = errors.New("worker stopping")
-
 func (b *Broker) commandQueue(command Command) (chan Command, error) {
 	// Check validity of command. Primarily check all `Response` channels to make sure they
 	// support buffering, or else we could end up blocking the broker.
@@ -563,29 +473,16 @@ func (b *Broker) commandQueue(command Command) (chan Command, error) {
 	}
 
 	switch command.(type) {
-	case StartPocCommand, InitValidateCommand, InferenceUpAllCommand, UpdateNodeResultCommand, SetNodesActualStatusCommand, SetNodeAdminStateCommand, RegisterNode, RemoveNode, SyncNodesCommand:
+	case StartPocCommand, InitValidateCommand, InferenceUpAllCommand, SetNodeAdminStateCommand, RegisterNode, RemoveNode, SyncNodesCommand:
 		return b.highPriorityCommands, nil
 	default:
 		return b.lowPriorityCommands, nil
 	}
 }
 
-func (b *Broker) queueMessageUntil(command Command, stop <-chan struct{}) error {
-	queue, err := b.commandQueue(command)
-	if err != nil {
-		return err
-	}
-	select {
-	case queue <- command:
-		return nil
-	case <-stop:
-		return errWorkerStopping
-	}
-}
-
-func (b *Broker) NewNodeClient(node *Node) mlnodeclient.MLNodeClient {
-	version := b.configManager.GetCurrentNodeVersion()
-	return b.mlNodeClientFactory.CreateClient(node.PoCUrlWithVersion(version), node.InferenceUrlWithVersion(version))
+// NewNodeClient returns a client for the node at the ML node version in use.
+func (b *Broker) NewNodeClient(node *Node) *mlnodeapi.Client {
+	return mlnodeapi.New(endpointFor(node, b.configManager.GetCurrentNodeVersion()), b.transports)
 }
 
 func (b *Broker) lockAvailableNode(command LockAvailableNode) {
@@ -628,15 +525,16 @@ func (b *Broker) getLeastBusyNode(command LockAvailableNode) *NodeWithState {
 	}
 
 	var leastBusyNode *NodeWithState = nil
+	var leastBusyRank mlnodelink.Rank
 	for _, node := range b.nodes {
 		if _, shouldSkip := skip[node.Node.Id]; shouldSkip {
 			logging.Info("Node skipped by LockAvailableNode skip list", types.Nodes, "node_id", node.Node.Id)
 			continue
 		}
 		// TODO: log some kind of a reason as to why the node is not available
-		if available, reason := b.nodeAvailable(node, command.Model, epochState.LatestEpoch.EpochIndex, epochState.CurrentPhase); available {
-			if leastBusyNode == nil || node.State.LockCount < leastBusyNode.State.LockCount {
-				leastBusyNode = node
+		if available, reason, admission := b.nodeAvailable(node, command.Model, epochState.LatestEpoch.EpochIndex, epochState.CurrentPhase); available {
+			if leastBusyNode == nil || lessBusy(admission.Rank, node.State.LockCount, leastBusyRank, leastBusyNode.State.LockCount) {
+				leastBusyNode, leastBusyRank = node, admission.Rank
 			}
 		} else {
 			logging.Info("Node not available", types.Nodes, "node_id", node.Node.Id, "reason", reason)
@@ -648,46 +546,40 @@ func (b *Broker) getLeastBusyNode(command LockAvailableNode) *NodeWithState {
 
 type NodeNotAvailableReason = string
 
-func (b *Broker) nodeAvailable(node *NodeWithState, neededModel string, currentEpoch uint64, currentPhase types.EpochPhase) (bool, NodeNotAvailableReason) {
-	servesInferenceDuringValidation := node.State.ServesInferenceDuringValidation()
-	if servesInferenceDuringValidation {
-		logging.Info("nodeAvailable. Node can serve INFERENCE during PoC validation", types.Nodes, "nodeId", node.Node.Id, "intendedStatus", node.State.IntendedStatus, "PoCValidationInference", node.State.PoCValidationInference)
+// lessBusy orders routable nodes: a lower link rank first, then fewer locks.
+func lessBusy(rank mlnodelink.Rank, locks int, otherRank mlnodelink.Rank, otherLocks int) bool {
+	if rank != otherRank {
+		return rank < otherRank
+	}
+	return locks < otherLocks
+}
+
+// nodeAvailable reports whether the node can take a request; the admission it returns is the one the answer is based on.
+func (b *Broker) nodeAvailable(node *NodeWithState, neededModel string, currentEpoch uint64, currentPhase types.EpochPhase) (bool, NodeNotAvailableReason, mlnodelink.Admission) {
+	desired, intended := inferenceMode(node.State)
+	if !intended {
+		return false, fmt.Sprintf("Node is not intended for INFERENCE at the moment: %s", node.State.IntendedStatus), mlnodelink.Admission{}
 	}
 
-	if node.State.IntendedStatus != types.HardwareNodeStatus_INFERENCE && !servesInferenceDuringValidation {
-		return false, fmt.Sprintf("Node is not intended for INFERENCE at the moment: %s", node.State.IntendedStatus)
+	admission := b.link.Admission(mlnodelink.NodeID(node.Node.Id), desired)
+	if !admission.Routable {
+		return false, fmt.Sprintf("Node is not admitted by the link: %s", admission.Reason), admission
 	}
-	logging.Info("nodeAvailable. Node is intended for INFERENCE", types.Nodes, "nodeId", node.Node.Id, "intendedStatus", node.State.IntendedStatus)
 
-	if node.State.CurrentStatus != types.HardwareNodeStatus_INFERENCE && !servesInferenceDuringValidation {
-		return false, fmt.Sprintf("Node is not in INFERENCE state: %s", node.State.CurrentStatus)
+	if node.State.LockCount >= admission.MaxConcurrent {
+		return false, fmt.Sprintf("Node is locked too many times: lockCount=%d, maxConcurrent=%d", node.State.LockCount, admission.MaxConcurrent), admission
 	}
-	logging.Info("nodeAvailable. Node is in INFERENCE state", types.Nodes, "nodeId", node.Node.Id)
-
-	if node.State.ReconcileInfo != nil {
-		return false, fmt.Sprintf("Node is currently reconciling: %s", node.State.ReconcileInfo.Status)
-	}
-	logging.Info("nodeAvailable. Node is not being reconciled, ReconcileInfo == nil", types.Nodes, "nodeId", node.Node.Id)
-
-	if node.State.LockCount >= node.Node.MaxConcurrent {
-		return false, fmt.Sprintf("Node is locked too many times: lockCount=%d, maxConcurrent=%d", node.State.LockCount, node.Node.MaxConcurrent)
-	}
-	logging.Info("nodeAvailable. Node is not locked too many times", types.Nodes, "nodeId", node.Node.Id, "lockCount", node.State.LockCount, "maxConcurrent", node.Node.MaxConcurrent)
 
 	// Check admin state using provided epoch and phase
 	if !node.State.ShouldBeOperational(currentEpoch, currentPhase) {
-		return false, fmt.Sprintf("Node is administratively disabled: currentEpoch=%v, currentPhase=%s, adminState = %v", currentEpoch, currentPhase, node.State.AdminState)
+		return false, fmt.Sprintf("Node is administratively disabled: currentEpoch=%v, currentPhase=%s, adminState = %v", currentEpoch, currentPhase, node.State.AdminState), admission
 	}
-	logging.Info("nodeAvailable. Node is not administratively enabled", types.Nodes, "nodeId", node.Node.Id, "adminState", node.State.AdminState)
 
-	_, found := node.State.EpochModels[neededModel]
-	if !found {
+	if _, found := node.State.EpochModels[neededModel]; !found {
 		logging.Info("Node does not have neededModel", types.Nodes, "node_id", node.Node.Id, "neededModel", neededModel)
-		return false, fmt.Sprintf("Node does not have model %s", neededModel)
-	} else {
-		logging.Info("Node has neededModel", types.Nodes, "node_id", node.Node.Id, "neededModel", neededModel)
-		return true, ""
+		return false, fmt.Sprintf("Node does not have model %s", neededModel), admission
 	}
+	return true, "", admission
 }
 
 func (b *Broker) releaseNode(command ReleaseNode) {
@@ -714,10 +606,11 @@ func (b *Broker) releaseNode(command ReleaseNode) {
 		command.Response <- false
 		return
 	}
-	if released && !command.Outcome.IsSuccess() {
-		logging.Error("Node failed", types.Nodes, "node_id", command.NodeId, "reason", command.Outcome.GetMessage())
-	}
 	if released {
+		b.link.ReportOutcome(mlnodelink.NodeID(command.NodeId), mlnodelink.Outcome{At: time.Now(), Kind: command.Outcome.Kind()})
+		if !command.Outcome.IsSuccess() {
+			logging.Error("Node failed", types.Nodes, "node_id", command.NodeId, "reason", command.Outcome.GetMessage())
+		}
 		logging.Debug("Released node", types.Nodes, "node_id", command.NodeId)
 	}
 	command.Response <- released
@@ -831,7 +724,8 @@ func (b *Broker) calculateNodesDiff(chainNodesMap map[string]*types.HardwareNode
 	diff.Creator = b.participantInfo.GetAddress()
 
 	for id, localNode := range localNodes {
-		localHWNode := convertInferenceNodeToHardwareNode(localNode, b.supportedNodeModels(localNode.Node.Models))
+		status, _ := b.link.Status(mlnodelink.NodeID(id))
+		localHWNode := convertInferenceNodeToHardwareNode(localNode, b.supportedNodeModels(localNode.Node.Models), status)
 
 		chainNode, exists := chainNodesMap[id]
 		if !exists {
@@ -850,7 +744,7 @@ func (b *Broker) calculateNodesDiff(chainNodesMap map[string]*types.HardwareNode
 }
 
 // convertInferenceNodeToHardwareNode converts a local InferenceNode into a HardwareNode.
-func convertInferenceNodeToHardwareNode(in *NodeWithState, nodeModels map[string]ModelArgs) *types.HardwareNode {
+func convertInferenceNodeToHardwareNode(in *NodeWithState, nodeModels map[string]ModelArgs, status mlnodelink.Status) *types.HardwareNode {
 	node := in.Node
 	hardware := make([]*types.Hardware, 0, len(node.Hardware))
 	for _, hw := range node.Hardware {
@@ -870,12 +764,12 @@ func convertInferenceNodeToHardwareNode(in *NodeWithState, nodeModels map[string
 
 	return &types.HardwareNode{
 		LocalId:  node.Id,
-		Status:   in.State.CurrentStatus,
+		Status:   status.HardwareStatus(),
 		Hardware: hardware,
 		Models:   modelNames,
 		Host:     node.Host,
 		Port:     strconv.Itoa(node.PoCPort),
-		Version:  in.State.MlNodeVersion,
+		Version:  status.Version,
 	}
 }
 
@@ -965,15 +859,6 @@ type pocParams struct {
 
 const reconciliationInterval = 30 * time.Second
 
-// Timeouts for node health checks used in queryNodeStatus
-const (
-	nodeStatusRequestTimeout      = 5 * time.Second
-	inferenceHealthRequestTimeout = 5 * time.Second
-	// statusScanMinInterval enforces a minimal delay between consecutive full scans
-	// in nodeStatusQueryWorker, covering both manual and timer triggers.
-	statusScanMinInterval = 2 * time.Second
-)
-
 func (b *Broker) TriggerReconciliation() {
 	select {
 	case b.reconcileTrigger <- struct{}{}:
@@ -991,8 +876,7 @@ func (b *Broker) reconcilerLoop() {
 			b.reconcileIfSynced("Reconciliation triggered manually")
 		case <-ticker.C:
 			b.reconcileIfSynced("Reconciliation triggered by timer")
-			// Check for version changes and refresh clients if needed
-			b.checkAndRefreshClientsIfNeeded()
+			b.reconcileOnVersionChange()
 			b.evictExpiredLocks()
 		}
 	}
@@ -1003,74 +887,17 @@ type VersionHealthReport struct {
 	Error   string `json:"error,omitempty"`
 }
 
-func (b *Broker) CheckVersionHealth(version string) map[string]VersionHealthReport {
-	b.mu.RLock()
-	nodeIds := make([]string, 0, len(b.nodes))
-	for nodeId := range b.nodes {
-		nodeIds = append(nodeIds, nodeId)
-	}
-	b.mu.RUnlock()
-
-	reports := make(map[string]VersionHealthReport)
-	var wg sync.WaitGroup
-	var reportsMu sync.Mutex
-
-	for _, nodeId := range nodeIds {
-		wg.Add(1)
-		go func(nodeId string) {
-			defer wg.Done()
-			worker, exists := b.nodeWorkGroup.GetWorker(nodeId)
-			report := VersionHealthReport{}
-
-			if !exists {
-				report.Error = "worker not found"
-			} else {
-				alive, err := worker.CheckClientVersionAlive(version, b.mlNodeClientFactory)
-				report.IsAlive = alive
-				if err != nil {
-					report.Error = err.Error()
-				}
-			}
-
-			reportsMu.Lock()
-			reports[nodeId] = report
-			reportsMu.Unlock()
-		}(nodeId)
-	}
-
-	wg.Wait()
-	return reports
-}
-
-// checkAndRefreshClientsIfNeeded checks if the MLNode version has changed and refreshes all clients if needed
-func (b *Broker) checkAndRefreshClientsIfNeeded() {
+// reconcileOnVersionChange restates every node to the link when the ML node version changes.
+func (b *Broker) reconcileOnVersionChange() {
 	if b.configManager.ShouldRefreshClients() {
 		currentVersion := b.configManager.GetCurrentNodeVersion()
 		lastUsedVersion := b.configManager.GetLastUsedVersion()
 
-		logging.Info("MLNode version change detected - immediately refreshing all clients", types.Nodes,
+		logging.Info("MLNode version change detected - restating all nodes to the link", types.Nodes,
 			"oldVersion", lastUsedVersion, "newVersion", currentVersion)
 
-		// Immediately refresh all worker clients (no queuing delay)
-		b.mu.RLock()
-		workerIds := make([]string, 0, len(b.nodes))
-		for nodeId := range b.nodes {
-			workerIds = append(workerIds, nodeId)
-		}
-		b.mu.RUnlock()
-
-		// Immediately refresh all workers
-		refreshedCount := 0
-		for _, nodeId := range workerIds {
-			worker, exists := b.nodeWorkGroup.GetWorker(nodeId)
-			if exists {
-				worker.RefreshClientImmediate(lastUsedVersion, currentVersion)
-				refreshedCount++
-			}
-		}
-
-		logging.Info("Immediately refreshed all MLNode clients", types.Nodes,
-			"oldVersion", lastUsedVersion, "newVersion", currentVersion, "count", refreshedCount)
+		// The next reconciliation upserts every node with the endpoints of the new version.
+		b.TriggerReconciliation()
 
 		// Update last used version (fire and forget - if this fails, we'll retry next cycle)
 		if err := b.configManager.SetLastUsedVersion(currentVersion); err != nil {
@@ -1111,169 +938,6 @@ func (b *Broker) reconcileIfSynced(triggerMsg string) {
 
 	logging.Info(triggerMsg, types.Nodes, "blockHeight", epochPhaseInfo.CurrentBlock.Height)
 	b.reconcile(*epochPhaseInfo)
-}
-
-func (b *Broker) reconcile(epochState chainphase.EpochState) {
-	blockHeight := epochState.CurrentBlock.Height
-	if err := b.preparePoCNodeNumberingRollout(context.Background(), &epochState); err != nil {
-		logging.Error("Cannot prepare PoC node numbering rollout", types.PoC, "error", err, "blockHeight", blockHeight)
-	}
-
-	// Phase 1: Cancel outdated tasks
-	type capturedCancel struct {
-		fn  func()
-		seq uint64
-	}
-	nodesToCancel := make(map[string]capturedCancel)
-	b.mu.RLock()
-	for id, node := range b.nodes {
-		if node.State.ReconcileInfo != nil &&
-			(node.State.ReconcileInfo.Status != node.State.IntendedStatus ||
-				node.State.ReconcileInfo.PocStatus != node.State.PocIntendedStatus) {
-			if node.State.cancelInFlightTask != nil {
-				nodesToCancel[id] = capturedCancel{
-					fn:  node.State.cancelInFlightTask,
-					seq: node.State.RegistrationSeq,
-				}
-			}
-		}
-	}
-	b.mu.RUnlock()
-
-	for id, captured := range nodesToCancel {
-		logging.Info("Cancelling outdated task for node", types.Nodes, "node_id", id, "blockHeight", blockHeight)
-		captured.fn()
-		b.clearReconcileIfSeq(id, captured.seq)
-	}
-
-	nodesToDispatch := make(map[string]*NodeWithState)
-	now := time.Now()
-	b.mu.RLock()
-	for id, node := range b.nodes {
-		isStable := node.State.ReconcileInfo == nil
-		if !isStable {
-			continue
-		}
-
-		// Condition: The primary or PoC intended state does not match the current state.
-		if node.State.IntendedStatus != node.State.CurrentStatus ||
-			node.State.PocIntendedStatus != node.State.PocCurrentStatus ||
-			deploymentUpdateReady(node, now) ||
-			challengeGenerateNeedsDispatch(node, epochState) {
-			nodeCopy := *node
-			nodesToDispatch[id] = &nodeCopy
-		}
-	}
-	b.mu.RUnlock()
-
-	if b.afterSnapshot != nil {
-		b.afterSnapshot()
-	}
-
-	currentPoCParams, pocParamsErr := b.prefetchPocParams(epochState, nodesToDispatch, blockHeight)
-
-	for id, node := range nodesToDispatch {
-		capturedSeq := node.State.RegistrationSeq
-		// Re-check conditions under write lock to prevent races
-		b.mu.Lock()
-		currentNode, ok := b.nodes[id]
-		if !ok ||
-			!sameRegistration(currentNode, capturedSeq) ||
-			(currentNode.State.IntendedStatus == currentNode.State.CurrentStatus &&
-				(currentNode.State.CurrentStatus != types.HardwareNodeStatus_POC || currentNode.State.PocIntendedStatus == currentNode.State.PocCurrentStatus) &&
-				!deploymentUpdateReady(currentNode, time.Now()) &&
-				!challengeGenerateNeedsDispatch(currentNode, epochState)) ||
-			currentNode.State.ReconcileInfo != nil {
-			b.mu.Unlock()
-			continue
-		}
-
-		ctx, cancel := context.WithCancel(context.Background())
-		intendedStatusCopy := currentNode.State.IntendedStatus
-		pocIntendedStatusCopy := currentNode.State.PocIntendedStatus
-		currentNode.State.DeploymentGeneration++
-		generation := currentNode.State.DeploymentGeneration
-		currentNode.State.ReconcileInfo = &ReconcileInfo{
-			Status:     intendedStatusCopy,
-			PocStatus:  pocIntendedStatusCopy,
-			Generation: generation,
-		}
-		currentNode.State.cancelInFlightTask = cancel
-		stateForCmd := currentNode.State
-		modelsForCmd := currentNode.Node.Models
-
-		worker, exists := b.nodeWorkGroup.GetWorker(id)
-		b.mu.Unlock()
-
-		if !exists {
-			logging.Error("Worker not found for reconciliation", types.Nodes, "node_id", id, "blockHeight", blockHeight)
-			cancel()
-			b.clearReconcileIfSeq(id, capturedSeq)
-			continue
-		}
-
-		// Retain global numbering for the first stage after installing the hotfix.
-		totalNumNodes := b.curMaxNodesNum.Load() + 1
-		// Create and dispatch the command from the node that passed the seq check,
-		// not the pre-recheck snapshot (that snapshot can be a deleted registration).
-		cmd := b.getCommandForState(
-			id,
-			&stateForCmd,
-			modelsForCmd,
-			currentPoCParams,
-			pocParamsErr,
-			int(totalNumNodes),
-			epochState.ActiveConfirmationPoCEvent,
-		)
-		if start, ok := cmd.(StartPoCNodeCommandV2); ok && !start.WindDown {
-			if err := b.assignPoCNodeNumber(ctx, id, currentPoCParams, &start); err != nil {
-				if errors.Is(err, errPoCNodeNumberRolloutStage) {
-					logging.Info("Deferring PoC start during node-numbering rollout stage", types.PoC,
-						"node_id", id, "height", currentPoCParams.startPoCBlockHeight)
-					cancel()
-					b.clearReconcileIfSeq(id, capturedSeq)
-					continue
-				}
-				logging.Error("Cannot allocate PoC node number", types.PoC, "node_id", id, "error", err)
-				cancel()
-				b.clearReconcileIfSeq(id, capturedSeq)
-				continue
-			}
-			cmd = start
-		}
-		if cmd != nil {
-			logging.Info("Dispatching reconciliation command", types.Nodes,
-				"node_id", id, "target_status", stateForCmd.IntendedStatus, "target_poc_status", stateForCmd.PocIntendedStatus, "blockHeight", blockHeight)
-			if !worker.submit(ctx, cmd, generation) {
-				logging.Error("Failed to submit reconciliation command", types.Nodes, "node_id", id, "blockHeight", blockHeight)
-				cancel()
-				b.clearReconcileIfSeq(id, capturedSeq)
-			}
-		} else {
-			logging.Info("No valid command for reconciliation, cleaning up", types.Nodes, "node_id", id)
-			cancel()
-			b.clearReconcileIfSeq(id, capturedSeq)
-		}
-	}
-}
-
-func (b *Broker) clearReconcileIfSeq(nodeId string, seq uint64) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if node, ok := b.nodes[nodeId]; ok && sameRegistration(node, seq) {
-		node.State.ReconcileInfo = nil
-		node.State.cancelInFlightTask = nil
-	}
-}
-
-func sameRegistration(node *NodeWithState, seq uint64) bool {
-	return node != nil && node.State.RegistrationSeq == seq
-}
-
-func deploymentUpdateReady(node *NodeWithState, now time.Time) bool {
-	return node.State.DeploymentUpdatePending &&
-		node.State.IntendedStatus == types.HardwareNodeStatus_INFERENCE &&
-		(node.State.DeploymentRetryAfter.IsZero() || !node.State.DeploymentRetryAfter.After(now))
 }
 
 func (b *Broker) prefetchPocParams(epochState chainphase.EpochState, nodesToDispatch map[string]*NodeWithState, blockHeight int64) (*pocParams, error) {
@@ -1445,63 +1109,6 @@ func ResolveNodeModelID(epochMLNodes map[string]types.MLNodeInfo, nodeModels map
 	return modelIDs[0], true
 }
 
-func (b *Broker) getCommandForState(
-	nodeId string,
-	nodeState *NodeState,
-	nodeModels map[string]ModelArgs,
-	pocGenParams *pocParams,
-	pocGenErr error,
-	totalNodes int,
-	confirmationEvent *types.ConfirmationPoCEvent,
-) NodeWorkerCommand {
-	switch nodeState.IntendedStatus {
-	case types.HardwareNodeStatus_INFERENCE:
-		return InferenceUpNodeCommand{}
-	case types.HardwareNodeStatus_POC:
-		switch nodeState.PocIntendedStatus {
-		case PocStatusGenerating:
-			if pocGenParams != nil && pocGenParams.startPoCBlockHeight > 0 {
-				modelConfig, ok := b.resolvePoCModelForNode(nodeState, nodeModels, pocGenParams)
-				if !ok {
-					logging.Warn("Skipping PoC scheduling without resolvable model", types.PoC, "node_id", nodeId)
-					return nil
-				}
-				windDown := false
-				if b.phaseTracker != nil {
-					windDown = overlayInCommitLead(b.phaseTracker.GetCurrentEpochState())
-				}
-				return StartPoCNodeCommandV2{
-					BlockHeight:          pocGenParams.startPoCBlockHeight,
-					BlockHash:            pocGenParams.startPoCBlockHash,
-					PubKey:               b.participantInfo.GetPubKey(),
-					CallbackUrl:          mlnodeclient.PoCCallbackBase(b.callbackUrl, pocGenParams.scheme),
-					TotalNodes:           totalNodes,
-					Model:                modelConfig.ModelId,
-					SeqLen:               modelConfig.SeqLen,
-					PocStrongerRng:       pocGenParams.pocStrongerRng,
-					DecodeSteps:          modelConfig.DecodeSteps,
-					Scheme:               pocGenParams.scheme,
-					WindDown:             windDown,
-					LastPocV2BlockHeight: nodeState.LastPocV2BlockHeight,
-					LastPocV2BlockHash:   nodeState.LastPocV2BlockHash,
-				}
-			}
-			logging.Error("Cannot create StartPoCNodeCommand: missing PoC parameters", types.Nodes, "error", pocGenErr)
-			return nil
-		case PocStatusValidating:
-			return TransitionPoCToValidatingCommandV2{}
-		default:
-			return nil // No action for other phases if status is POC
-		}
-	case types.HardwareNodeStatus_STOPPED:
-		return StopNodeCommand{}
-	default:
-		logging.Info("Reconciliation for state not yet implemented", types.Nodes,
-			"intended_state", nodeState.IntendedStatus.String())
-		return nil
-	}
-}
-
 func (b *Broker) queryCurrentPoCParams(epochPoCStartHeight int64) (*pocParams, error) {
 	hash, err := b.chainBridge.GetBlockHash(epochPoCStartHeight)
 	if err != nil {
@@ -1556,200 +1163,6 @@ func (b *Broker) applyFrozenRecipe(params *pocParams) error {
 	}
 	applyStageRecipe(params, recipe)
 	return nil
-}
-
-func nodeStatusQueryWorker(broker *Broker) {
-	checkInterval := 60 * time.Second
-	// Track when an actual scan starts to enforce a minimal interval between scans
-	var lastScanStart time.Time
-	ticker := time.NewTicker(checkInterval)
-	defer ticker.Stop()
-
-	for {
-		bypassDebounce := false
-		select {
-		case <-ticker.C:
-			logging.Debug("nodeStatusQueryWorker triggered by ticker", types.Nodes)
-		case sig := <-broker.statusQueryTrigger:
-			logging.Debug("nodeStatusQueryWorker triggered manually", types.Nodes)
-			bypassDebounce = sig.BypassDebounce
-		}
-
-		// Enforce minimal interval between scans unless bypass requested
-		if !bypassDebounce && !lastScanStart.IsZero() {
-			elapsed := time.Since(lastScanStart)
-			if elapsed < statusScanMinInterval {
-				logging.Debug("nodeStatusQueryWorker skipping scan due to min interval", types.Nodes, "elapsed", elapsed)
-				continue
-			}
-		}
-		// Mark the start of an actual scan
-		lastScanStart = time.Now()
-
-		nodes, err := broker.GetNodes()
-		if err != nil {
-			logging.Error("nodeStatusQueryWorker. Failed to get nodes for status query", types.Nodes, "error", err)
-			continue
-		}
-
-		statusUpdates := make([]StatusUpdate, 0)
-
-		for _, nodeResp := range nodes {
-			// Only check nodes that are UNKNOWN or haven't been checked in a while.
-			sinceLastStatusCheck := time.Since(nodeResp.State.StatusTimestamp)
-			if nodeResp.State.CurrentStatus != types.HardwareNodeStatus_UNKNOWN && sinceLastStatusCheck < checkInterval {
-				logging.Info("nodeStatusQueryWorker skipping status query for node", types.Nodes,
-					"nodeId", nodeResp.Node.Id,
-					"currentStatus", nodeResp.State.CurrentStatus.String(),
-					"sinceLastStatusCheck", sinceLastStatusCheck)
-				continue
-			}
-
-			queryStatusResult, err := broker.queryNodeStatus(nodeResp.Node, nodeResp.State)
-			timestamp := time.Now()
-			if err != nil {
-				logging.Error("nodeStatusQueryWorker. Failed to queue status query command", types.Nodes,
-					"nodeId", nodeResp.Node.Id, "error", err)
-				continue
-			}
-
-			if queryStatusResult.PrevStatus != queryStatusResult.CurrentStatus {
-				logging.Info("nodeStatusQueryWorker. Node status changed", types.Nodes,
-					"nodeId", nodeResp.Node.Id,
-					"prevStatus", queryStatusResult.PrevStatus.String(),
-					"currentStatus", queryStatusResult.CurrentStatus.String())
-			}
-
-			if queryStatusResult.PrevStatus != queryStatusResult.CurrentStatus ||
-				nodeResp.State.MlNodeVersion != queryStatusResult.MlNodeVersion ||
-				nodeResp.State.PoCValidationInference != queryStatusResult.PoCValidationInference {
-				statusUpdates = append(statusUpdates, StatusUpdate{
-					NodeId:                 nodeResp.Node.Id,
-					RegistrationSeq:        nodeResp.State.RegistrationSeq,
-					PrevStatus:             queryStatusResult.PrevStatus,
-					NewStatus:              queryStatusResult.CurrentStatus,
-					Timestamp:              timestamp,
-					MlNodeVersion:          queryStatusResult.MlNodeVersion,
-					PoCValidationInference: queryStatusResult.PoCValidationInference,
-				})
-			}
-		}
-
-		if len(statusUpdates) > 0 {
-			err = broker.QueueMessage(NewSetNodesActualStatusCommand(statusUpdates))
-			logging.Info("nodeStatusQueryWorker. Queued status updates submitted", types.Nodes,
-				"len(statusUpdates)", len(statusUpdates))
-			if err != nil {
-				logging.Error("nodeStatusQueryWorker. Failed to queue status update command", types.Nodes, "error", err)
-				continue
-			}
-		}
-	}
-}
-
-type statusQueryResult struct {
-	PrevStatus             types.HardwareNodeStatus
-	CurrentStatus          types.HardwareNodeStatus
-	MlNodeVersion          string
-	PoCValidationInference bool
-}
-
-// Pass by value, because this is supposed to be a readonly function
-func (b *Broker) queryNodeStatus(node Node, state NodeState) (*statusQueryResult, error) {
-	client := b.NewNodeClient(&node)
-
-	ctx, cancel := context.WithTimeout(context.Background(), nodeStatusRequestTimeout)
-	defer cancel()
-	status, err := client.NodeState(ctx)
-
-	nodeId := node.Id
-	prevStatus := state.CurrentStatus
-	var currentStatus types.HardwareNodeStatus
-	mlNodeVersion := state.MlNodeVersion
-	pocValidationInference := false
-	if err != nil {
-		logging.Error("queryNodeStatus. Failed to query node status. Assuming currentStatus = FAILED", types.Nodes,
-			"nodeId", nodeId, "error", err)
-		currentStatus = types.HardwareNodeStatus_FAILED
-	} else {
-		currentStatus = toStatus(*status)
-		mlNodeVersion = status.Version
-		pocValidationInference = status.PoCValidationInference
-	}
-
-	logging.Info("queryNodeStatus. Queried node status", types.Nodes, "nodeId", nodeId, "currentStatus", currentStatus.String(), "prevStatus", prevStatus.String())
-
-	if currentStatus == types.HardwareNodeStatus_INFERENCE {
-		// Check if PoC V2 is running inside inference (V2 runs within vLLM)
-		pctx, pcancel := context.WithTimeout(context.Background(), nodeStatusRequestTimeout)
-		defer pcancel()
-		if pocStatus, err := client.GetPowStatusV2(pctx); err != nil {
-			logging.Debug("queryNodeStatus. GetPowStatusV2 failed", types.Nodes, "nodeId", nodeId, "error", err)
-		} else if pocStatus != nil && (pocStatus.Status == "GENERATING" || pocStatus.Status == "VALIDATING") {
-			logging.Debug("queryNodeStatus. PoC V2 running inside inference, reporting POC status",
-				types.Nodes, "nodeId", nodeId, "pocStatus", pocStatus.Status)
-			currentStatus = types.HardwareNodeStatus_POC
-		}
-		// Health check only if still INFERENCE (not overridden to POC)
-		if currentStatus == types.HardwareNodeStatus_INFERENCE {
-			hctx, hcancel := context.WithTimeout(context.Background(), inferenceHealthRequestTimeout)
-			defer hcancel()
-			ok, err := client.InferenceHealth(hctx)
-			if !ok || err != nil {
-				currentStatus = types.HardwareNodeStatus_FAILED
-				logging.Info("queryNodeStatus. Node inference health check failed", types.Nodes, "nodeId", nodeId, "currentStatus", currentStatus.String(), "prevStatus", prevStatus.String(), "err", err)
-			}
-		}
-		// Model check only if still INFERENCE (healthy)
-		if currentStatus == types.HardwareNodeStatus_INFERENCE {
-			expectedModel, ok := b.resolveSupportedNodeModelID(state.EpochMLNodes, node.Models)
-			if ok && expectedModel != "" {
-				deployment := b.ResolveModelDeployment(
-					types.Model{Id: expectedModel},
-					node.Models[expectedModel],
-				)
-				if model, exists := state.EpochModels[expectedModel]; exists {
-					deployment = b.ResolveModelDeployment(model, node.Models[expectedModel])
-				}
-				if !state.DeploymentUpdatePending &&
-					status.LoadedModel != "" &&
-					status.LoadedModel != deployment.LoadModel {
-					currentStatus = types.HardwareNodeStatus_FAILED
-					logging.Info("queryNodeStatus. Loaded model source mismatch detected", types.Nodes,
-						"nodeId", nodeId, "loaded", status.LoadedModel, "expected", deployment.LoadModel)
-				}
-				mctx, mcancel := context.WithTimeout(context.Background(), nodeStatusRequestTimeout)
-				defer mcancel()
-				if loadedModels, err := client.GetLoadedModels(mctx); err != nil {
-					logging.Debug("queryNodeStatus. GetLoadedModels failed", types.Nodes, "nodeId", nodeId, "error", err)
-				} else if len(loadedModels) > 0 && !loadedModelsContain(loadedModels, deployment.GovernanceID) {
-					currentStatus = types.HardwareNodeStatus_FAILED
-					logging.Info("queryNodeStatus. Served model mismatch detected", types.Nodes,
-						"nodeId", nodeId, "loaded", loadedModels, "expected", deployment.GovernanceID)
-				}
-			}
-		}
-	}
-
-	return &statusQueryResult{
-		PrevStatus:             prevStatus,
-		CurrentStatus:          currentStatus,
-		MlNodeVersion:          mlNodeVersion,
-		PoCValidationInference: pocValidationInference,
-	}, nil
-}
-
-func toStatus(response mlnodeclient.StateResponse) types.HardwareNodeStatus {
-	switch response.State {
-	case mlnodeclient.MlNodeState_POW:
-		return types.HardwareNodeStatus_POC
-	case mlnodeclient.MlNodeState_INFERENCE:
-		return types.HardwareNodeStatus_INFERENCE
-	case mlnodeclient.MlNodeState_STOPPED:
-		return types.HardwareNodeStatus_STOPPED
-	default:
-		return types.HardwareNodeStatus_UNKNOWN
-	}
 }
 
 // UpdateNodeWithEpochData queries the current epoch group data from the chain
@@ -1850,16 +1263,6 @@ func (b *Broker) UpdateNodeWithEpochData(epochState *chainphase.EpochState) erro
 		b.lastEpochIndex = epochState.LatestEpoch.EpochIndex
 		b.lastEpochPhase = epochState.CurrentPhase
 	}
-	b.mu.RLock()
-	allNodeIDs := make([]string, 0, len(b.nodes))
-	for nodeID := range b.nodes {
-		allNodeIDs = append(allNodeIDs, nodeID)
-	}
-	b.mu.RUnlock()
-	for _, nodeID := range allNodeIDs {
-		b.refreshDeploymentUpdatePendingFromApplied(nodeID)
-	}
-
 	return nil
 }
 

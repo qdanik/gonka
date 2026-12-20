@@ -121,7 +121,7 @@ Feature: Host ping observability
     And the participant is not quarantined
 
   Scenario: Dapi mlnode ping is independent
-    Given DAPI_API__MLNODE_PING_DISABLED is unset
+    Given a registered ML node
     Then api:9100/metrics exposes dapi_mlnode_ping_*
 ```
 
@@ -138,7 +138,7 @@ Expect `host_ping_up{host=…} 1` and `host_ping_targets` ≥ 1.
 
 3. Kill switch: set `DEVSHARD_GATEWAY_HOST_PING_DISABLED=true`, restart the gateway, chat 200, no `host_ping_up` series. Restore the default afterwards.
 4. Optional: stop `/clock` (or drop the host) on one used target. Chat must still 200; the participant must **not** enter quarantine / 429.
-5. Optional: scrape `http://127.0.0.1:9100/metrics` (dapi) for `dapi_mlnode_ping_*` unless `DAPI_API__MLNODE_PING_DISABLED=true`.
+5. Optional: scrape `http://127.0.0.1:9100/metrics` (dapi) for `dapi_mlnode_ping_*`; the dapi ML node link publishes them and they have no off switch.
 
 Citest companion: `make -C devshard/testenv citest-host-ping`.
 

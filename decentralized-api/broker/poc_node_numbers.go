@@ -113,7 +113,14 @@ func (b *Broker) preparePoCNodeNumberingRollout(ctx context.Context, epochState 
 	return b.savePoCNodeNumbers(ctx, numbers)
 }
 
-func (b *Broker) assignPoCNodeNumber(ctx context.Context, nodeID string, params *pocParams, cmd *StartPoCNodeCommandV2) error {
+// pocNumbering is the node numbering of one PoC start: the model-local index of the node and the number of nodes sharing the model.
+type pocNumbering struct {
+	Model       string
+	ModelNodeID *int
+	TotalNodes  int
+}
+
+func (b *Broker) assignPoCNodeNumber(ctx context.Context, nodeID string, params *pocParams, cmd *pocNumbering) error {
 	if params == nil {
 		return errors.New("missing PoC parameters")
 	}

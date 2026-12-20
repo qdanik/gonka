@@ -1,4 +1,4 @@
-package mlnodeclient
+package mlnodeapi
 
 // GPU-related types
 

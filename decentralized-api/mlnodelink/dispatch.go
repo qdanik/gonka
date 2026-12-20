@@ -12,7 +12,7 @@ import (
 // ValidationJob is one validation request for an ML node.
 type ValidationJob struct {
 	Key     JobKey
-	Request mlnodeapi.PoCGenerateRequest
+	Request mlnodeapi.PoCGenerateRequestV2
 }
 
 // DispatchValidation sends a validation job to node. The job enters the ledger only once the ML node has accepted it and only if node is still registered.
@@ -48,7 +48,7 @@ func (s *Service) recordDispatched(key JobKey, node NodeID, target *node) bool {
 
 // RecordVerdict releases the validation job a verdict callback answers.
 // The verdict names its executor by node_id when non-zero; model comes from the callback route.
-func (s *Service) RecordVerdict(model string, verdict mlnodeapi.ValidatedResult) {
+func (s *Service) RecordVerdict(model string, verdict mlnodeapi.ValidatedResultV2) {
 	key := JobKey{Stage: verdict.BlockHeight, Model: model, Validatee: verdict.PublicKey}
 	var executor NodeID
 	if uint64(verdict.NodeId) != noNodeNum {

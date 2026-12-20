@@ -2,6 +2,7 @@ package mlnodelink
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -86,6 +87,7 @@ type node struct {
 
 func newNode(spec Spec, deps *nodeDeps) *node {
 	n := &node{deps: deps, spec: spec, client: mlnodeapi.New(spec.Endpoint, deps.transport), kick: make(chan struct{}, 1)}
+	n.progress.DeployedFingerprint = spec.AppliedFingerprint
 	n.mutex.Lock()
 	defer n.mutex.Unlock()
 	n.publishLocked(time.Now())
@@ -188,54 +190,6 @@ func (n *node) kickServingLocked(wasServing bool) {
 		default:
 		}
 	}
-}
-
-func (n *node) probeInterval() time.Duration {
-	n.mutex.Lock()
-	defer n.mutex.Unlock()
-	switch n.verdict.Health {
-	case HealthOK, HealthDown:
-		return n.deps.cfg.ProbeInterval
-	default:
-		return suspectProbeInterval
-	}
-}
-
-func (n *node) probeOnce(ctx context.Context, plane plane) {
-	n.mutex.Lock()
-	client := n.client
-	now := time.Now()
-	shouldProbeServing := n.conditionsLocked(now).ServesVLLM && !n.trafficProvesServingLocked(now)
-	if shouldProbeServing {
-		n.lastServingProbe = now
-	}
-	previousPoCStatus, afterAction := n.pocStatus, n.awaitingState
-	n.mutex.Unlock()
-
-	var obs observation
-	switch {
-	case plane == planeControl:
-		obs = probeControl(ctx, client, n.deps.cfg.ControlTimeout, previousPoCStatus, afterAction)
-	case shouldProbeServing:
-		obs = probeServing(ctx, client, n.deps.cfg.ServingTimeout)
-	default:
-		return
-	}
-	if ctx.Err() != nil {
-		return
-	}
-	n.mutex.Lock()
-	defer n.mutex.Unlock()
-	if client == n.client && !n.stopped {
-		n.applyLocked(obs)
-	}
-}
-
-// trafficProvesServingLocked reports whether a healthy node serves real requests, which makes a serving probe redundant.
-// Any other health keeps probing, because only a probe confirms a node coming back; one failed request already makes the node Suspect.
-// A probe still runs once per [servingProbeMaxGap], because a request can succeed while /health fails.
-func (n *node) trafficProvesServingLocked(now time.Time) bool {
-	return n.verdict.Health == HealthOK && now.Sub(n.lastTrafficOK) < n.deps.cfg.ProbeInterval && now.Sub(n.lastServingProbe) < servingProbeMaxGap
 }
 
 // reportOutcome feeds the result of a real inference request.
@@ -366,6 +320,9 @@ func (n *node) maybeActLocked(now time.Time) {
 	}
 	ctx, cancel := context.WithCancel(n.runCtx)
 	n.acting = kind
+	if kind == ActionInferenceUp && n.observed == ModeInference {
+		n.acting = ActionAwaitModel
+	}
 	n.cancelAction = cancel
 	id, generation, client, desired, progress := n.spec.Node, n.generation, n.client, n.spec.Desired, n.progress
 	if kind == ActionRestart {
@@ -374,9 +331,20 @@ func (n *node) maybeActLocked(now time.Time) {
 	n.publishLocked(now)
 	n.loops.Go(func() {
 		defer cancel()
-		next, err := runAction(ctx, id, client, kind, desired, progress)
+		next, err := runAction(ctx, id, client, kind, desired, progress, func() { n.markDisruptive(generation) })
 		n.finishAction(kind, generation, next, err)
 	})
+}
+
+// markDisruptive publishes that the running InferenceUp is about to take vLLM down.
+func (n *node) markDisruptive(generation uint64) {
+	n.mutex.Lock()
+	defer n.mutex.Unlock()
+	if n.stopped || generation != n.generation || n.acting != ActionAwaitModel {
+		return
+	}
+	n.acting = ActionInferenceUp
+	n.publishLocked(time.Now())
 }
 
 func (n *node) finishAction(kind ActionKind, generation uint64, progress nodeProgress, err error) {
@@ -398,6 +366,10 @@ func (n *node) finishAction(kind ActionKind, generation uint64, progress nodePro
 
 	var extra []EventKind
 	switch {
+	case errors.Is(err, errDeploymentDeferred) && !stale:
+		// The healthy deployment keeps serving, so the node reports no failure and the action is tried again later.
+		logging.Info("ML node redeploy deferred", types.Nodes, "node_id", n.spec.Node, "reason", err)
+		n.retryAfter = now.Add(actionRetryDelay)
 	case err != nil:
 		if kind == ActionRestart {
 			n.verdict = restartFailed(n.verdict, now, err.Error())
@@ -451,6 +423,7 @@ func (n *node) statusLocked(now time.Time) Status {
 		LastServingOK:         n.verdict.lastServingOK,
 		Version:               n.version,
 		LoadedModel:           n.loadedModel,
+		DeployedFingerprint:   n.progress.DeployedFingerprint,
 		ValidationInference:   capabilityAt(n.capability, now),
 		ValidationOutstanding: n.deps.ledger.Outstanding(n.spec.Node, now),
 		Revision:              n.published.Revision,

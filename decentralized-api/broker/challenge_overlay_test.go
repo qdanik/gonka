@@ -5,6 +5,7 @@ import (
 
 	"decentralized-api/apiconfig"
 	"decentralized-api/chainphase"
+	"decentralized-api/mlnodelink"
 
 	"github.com/productscience/inference/x/inference/types"
 	"github.com/stretchr/testify/require"
@@ -223,32 +224,12 @@ func TestPrefetchPocParams_VoteWindowKeepsRegularParams(t *testing.T) {
 	require.False(t, params.epochModelsOnly)
 }
 
-func TestChallengeGenerateNeedsDispatch(t *testing.T) {
-	tracker := newPhaseTrackerWithPhase(t, types.InferencePhase)
-	epoch := *tracker.GetCurrentEpochState()
-	withOverlay(t, stubChallengeOverlay{
-		self: "me",
-		ch:   testOpenCh("me", 500, 900, true, 0xab, 0xcd),
-	})
-
-	node := createTestNode("n1")
-	node.State.IntendedStatus = types.HardwareNodeStatus_POC
-	node.State.PocIntendedStatus = PocStatusGenerating
-	node.State.CurrentStatus = types.HardwareNodeStatus_POC
-	node.State.PocCurrentStatus = PocStatusGenerating
-	node.State.LastPocV2BlockHeight = 400
-	node.State.LastPocV2BlockHash = "old"
-	require.True(t, challengeGenerateNeedsDispatch(node, epoch))
-
-	node.State.LastPocV2BlockHeight = 500
-	node.State.LastPocV2BlockHash = hexEncodeSeed([]byte{0xab, 0xcd})
-	require.False(t, challengeGenerateNeedsDispatch(node, epoch), "matching params outside lead should not dispatch")
-}
-
-func TestChallengeGenerateNeedsDispatch_FinishLead(t *testing.T) {
-	tracker := &chainphase.ChainPhaseTracker{}
-	epoch := &types.Epoch{Index: 1, PocStartBlockHeight: 100}
-	params := &types.EpochParams{
+// Test flow:
+// 1. A node intends PoC generation while the chain holds a challenge generating for this participant at height 500.
+// 2. The broker builds the link spec twice, outside and inside the lead of the challenge finish.
+// 3. The spec's stage is the challenge height and the wind-down flag is set only inside the lead.
+func TestSpecFor_ChallengeStageAndWindDown(t *testing.T) {
+	epochParams := &types.EpochParams{
 		EpochLength:           1000,
 		EpochMultiplier:       1,
 		PocStageDuration:      100,
@@ -256,55 +237,36 @@ func TestChallengeGenerateNeedsDispatch_FinishLead(t *testing.T) {
 		PocValidationDelay:    10,
 		PocValidationDuration: 100,
 	}
-	tracker.Update(chainphase.BlockInfo{Height: 897, Hash: "h"}, epoch, params, true, nil)
-	withOverlay(t, stubChallengeOverlay{
-		self: "me",
-		ch:   testOpenCh("me", 500, 900, true, 1),
-	})
-	node := createTestNode("n1")
-	node.State.IntendedStatus = types.HardwareNodeStatus_POC
-	node.State.PocIntendedStatus = PocStatusGenerating
-	node.State.LastPocV2BlockHeight = 500
-	node.State.LastPocV2BlockHash = hexEncodeSeed([]byte{1})
-	require.True(t, challengeGenerateNeedsDispatch(node, *tracker.GetCurrentEpochState()))
-}
-
-func TestGetCommandForState_SetsWindDownAndLastPocV2(t *testing.T) {
-	tracker := &chainphase.ChainPhaseTracker{}
-	epoch := &types.Epoch{Index: 1, PocStartBlockHeight: 100}
-	params := &types.EpochParams{
-		EpochLength:           1000,
-		EpochMultiplier:       1,
-		PocStageDuration:      100,
-		PocExchangeDuration:   50,
-		PocValidationDelay:    10,
-		PocValidationDuration: 100,
-	}
-	tracker.Update(chainphase.BlockInfo{Height: 897, Hash: "h"}, epoch, params, true, nil)
-	withOverlay(t, stubChallengeOverlay{
-		self: "me",
-		ch:   testOpenCh("me", 500, 900, true, 1),
-	})
-	b := NewTestBroker()
-	b.phaseTracker = tracker
-	nodeState := &NodeState{
-		IntendedStatus:       types.HardwareNodeStatus_POC,
-		PocIntendedStatus:    PocStatusGenerating,
-		LastPocV2BlockHeight: 500,
-		LastPocV2BlockHash:   "old",
-		EpochModels:          map[string]types.Model{},
-		EpochMLNodes:         map[string]types.MLNodeInfo{},
-	}
-	cmd := b.getCommandForState("n1", nodeState, map[string]ModelArgs{"model-a": {}}, &pocParams{
+	withOverlay(t, stubChallengeOverlay{self: "me", ch: testOpenCh("me", 500, 900, true, 1)})
+	pocParams := &pocParams{
 		startPoCBlockHeight: 500,
 		startPoCBlockHash:   "abcd",
 		models:              map[string]apiconfig.PoCModelConfigCache{"model-a": {ModelId: "model-a", SeqLen: 128}},
-	}, nil, 1, nil)
-	got, ok := cmd.(StartPoCNodeCommandV2)
-	require.True(t, ok)
-	require.True(t, got.WindDown)
-	require.Equal(t, int64(500), got.LastPocV2BlockHeight)
-	require.Equal(t, "old", got.LastPocV2BlockHash)
+	}
+
+	specAt := func(height int64) mlnodelink.Spec {
+		tracker := &chainphase.ChainPhaseTracker{}
+		tracker.Update(chainphase.BlockInfo{Height: height, Hash: "h"}, &types.Epoch{Index: 1, PocStartBlockHeight: 100}, epochParams, true, nil)
+		b := NewTestBroker()
+		b.phaseTracker = tracker
+		node := createTestNode("n1")
+		node.Node.Models = map[string]ModelArgs{"model-a": {}}
+		node.State.IntendedStatus = types.HardwareNodeStatus_POC
+		node.State.PocIntendedStatus = PocStatusGenerating
+		spec, ok := b.specFor(node, *tracker.GetCurrentEpochState(), pocParams, nil, "")
+		require.True(t, ok)
+		return spec
+	}
+
+	outside := specAt(800)
+	require.Equal(t, mlnodelink.ModePoCGenerate, outside.Desired.Mode)
+	require.Equal(t, int64(500), outside.Desired.Stage)
+	require.NotNil(t, outside.Desired.PoC)
+	require.False(t, outside.Desired.PoC.WindDown, "outside the lead the node keeps generating")
+
+	inside := specAt(897)
+	require.Equal(t, int64(500), inside.Desired.Stage)
+	require.True(t, inside.Desired.PoC.WindDown, "inside the lead of the finish the node winds down")
 }
 
 func TestEpochState_IsPoCVoteWindow(t *testing.T) {

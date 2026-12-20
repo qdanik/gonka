@@ -12,8 +12,8 @@ overlay** (`docker-compose.versiond.yml`) — router health, how
 that proves it — and the v5 gateway height-sync follower
 (`DEVSHARD_GATEWAY_CHAIN_ORACLE`), which applies to every
 `devshardctl` whether or not the overlay is on. The same is true of
-**host ping** (`DEVSHARD_GATEWAY_HOST_PING_*` on the gateway,
-`DAPI_API__MLNODE_PING_DISABLED` on dapi): observability only, on by
+**host ping** (`DEVSHARD_GATEWAY_HOST_PING_*` on the gateway; dapi publishes
+`dapi_mlnode_ping_*` from its ML node link): observability only, on by
 default, not HA-overlay-specific.
 
 Related: [versiond-router/README.md](../../versiond-router/README.md),
@@ -243,12 +243,7 @@ re-probe TTL is **not** env-configurable (10m in process).
 
 ### Dapi (`api`)
 
-Interval / timeout / concurrency are the same 15s / 2s / 8 **in code**,
-not env-wired. The only operator switch is:
-
-| Env | Default | Role |
-| --- | --- | --- |
-| `DAPI_API__MLNODE_PING_DISABLED` | `false` | Turns off the ML-node ping job (`api.mlnode_ping_disabled` in node config). Join compose: `deploy/join/docker-compose.yml` |
+Dapi has no ping job and no operator switch. The ML node link probes every node's control endpoint and publishes the result as `dapi_mlnode_ping_*`; the probe interval and timeouts are in [proposals/mlnode-link/README.md](../../proposals/mlnode-link/README.md#constants-and-configuration).
 
 ---
 
@@ -325,9 +320,7 @@ Skip this list for single-instance v5 (base `docker-compose.yml` only).
       `devshard_gateway_host_ping_up{host=…}` and
       `devshard_gateway_host_ping_targets` ≥ 1. Unused registered hosts
       stay off the target set.
-- [ ] Leave `DAPI_API__MLNODE_PING_DISABLED` unset/`false` unless you need
-      to stop dapi → mlnode probes. Scrape `api:9100/metrics` for
-      `dapi_mlnode_ping_*`.
+- [ ] Scrape `api:9100/metrics` for `dapi_mlnode_ping_*` (published by the dapi ML node link, always on).
 
 ### Warm cutover (all v5 deploys with a Postgres HA pair)
 

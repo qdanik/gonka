@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"math"
 	"math/rand"
-	"net/url"
 	"slices"
 	"sync"
 	"time"
@@ -18,7 +17,7 @@ import (
 	"decentralized-api/broker"
 	"decentralized-api/chainphase"
 	"decentralized-api/cosmosclient"
-	"decentralized-api/mlnodeclient"
+	"decentralized-api/mlnodelink/mlnodeapi"
 	"decentralized-api/poc/artifacts"
 
 	"github.com/productscience/inference/x/inference/calculations"
@@ -29,6 +28,8 @@ const (
 	POC_VALIDATE_GET_NODES_RETRIES     = 30
 	POC_VALIDATE_GET_NODES_RETRY_DELAY = 5 * time.Second
 	maxRetryBackoff                    = 45 * time.Second
+	// mlNodeCallTimeout bounds one PoC call to an ML node, which has no client-side timeout of its own.
+	mlNodeCallTimeout = 15 * time.Minute
 )
 
 // proofFetcher abstracts proof retrieval so it can be stubbed in tests.
@@ -39,7 +40,7 @@ type proofFetcher interface {
 
 // nodeBrokerFacade is the subset of broker.Broker used by OffChainValidator.
 type nodeBrokerFacade interface {
-	NewNodeClient(node *broker.Node) mlnodeclient.MLNodeClient
+	NewNodeClient(node *broker.Node) *mlnodeapi.Client
 	GetNodes() ([]broker.NodeResponse, error)
 }
 
@@ -131,10 +132,6 @@ type modelSamplingData struct {
 
 func hasModelList(snapshotFound bool, modelSampling map[string]*modelSamplingData) bool {
 	return snapshotFound && len(modelSampling) > 0
-}
-
-func buildValidationCallbackURL(callbackBase, modelID string, scheme types.PocScheme) string {
-	return mlnodeclient.PoCCallbackBase(callbackBase, scheme) + "/" + url.PathEscape(url.PathEscape(modelID))
 }
 
 // absInt32 returns the absolute value of an int32 as int64,
@@ -977,10 +974,10 @@ func (v *OffChainValidator) dispatchToMLNode(
 	pocParams *types.PocParams,
 ) validateResult {
 	// Convert verified artifacts to ML node format
-	artifacts := make([]mlnodeclient.ArtifactV2, len(work.verified))
+	artifacts := make([]mlnodeapi.ArtifactV2, len(work.verified))
 	nonces := make([]int64, len(work.verified))
 	for i, a := range work.verified {
-		artifacts[i] = mlnodeclient.ArtifactV2{
+		artifacts[i] = mlnodeapi.ArtifactV2{
 			Nonce:     int64(a.Nonce),
 			VectorB64: a.VectorB64,
 		}
@@ -988,7 +985,7 @@ func (v *OffChainValidator) dispatchToMLNode(
 	}
 
 	// IMPORTANT: Use pocStartBlockHash (not samplingBlockHash) to match generation seed
-	validationCallbackUrl := buildValidationCallbackURL(v.callbackUrl, work.modelId, pocParams.PocScheme)
+	validationCallbackUrl := mlnodeapi.PoCCallbackURL(v.callbackUrl, pocParams.PocScheme, work.modelId)
 	// Commits are gated on governance models, not on PoC params, so a model can
 	// legitimately be committed without a config here.
 	modelConfig, ok := pocParams.GetModelConfig(work.modelId)
@@ -1014,7 +1011,7 @@ func (v *OffChainValidator) dispatchToMLNode(
 		for i := range artifacts {
 			raw, _ := base64.StdEncoding.DecodeString(artifacts[i].VectorB64)
 			artifacts[i].VectorB64 = ""
-			artifacts[i].KPointsSteps = mlnodeclient.BytesToKSteps(raw)
+			artifacts[i].KPointsSteps = mlnodeapi.BytesToKSteps(raw)
 		}
 	}
 
@@ -1026,18 +1023,18 @@ func (v *OffChainValidator) dispatchToMLNode(
 		return validateAbstain
 	}
 
-	validationReq := mlnodeclient.PoCGenerateRequestV2{
+	validationReq := mlnodeapi.PoCGenerateRequestV2{
 		BlockHash:   pocStartBlockHash, // Must match the hash used during generation
 		BlockHeight: pocHeight,
 		PublicKey:   work.pubKey,
 		NodeCount:   len(modelNodes),
 		Nonces:      nonces,
-		Params:      mlnodeclient.PoCParamsForScheme(modelConfig.ModelId, seqLen, decodeSteps, scheme),
+		Params:      mlnodeapi.PoCParamsForScheme(modelConfig.ModelId, seqLen, decodeSteps, scheme),
 		URL:         validationCallbackUrl,
-		Validation: &mlnodeclient.ValidationV2{
+		Validation: &mlnodeapi.ValidationV2{
 			Artifacts: artifacts,
 		},
-		StatTest:       mlnodeclient.StatTestParamsFromChain(types.StatTestForScheme(scheme, modelConfig)),
+		StatTest:       mlnodeapi.StatTestParamsFromChain(types.StatTestForScheme(scheme, modelConfig)),
 		PocStrongerRng: pocParams.PocStrongerRngEnabled,
 	}
 
@@ -1048,7 +1045,9 @@ func (v *OffChainValidator) dispatchToMLNode(
 	validationReq.NodeId = int(node.Node.NodeNum)
 
 	nodeClient := v.nodeBroker.NewNodeClient(&node.Node)
-	_, err := nodeClient.GenerateV2(ctx, validationReq)
+	callCtx, cancelCall := context.WithTimeout(ctx, mlNodeCallTimeout)
+	defer cancelCall()
+	_, err := nodeClient.PoCGenerate(callCtx, validationReq)
 	if err == nil {
 		logging.Debug("OffChainValidator: sent to ML node", types.PoC,
 			"participant", work.address, "node", node.Node.Host)
@@ -1192,9 +1191,11 @@ func (v *OffChainValidator) stopGenerationOnAllNodes(nodes []broker.NodeResponse
 
 	for _, node := range nodes {
 		nodeClient := v.nodeBroker.NewNodeClient(&node.Node)
-		_, err := nodeClient.StopPowV2(ctx)
+		callCtx, cancelCall := context.WithTimeout(ctx, mlNodeCallTimeout)
+		_, err := nodeClient.PoCStop(callCtx)
+		cancelCall()
 		if err != nil {
-			logging.Warn("OffChainValidator: StopPowV2 failed", types.PoC,
+			logging.Warn("OffChainValidator: PoC stop failed", types.PoC,
 				"node", node.Node.Host, "error", err)
 			failCount++
 		} else {
@@ -1279,13 +1280,13 @@ func filterNodesForValidation(nodes []broker.NodeResponse, latestEpoch uint64, c
 	filtered := make([]broker.NodeResponse, 0, len(nodes))
 	for _, node := range nodes {
 		// Exclude failed nodes
-		if node.State.CurrentStatus == types.HardwareNodeStatus_FAILED {
+		if node.State.HardwareStatus() == types.HardwareNodeStatus_FAILED {
 			logging.Debug("filterNodesForValidation: Skipping FAILED node", types.PoC, "node_id", node.Node.Id)
 			continue
 		}
 
 		// Exclude unknown status nodes
-		if node.State.CurrentStatus == types.HardwareNodeStatus_UNKNOWN {
+		if node.State.HardwareStatus() == types.HardwareNodeStatus_UNKNOWN {
 			logging.Debug("filterNodesForValidation: Skipping UNKNOWN node", types.PoC, "node_id", node.Node.Id)
 			continue
 		}
@@ -1307,19 +1308,19 @@ func filterNodesForValidation(nodes []broker.NodeResponse, latestEpoch uint64, c
 		}
 
 		// Accept nodes in POC status (any sub-status)
-		if node.State.CurrentStatus == types.HardwareNodeStatus_POC {
+		if node.State.HardwareStatus() == types.HardwareNodeStatus_POC {
 			filtered = append(filtered, node)
 			continue
 		}
 
 		// Accept nodes in INFERENCE status
-		if node.State.CurrentStatus == types.HardwareNodeStatus_INFERENCE {
+		if node.State.HardwareStatus() == types.HardwareNodeStatus_INFERENCE {
 			filtered = append(filtered, node)
 			continue
 		}
 
 		logging.Debug("filterNodesForValidation: Skipping node with status", types.PoC,
-			"node_id", node.Node.Id, "status", node.State.CurrentStatus.String())
+			"node_id", node.Node.Id, "status", node.State.HardwareStatus().String())
 	}
 	return filtered
 }

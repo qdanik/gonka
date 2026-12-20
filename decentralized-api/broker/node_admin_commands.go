@@ -4,6 +4,7 @@ import (
 	"common/logging"
 	"context"
 	"decentralized-api/apiconfig"
+	"decentralized-api/mlnodelink"
 	"errors"
 	"fmt"
 	"strings"
@@ -130,12 +131,6 @@ func (c RegisterNode) Execute(b *Broker) {
 		c.Response <- NodeCommandResponse{Node: nil, Error: fmt.Errorf("%w: %s", ErrNodeAlreadyExists, c.Node.Id)}
 		return
 	}
-	if _, exists := b.nodeWorkGroup.GetWorker(c.Node.Id); exists {
-		b.mu.Unlock()
-		logging.Error("RegisterNode. Worker already exists for id with no node entry", types.Nodes, "node_id", c.Node.Id)
-		c.Response <- NodeCommandResponse{Node: nil, Error: fmt.Errorf("%w: %s", ErrNodeAlreadyExists, c.Node.Id)}
-		return
-	}
 	if dupes := b.duplicateEndpointErrorsLocked(c.Node, ""); len(dupes) > 0 {
 		b.mu.Unlock()
 		err := fmt.Errorf("validation failed: %s", strings.Join(dupes, "; "))
@@ -161,13 +156,9 @@ func (c RegisterNode) Execute(b *Broker) {
 		},
 		State: NodeState{
 			IntendedStatus:    types.HardwareNodeStatus_UNKNOWN,
-			CurrentStatus:     types.HardwareNodeStatus_UNKNOWN,
-			ReconcileInfo:     nil,
 			PocIntendedStatus: PocStatusIdle,
-			PocCurrentStatus:  PocStatusIdle,
 			LockCount:         0,
 			FailureReason:     "",
-			StatusTimestamp:   time.Now(),
 			AdminState: AdminState{
 				Enabled: true,
 				Epoch:   currentEpoch,
@@ -177,14 +168,6 @@ func (c RegisterNode) Execute(b *Broker) {
 			RegistrationSeq: registrationSeq,
 		},
 	}
-	worker := NewNodeWorker(c.Node.Id, nodeWithState, b)
-	if !b.nodeWorkGroup.AddWorker(c.Node.Id, worker) {
-		worker.signalShutdown()
-		b.mu.Unlock()
-		logging.Error("RegisterNode. Worker already exists for id with no node entry", types.Nodes, "node_id", c.Node.Id)
-		c.Response <- NodeCommandResponse{Node: nil, Error: fmt.Errorf("%w: %s", ErrNodeAlreadyExists, c.Node.Id)}
-		return
-	}
 	b.nodes[c.Node.Id] = nodeWithState
 	b.mu.Unlock()
 
@@ -192,10 +175,7 @@ func (c RegisterNode) Execute(b *Broker) {
 	if err := b.PopulateSingleNodeEpochData(c.Node.Id); err != nil {
 		logging.Warn("RegisterNode. Failed to populate epoch data", types.Nodes, "node_id", c.Node.Id, "error", err)
 	}
-	b.refreshDeploymentUpdatePendingFromApplied(c.Node.Id)
 
-	// Trigger a status check for the newly added node.
-	b.TriggerStatusQuery(true)
 	b.TriggerReconciliation()
 
 	logging.Info("RegisterNode. Registered node", types.Nodes, "node", c.Node)
@@ -273,7 +253,7 @@ func (c UpdateNode) Execute(b *Broker) {
 	for model, config := range c.Node.Models {
 		models[model] = modelArgsFromConfig(config)
 	}
-	deploymentChanged, assignedModelRemoved := activeDeploymentChanged(existing.State.EpochMLNodes, existing.Node.Models, models)
+	removedAssignedModel := assignedModelRemoved(existing.State.EpochMLNodes, existing.Node.Models, models)
 
 	updated := Node{
 		Host:             c.Node.Host,
@@ -290,34 +270,14 @@ func (c UpdateNode) Execute(b *Broker) {
 
 	// Apply update
 	existing.Node = updated
-	if deploymentChanged {
-		if shouldCancelForDeploymentChange(existing.State) {
-			existing.State.cancelInFlightTask()
-			existing.State.cancelInFlightTask = nil
-			existing.State.ReconcileInfo = nil
-		}
-		existing.State.DeploymentUpdatePending = true
-		existing.State.DeploymentRetryAfter = time.Time{}
-	}
-
-	// Optionally trigger a status re-check
-	b.TriggerStatusQuery(true)
-	if deploymentChanged {
-		b.TriggerReconciliation()
-	}
-	if assignedModelRemoved {
+	b.TriggerReconciliation()
+	if removedAssignedModel {
 		logging.Info("UpdateNode. Assigned model is no longer supported; waiting for chain assignment", types.Nodes,
 			"node_id", c.Node.Id)
 	}
 
 	logging.Info("UpdateNode. Updated node configuration", types.Nodes, "node_id", c.Node.Id)
 	c.Response <- NodeCommandResponse{Node: &c.Node, Error: nil}
-}
-
-func shouldCancelForDeploymentChange(state NodeState) bool {
-	return state.cancelInFlightTask != nil &&
-		state.ReconcileInfo != nil &&
-		state.ReconcileInfo.Status == types.HardwareNodeStatus_INFERENCE
 }
 
 type RemoveNode struct {
@@ -332,29 +292,17 @@ func (r RemoveNode) GetResponseChannelCapacity() int {
 }
 
 func (command RemoveNode) Execute(b *Broker) {
-	// Unregister immediately and never wait on processCommands. Worker HTTP
-	// (inference/up, stop, PoC) can take up to the ML-node client timeout
-	// (15 minutes). Waiting here stalls StartPocCommand for every node.
-	var cancel func()
 	existed := false
 
 	b.mu.Lock()
-	if node, ok := b.nodes[command.NodeId]; ok {
+	if _, ok := b.nodes[command.NodeId]; ok {
 		existed = true
-		cancel = node.State.cancelInFlightTask
-		node.State.cancelInFlightTask = nil
-		node.State.ReconcileInfo = nil
 		delete(b.nodes, command.NodeId)
+		b.link.Remove(mlnodelink.NodeID(command.NodeId))
+		delete(b.lastDeployments, command.NodeId)
+		b.persistedFingerprints.Delete(command.NodeId)
 	}
 	b.mu.Unlock()
-
-	// Stop the worker before cancelling in-flight HTTP. Cancel can make
-	// Execute return immediately; if the run loop is not stopping yet it
-	// will start the next queued command (another 15-minute call).
-	b.nodeWorkGroup.RemoveWorker(command.NodeId)
-	if cancel != nil {
-		cancel()
-	}
 
 	if !existed {
 		command.Response <- false

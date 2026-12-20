@@ -3,6 +3,7 @@ package broker
 import (
 	"common/logging"
 	"context"
+	"decentralized-api/mlnodelink"
 	"errors"
 	"time"
 
@@ -42,7 +43,7 @@ func (b *Broker) AcquireMLNode(ctx context.Context, model string, skipNodeIDs []
 	case <-ctx.Done():
 		go func() {
 			if node := <-ch; node != nil {
-				b.queueReleaseNode(node.Id, node.RegistrationSeq, InferenceError{Message: "context cancelled"})
+				b.queueReleaseNode(node.Id, node.RegistrationSeq, InferenceError{Message: "context cancelled", OutcomeKind: mlnodelink.OutcomeTimeout})
 			}
 		}()
 		return "", "", "", ctx.Err()
@@ -97,6 +98,6 @@ func (b *Broker) evictExpiredLocks() {
 	b.lockMapMu.Unlock()
 
 	for _, entry := range expired {
-		b.queueReleaseNode(entry.nodeID, entry.registrationSeq, InferenceError{Message: "lock TTL expired"})
+		b.queueReleaseNode(entry.nodeID, entry.registrationSeq, InferenceError{Message: "lock TTL expired", OutcomeKind: mlnodelink.OutcomeTimeout})
 	}
 }

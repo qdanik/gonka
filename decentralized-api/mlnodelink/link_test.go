@@ -118,7 +118,7 @@ func TestFailedDispatchIsNeverRecordedNorCounted(t *testing.T) {
 
 // Test flow:
 // 1. Start a capable validating node and dispatch one job.
-// 2. Report three server errors three seconds apart.
+// 2. Make /health fail and report three server errors three seconds apart.
 // 3. Assert the node is Failing with a validation hold, not routable, and no restart was sent.
 // 4. Record the verdict and assert the restart runs: stop and inference up, then the node is OK again.
 func TestRestartWaitsForTheLastVerdictOfAValidatingNode(t *testing.T) {
@@ -130,6 +130,7 @@ func TestRestartWaitsForTheLastVerdictOfAValidatingNode(t *testing.T) {
 			t.Fatalf("dispatch: %v", err)
 		}
 
+		r.script(http.MethodGet, servingURL("a")+"/health", mlnodetest.Reply{Status: http.StatusServiceUnavailable})
 		for i := 0; i < errorsToRestart; i++ {
 			r.outcome("a", OutcomeServerError)
 			r.advance(3 * time.Second)
@@ -144,6 +145,7 @@ func TestRestartWaitsForTheLastVerdictOfAValidatingNode(t *testing.T) {
 		}
 
 		r.verdict(1)
+		r.script(http.MethodGet, servingURL("a")+"/health", mlnodetest.Reply{})
 		r.advance(time.Second)
 
 		if got := r.requests(http.MethodPost, controlURL("a")+"/api/v1/stop"); got != 1 {
@@ -219,6 +221,7 @@ func TestOnlyAQuarterOfTheFleetRestartsAtOnce(t *testing.T) {
 		for i, name := range names {
 			r.scriptHealthy(name, false)
 			r.script(http.MethodPost, controlURL(name)+"/api/v1/inference/up", mlnodetest.Reply{Hang: true})
+			r.script(http.MethodGet, servingURL(name)+"/health", mlnodetest.Reply{Status: http.StatusServiceUnavailable})
 			r.link.Upsert(specFor(name, uint64(i+1), ModeInference))
 		}
 		r.start()

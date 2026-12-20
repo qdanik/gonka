@@ -29,10 +29,10 @@ The capability travels from the ML node to the developer-facing gateway over the
 
 ### Decentralized API Side
 
-**Per-node tracking (`decentralized-api/broker/broker.go`)**:
-- `queryNodeStatus` reads `poc_validation_inference` from the regular `mlnodeclient.NodeState` response. Older MLNodes omit the field, which decodes to `false`.
-- The result is stored on `NodeState.PoCValidationInference`. A failed state request also leaves the flag false.
-- The flag flows through the same path as the node version: `statusQueryResult` to `StatusUpdate` to `NodeState`. The reconcile step emits an update when only this flag changes, so a flip is not held back until an unrelated status change.
+**Per-node tracking (`decentralized-api/mlnodelink/node.go`, `decentralized-api/broker/link_sync.go`)**:
+- Each control probe of the ML node link reads `poc_validation_inference` from the `mlnodeapi.State` response. Older MLNodes omit the field, which decodes to `false`.
+- The link keeps the reading for `capabilityMaxAge` (15 s) and reports it unknown after that, so a failed state request leaves the flag false. The broker reads it from the link status through `NodeState.ValidationInferenceCapable()`.
+- The node version takes the same path: the link status carries it and the broker derives `ml_node_version` from it.
 
 **Public reporting (`decentralized-api/internal/server/public/app_info_handlers.go`)**:
 - `GET /v1/versions` returns a per-node `mlnodes` list. Each entry carries `node_id`, `version`, and `poc_validation_inference`, built from `Broker.GetNodes()`.
@@ -92,8 +92,9 @@ Every unknown resolves to "not capable", so a miner or node is never offered tra
 - `mlnode/packages/api/src/api/routes.py` - the MLNode `/api/v1/state` and `/api/v1/versions` endpoints that proxy vLLM capability
 
 ### Decentralized API
-- `decentralized-api/mlnodeclient/client.go` - `StateResponse` with `poc_validation_inference`
-- `decentralized-api/broker/broker.go` - per-node capability in `queryNodeStatus` and `NodeState`
+- `decentralized-api/mlnodelink/mlnodeapi/state.go` - `State` with `poc_validation_inference`
+- `decentralized-api/mlnodelink/node.go` - per-node capability reading kept by the link
+- `decentralized-api/broker/link_sync.go` - `NodeState.ValidationInferenceCapable()`
 - `decentralized-api/internal/server/public/app_info_handlers.go` - the per-node `mlnodes` list on `/v1/versions`
 
 ### Devshard Gateway

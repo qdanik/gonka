@@ -98,7 +98,7 @@ func TestThreeCountedErrorsInUnderFifteenSecondsRestart(t *testing.T) {
 		t.Fatalf("after two errors: %v, want suspect", v.Health)
 	}
 
-	v = feed(v, servingEnv, trafficResult(OutcomeServerError, 14))
+	v = feed(v, servingEnv, servingProbeResult(false, 14))
 
 	if v.Health != HealthRestarting {
 		t.Fatalf("after three errors: %v, want restarting", v.Health)
@@ -138,7 +138,7 @@ func TestSuccessesDoNotClearTheErrorWindow(t *testing.T) {
 	v := feed(healthyVerdict(), servingEnv,
 		trafficResult(OutcomeServerError, 0), trafficResult(OutcomeSuccess, 1), servingProbeResult(true, 1),
 		trafficResult(OutcomeServerError, 2), trafficResult(OutcomeSuccess, 3), servingProbeResult(true, 3),
-		trafficResult(OutcomeServerError, 4))
+		servingProbeResult(false, 4))
 
 	if v.Health != HealthRestarting {
 		t.Fatalf("health = %v, want restarting", v.Health)
@@ -161,7 +161,7 @@ func TestRestartRuleMetWithAHoldGivesFailing(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			v := feed(healthyVerdict(), tc.env, trafficResult(OutcomeServerError, 0), trafficResult(OutcomeServerError, 3), trafficResult(OutcomeServerError, 6))
+			v := feed(healthyVerdict(), tc.env, trafficResult(OutcomeServerError, 0), trafficResult(OutcomeServerError, 3), servingProbeResult(false, 6))
 
 			if v.Health != HealthFailing || v.Hold != tc.want {
 				t.Fatalf("health = %v, hold = %v; want failing, %v", v.Health, v.Hold, tc.want)
@@ -176,7 +176,7 @@ func TestRestartRuleMetWithAHoldGivesFailing(t *testing.T) {
 // 3. Assert the held restart now runs.
 func TestHeldRestartRunsWhenTheHoldEnds(t *testing.T) {
 	held := conditions{VLLMExpected: true, ServesVLLM: true, Hold: HoldValidation}
-	v := feed(healthyVerdict(), held, trafficResult(OutcomeServerError, 0), trafficResult(OutcomeServerError, 3), trafficResult(OutcomeServerError, 6))
+	v := feed(healthyVerdict(), held, trafficResult(OutcomeServerError, 0), trafficResult(OutcomeServerError, 3), servingProbeResult(false, 6))
 
 	still := tickVerdict(v, at(seconds(8)), held)
 	if still.Health != HealthFailing {
@@ -195,9 +195,9 @@ func TestHeldRestartRunsWhenTheHoldEnds(t *testing.T) {
 // 3. Assert the node heals to OK and no restart is pending.
 func TestFailingNodeThatHealedDropsItsRestart(t *testing.T) {
 	held := conditions{VLLMExpected: true, ServesVLLM: true, Hold: HoldBackoff}
-	v := feed(healthyVerdict(), held, trafficResult(OutcomeServerError, 0), trafficResult(OutcomeServerError, 3), trafficResult(OutcomeServerError, 6))
+	v := feed(healthyVerdict(), held, trafficResult(OutcomeServerError, 0), trafficResult(OutcomeServerError, 3), servingProbeResult(false, 6))
 
-	v = feed(v, servingEnv, controlProbe(true, 22), servingProbeResult(true, 22))
+	v = feed(v, servingEnv, servingProbeResult(true, 22), controlProbe(true, 22))
 
 	if v.Health != HealthOK || v.Hold != HoldNone {
 		t.Fatalf("health = %v, hold = %v; want ok, none", v.Health, v.Hold)
@@ -271,7 +271,7 @@ func TestSingleServingProbeMissNeverGoesPastSuspect(t *testing.T) {
 // 2. Finish the restart successfully and feed a good serving probe.
 // 3. Assert the failures during the restart were ignored and the node is OK with a cleared window.
 func TestRestartingThenServingOKClearsTheWindow(t *testing.T) {
-	v := feed(healthyVerdict(), servingEnv, trafficResult(OutcomeServerError, 0), trafficResult(OutcomeServerError, 3), trafficResult(OutcomeServerError, 6))
+	v := feed(healthyVerdict(), servingEnv, trafficResult(OutcomeServerError, 0), trafficResult(OutcomeServerError, 3), servingProbeResult(false, 6))
 	if v.Health != HealthRestarting {
 		t.Fatalf("setup: %v, want restarting", v.Health)
 	}
@@ -292,7 +292,7 @@ func TestRestartingThenServingOKClearsTheWindow(t *testing.T) {
 // 1. Drive a node to Restarting and report the restart as failed.
 // 2. Assert the node is Failing with a backoff hold and the reason is kept.
 func TestFailedRestartLeavesTheNodeFailingUnderBackoff(t *testing.T) {
-	v := feed(healthyVerdict(), servingEnv, trafficResult(OutcomeServerError, 0), trafficResult(OutcomeServerError, 3), trafficResult(OutcomeServerError, 6))
+	v := feed(healthyVerdict(), servingEnv, trafficResult(OutcomeServerError, 0), trafficResult(OutcomeServerError, 3), servingProbeResult(false, 6))
 
 	v = restartFailed(v, at(seconds(7)), "inference up timed out")
 
@@ -306,7 +306,7 @@ func TestFailedRestartLeavesTheNodeFailingUnderBackoff(t *testing.T) {
 // 2. Let the errors leave the window and tick with the backoff still held, then with the backoff over.
 // 3. Assert the node stays Failing under its hold, and only a new restart takes it out of Failing.
 func TestNodeThatShouldServeButDoesNotStaysFailingUntilRestarted(t *testing.T) {
-	v := feed(healthyVerdict(), servingEnv, trafficResult(OutcomeServerError, 0), trafficResult(OutcomeServerError, 3), trafficResult(OutcomeServerError, 6))
+	v := feed(healthyVerdict(), servingEnv, trafficResult(OutcomeServerError, 0), trafficResult(OutcomeServerError, 3), servingProbeResult(false, 6))
 	v = restartFailed(v, at(seconds(7)), "inference up failed")
 	stopped := conditions{VLLMExpected: true, Hold: HoldBackoff}
 
@@ -338,7 +338,7 @@ func TestRestartFinishedIgnoredOutsideRestarting(t *testing.T) {
 // 2. tickVerdict just before and at the confirm timeout.
 // 3. Assert the node stays Restarting until the timeout and then falls to Failing under backoff.
 func TestRestartWithoutAHealthyProbeTimesOut(t *testing.T) {
-	v := feed(healthyVerdict(), servingEnv, trafficResult(OutcomeServerError, 0), trafficResult(OutcomeServerError, 3), trafficResult(OutcomeServerError, 6))
+	v := feed(healthyVerdict(), servingEnv, trafficResult(OutcomeServerError, 0), trafficResult(OutcomeServerError, 3), servingProbeResult(false, 6))
 	v = restartSucceeded(v, at(seconds(10)))
 
 	if got := tickVerdict(v, at(seconds(10)+restartConfirmTimeout-time.Millisecond), servingEnv); got.Health != HealthRestarting {
@@ -355,7 +355,7 @@ func TestRestartWithoutAHealthyProbeTimesOut(t *testing.T) {
 // 1. Drive a node to Restarting with its restart not started, and cancel the restart because vLLM is no longer wanted.
 // 2. Assert the node is Failing with the not-serving hold; a restart that already finished is left alone.
 func TestRestartCancelledTakesAPendingRestartOutOfRestarting(t *testing.T) {
-	v := feed(healthyVerdict(), servingEnv, trafficResult(OutcomeServerError, 0), trafficResult(OutcomeServerError, 3), trafficResult(OutcomeServerError, 6))
+	v := feed(healthyVerdict(), servingEnv, trafficResult(OutcomeServerError, 0), trafficResult(OutcomeServerError, 3), servingProbeResult(false, 6))
 
 	cancelled := restartCancelled(v, at(seconds(7)))
 	finished := restartCancelled(restartSucceeded(v, at(seconds(7))), at(seconds(8)))
@@ -372,7 +372,7 @@ func TestRestartCancelledTakesAPendingRestartOutOfRestarting(t *testing.T) {
 // 1. Finish a restart at 10 s, then feed a successful serving probe that was sent at 9 s and answered after the finish.
 // 2. Assert it does not confirm the restart; a probe sent after the finish does.
 func TestServingProbeSentBeforeTheRestartFinishedDoesNotConfirmIt(t *testing.T) {
-	v := feed(healthyVerdict(), servingEnv, trafficResult(OutcomeServerError, 0), trafficResult(OutcomeServerError, 3), trafficResult(OutcomeServerError, 6))
+	v := feed(healthyVerdict(), servingEnv, trafficResult(OutcomeServerError, 0), trafficResult(OutcomeServerError, 3), servingProbeResult(false, 6))
 	v = restartSucceeded(v, at(seconds(10)))
 	stale := servingProbeResult(true, 10.5)
 	stale.Started = at(seconds(9))
@@ -392,7 +392,7 @@ func TestServingProbeSentBeforeTheRestartFinishedDoesNotConfirmIt(t *testing.T) 
 // 1. Fail a restart, lose the control plane until the node is Down, then bring it back with vLLM stopped and the backoff still held.
 // 2. Assert the node goes back to Failing under the backoff instead of OK, and restarts once the backoff ends.
 func TestOwedRestartSurvivesDown(t *testing.T) {
-	v := feed(healthyVerdict(), servingEnv, trafficResult(OutcomeServerError, 0), trafficResult(OutcomeServerError, 3), trafficResult(OutcomeServerError, 6))
+	v := feed(healthyVerdict(), servingEnv, trafficResult(OutcomeServerError, 0), trafficResult(OutcomeServerError, 3), servingProbeResult(false, 6))
 	v = restartFailed(v, at(seconds(7)), "inference up failed")
 	stopped := conditions{VLLMExpected: true, Hold: HoldBackoff}
 	v = feed(v, stopped, controlProbe(false, 8), controlProbe(false, 9), controlProbe(false, 10))
@@ -417,7 +417,7 @@ func TestOwedRestartSurvivesDown(t *testing.T) {
 // 1. Fail a restart, then show a control success while vLLM is observed running but no serving probe has answered yet.
 // 2. Assert the node stays Failing; a healthy serving probe then returns it to OK.
 func TestFailingNodeWithAnOwedRestartWaitsForAHealthyServingProbe(t *testing.T) {
-	v := feed(healthyVerdict(), servingEnv, trafficResult(OutcomeServerError, 0), trafficResult(OutcomeServerError, 3), trafficResult(OutcomeServerError, 6))
+	v := feed(healthyVerdict(), servingEnv, trafficResult(OutcomeServerError, 0), trafficResult(OutcomeServerError, 3), servingProbeResult(false, 6))
 	v = restartFailed(v, at(seconds(7)), "inference up failed")
 	held := conditions{VLLMExpected: true, ServesVLLM: true, Hold: HoldBackoff}
 

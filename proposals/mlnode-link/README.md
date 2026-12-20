@@ -10,7 +10,7 @@ dapi learns about its ML nodes by polling. Every 60 s a status scan reads `/api/
 
 1. Inference stays available on a node during PoC validation, and validation has priority over inference. Nodes whose image lacks the capability fall back to the older behaviour, per node.
 2. Automatic vLLM restart is on, with no switch.
-3. A Suspect node keeps receiving traffic. A restart is triggered by three counted errors in less than 15 s. A quarter of the fleet at most restarts in parallel, and restarts of the same node back off.
+3. A Suspect node keeps receiving traffic. A restart is triggered by three counted errors in less than 15 s when the latest serving probe has also failed, so request errors alone, such as cancels an older devshardd reports as transport errors, never restart a node whose `/health` answers. A quarter of the fleet at most restarts in parallel, and restarts of the same node back off.
 4. An ML node event stream is a later step, an extra signal source on images that support it. Polling stays for older images.
 5. There is no runtime fallback to the old code. A switch exists only where it gates new behaviour, and is named `..._ENABLED`.
 
@@ -50,7 +50,7 @@ Only evidence that the node's serving or control plane is broken counts toward t
 | Unknown, OK or Suspect | Failing or Restarting | a restart is owed, the control plane is reachable and the desired mode runs vLLM: Restarting when no hold applies, else Failing under the hold |
 | OK | Suspect | one counted error, or one control miss |
 | Suspect | OK | no counted error in the error window, last control probe OK, and the last serving probe OK if vLLM should run |
-| Suspect | Restarting | the third counted error inside the error window, control plane reachable, desired mode runs vLLM, backoff elapsed, under the fleet cap, no outstanding validation |
+| Suspect | Restarting | the third counted error inside the error window with a failed last serving probe, control plane reachable, desired mode runs vLLM, backoff elapsed, under the fleet cap, no outstanding validation |
 | Suspect | Failing | the restart rule is met but one hold applies (backoff, fleet cap, validation, desired mode does not run vLLM) |
 | Failing | Restarting | the hold ends, the control plane is reachable, the desired mode runs vLLM, and the node still has a counted error in the error window, a failed last serving probe, or no vLLM serving |
 | Failing | OK | the node healed: no counted error in the error window, no failed last serving probe, and vLLM serving whenever the desired mode runs it; the pending restart is dropped. While a restart is owed, a healthy serving probe is required as well |
@@ -76,6 +76,12 @@ A Suspect node keeps receiving traffic, ranked last. `HardwareStatus` keeps the 
 7. Desired PoC validate: stop PoC generation once per stage, then no action. If vLLM is not running, inference up with the desired deployment, because validation runs inside vLLM.
 8. Desired stopped: stop unless observed stopped.
 9. Failing or Restarting: no inference up from rule 5 or 7; only the restart brings vLLM back, so that backoff and the fleet cap apply.
+
+## Deployment readiness
+
+An inference up that replaces a running vLLM first checks that the ML node has the deployment's model: with vLLM still answering, a model that is not downloaded is started downloading and the redeploy is deferred, the running deployment keeps serving, the node reports no failure, and the redeploy is tried again after the action retry delay. An ML node without the model endpoints answers 404 or 405 and does not defer. A restart never defers, because vLLM is not serving.
+
+The deployment fingerprint covers the model, its commit and the arguments. `Spec.AppliedFingerprint` seeds the progress of a node the link has not acted on, so a changed commit or argument list redeploys after a dapi restart although the loaded model is the same; `Status.DeployedFingerprint` publishes the fingerprint the link last applied, and the broker persists it.
 
 ## Validation with concurrent inference
 

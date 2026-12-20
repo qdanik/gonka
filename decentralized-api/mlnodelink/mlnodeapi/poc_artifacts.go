@@ -1,4 +1,4 @@
-package mlnodeclient
+package mlnodeapi
 
 import "fmt"
 

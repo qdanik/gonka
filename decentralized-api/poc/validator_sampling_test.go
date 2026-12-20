@@ -67,11 +67,6 @@ func TestSampleLeafIndices_DifferentModel(t *testing.T) {
 	assert.NotEqual(t, r1, r2)
 }
 
-func TestBuildValidationCallbackURL(t *testing.T) {
-	url := buildValidationCallbackURL("http://localhost:8080/callback", "org/model-b", types.PocScheme_POC_SCHEME_PREFILL)
-	assert.Equal(t, "http://localhost:8080/callback/v2/poc-batches/org%252Fmodel-b", url)
-}
-
 func TestSampleLeafIndices_LargeCount(t *testing.T) {
 	result := sampleLeafIndices("pk", "hash", 100, "model-a", 100_000_000, 200)
 	assert.Len(t, result, 200)

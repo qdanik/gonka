@@ -7,9 +7,9 @@ import (
 	"decentralized-api/broker"
 	"decentralized-api/chainphase"
 	"decentralized-api/cosmosclient"
-	"decentralized-api/mlnodeclient"
+	"decentralized-api/mlnodelink"
+	"decentralized-api/mlnodelink/mlnodetest"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -21,6 +21,7 @@ import (
 	"github.com/productscience/inference/x/inference/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 )
 
@@ -76,7 +77,7 @@ func (m *mockInferenceQueryClient) AllPoCV2StoreCommitsForStage(ctx context.Cont
 	return args.Get(0).(*types.QueryAllPoCV2StoreCommitsForStageResponse), args.Error(1)
 }
 
-func setupTestServer(t *testing.T) (*Server, *apiconfig.ConfigManager, *mlnodeclient.MockClientFactory) {
+func setupTestServer(t *testing.T) (*Server, *apiconfig.ConfigManager, *mlnodetest.Fake) {
 	// Disable model enforcement in tests
 	os.Setenv("ENFORCED_MODEL_ID", "disabled")
 
@@ -107,7 +108,7 @@ func setupTestServer(t *testing.T) (*Server, *apiconfig.ConfigManager, *mlnodecl
 	mockCosmos.On("NewInferenceQueryClient").Return(mockQueryClient)
 	bridge := broker.NewBrokerChainBridgeImpl(mockCosmos, "")
 	mockParticipant := &mockParticipantInfo{}
-	mockClientFactory := mlnodeclient.NewMockClientFactory()
+	mlNodes := mlnodetest.New()
 
 	mockParticipant.On("GetAddress").Return("test-participant")
 	mockCosmos.On("GetContext").Return(context.Background())
@@ -149,12 +150,12 @@ func setupTestServer(t *testing.T) (*Server, *apiconfig.ConfigManager, *mlnodecl
 	)
 
 	// 4. Broker
-	nodeBroker := broker.NewBroker(bridge, phaseTracker, mockParticipant, "", mockClientFactory, configManager)
+	nodeBroker := broker.NewBroker(bridge, phaseTracker, mockParticipant, "", &noopLink{}, mlNodes.Transports(), configManager)
 
 	// 5. Server
 	s := NewServer(mockCosmos, nodeBroker, configManager, nil, nil)
 
-	return s, configManager, mockClientFactory
+	return s, configManager, mlNodes
 }
 
 func TestGetUpgradeStatus(t *testing.T) {
@@ -184,7 +185,7 @@ func TestGetUpgradeStatus(t *testing.T) {
 }
 
 func TestPostVersionStatus(t *testing.T) {
-	s, configManager, mockClientFactory := setupTestServer(t)
+	s, configManager, mlNodes := setupTestServer(t)
 
 	nodeConfig := apiconfig.InferenceNodeConfig{
 		Id:               "node-1",
@@ -219,16 +220,30 @@ func TestPostVersionStatus(t *testing.T) {
 		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
 		rec := httptest.NewRecorder()
 
-		// Pre-configure the mock client to return an error
-		pocURL := "http://localhost:8081/v1.2.4/api/v1"
-		mockClient := mockClientFactory.CreateClient(pocURL, "").(*mlnodeclient.MockClient)
-		mockClient.NodeStateError = errors.New("connection failed")
+		mlNodes.Script(http.MethodGet, "http://localhost:8081/v1.2.4/api/v1/api/v1/state", mlnodetest.Reply{Refuse: true})
 
 		s.e.ServeHTTP(rec, req)
 
 		assert.Equal(t, http.StatusOK, rec.Code)
-		expected := `{"node-1":{"is_alive":false,"error":"connection failed"}}`
-		assert.JSONEq(t, expected, rec.Body.String())
+		var reports map[string]broker.VersionHealthReport
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &reports))
+		require.Contains(t, reports, "node-1")
+		assert.False(t, reports["node-1"].IsAlive)
+		assert.Contains(t, reports["node-1"].Error, mlnodetest.ErrRefused.Error())
+	})
+
+	t.Run("alive node", func(t *testing.T) {
+		reqBody, _ := json.Marshal(versionStatusRequest{Version: "v1.2.5"})
+		req := httptest.NewRequest(http.MethodPost, "/admin/v1/nodes/version-status", bytes.NewReader(reqBody))
+		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+		rec := httptest.NewRecorder()
+
+		mlNodes.Script(http.MethodGet, "http://localhost:8081/v1.2.5/api/v1/api/v1/state", mlnodetest.Reply{Body: `{"state":"INFERENCE"}`})
+
+		s.e.ServeHTTP(rec, req)
+
+		assert.Equal(t, http.StatusOK, rec.Code)
+		assert.JSONEq(t, `{"node-1":{"is_alive":true}}`, rec.Body.String())
 	})
 
 	t.Run("missing version", func(t *testing.T) {
@@ -242,3 +257,15 @@ func TestPostVersionStatus(t *testing.T) {
 		assert.Equal(t, http.StatusBadRequest, rec.Code)
 	})
 }
+
+type noopLink struct{}
+
+func (*noopLink) Upsert(mlnodelink.Spec)   {}
+func (*noopLink) Remove(mlnodelink.NodeID) {}
+func (*noopLink) Status(mlnodelink.NodeID) (mlnodelink.Status, bool) {
+	return mlnodelink.Status{}, false
+}
+func (*noopLink) Admission(mlnodelink.NodeID, mlnodelink.Mode) mlnodelink.Admission {
+	return mlnodelink.Admission{}
+}
+func (*noopLink) ReportOutcome(mlnodelink.NodeID, mlnodelink.Outcome) {}

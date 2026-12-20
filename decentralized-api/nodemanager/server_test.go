@@ -7,6 +7,7 @@ import (
 
 	"common/nodemanager/gen"
 	"decentralized-api/broker"
+	"decentralized-api/mlnodelink"
 
 	"github.com/productscience/inference/x/inference/types"
 	"github.com/stretchr/testify/require"
@@ -27,7 +28,6 @@ func (m *mockBroker) AcquireMLNode(ctx context.Context, model string, skipNodeID
 func (m *mockBroker) ReleaseMLNode(lockID string, outcome broker.InferenceResult) (string, error) {
 	return m.releaseFunc(lockID, outcome)
 }
-func (m *mockBroker) TriggerStatusQuery(_ bool) {}
 func (m *mockBroker) GetNodes() ([]broker.NodeResponse, error) {
 	if m.getNodesFunc == nil {
 		return nil, nil
@@ -101,6 +101,36 @@ func TestReleaseMLNode_TransportError(t *testing.T) {
 	require.False(t, gotOutcome.IsSuccess())
 }
 
+// Test flow:
+// 1. Release a lock with each outcome the proto carries.
+// 2. Capture the result the server hands to the broker.
+// 3. Assert each outcome maps to the kind of evidence the link counts, with TIMEOUT kept apart from transport errors.
+func TestReleaseMLNode_OutcomeKinds(t *testing.T) {
+	cases := []struct {
+		outcome gen.ReleaseOutcome
+		want    mlnodelink.OutcomeKind
+	}{
+		{gen.ReleaseOutcome_SUCCESS, mlnodelink.OutcomeSuccess},
+		{gen.ReleaseOutcome_TRANSPORT_ERROR, mlnodelink.OutcomeTransportError},
+		{gen.ReleaseOutcome_TIMEOUT, mlnodelink.OutcomeTimeout},
+		{gen.ReleaseOutcome_APPLICATION_ERROR, mlnodelink.OutcomeClientError},
+	}
+	for _, tc := range cases {
+		t.Run(tc.outcome.String(), func(t *testing.T) {
+			var got broker.InferenceResult
+			srv := NewServer(&mockBroker{
+				releaseFunc: func(_ string, outcome broker.InferenceResult) (string, error) {
+					got = outcome
+					return "node-1", nil
+				},
+			}, nil, nil)
+			_, err := srv.ReleaseMLNode(context.Background(), &gen.ReleaseMLNodeRequest{LockId: "lock-abc", Outcome: tc.outcome})
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got.Kind())
+		})
+	}
+}
+
 func TestReleaseMLNode_NotFound(t *testing.T) {
 	srv := NewServer(&mockBroker{
 		releaseFunc: func(_ string, _ broker.InferenceResult) (string, error) {
@@ -137,8 +167,8 @@ func TestListNodeCapacity_MapsBrokerNodes(t *testing.T) {
 					},
 				},
 				State: broker.NodeState{
-					CurrentStatus: types.HardwareNodeStatus_INFERENCE,
-					LockCount:     3,
+					Link:      &mlnodelink.Status{Health: mlnodelink.HealthOK, Desired: mlnodelink.ModeInference},
+					LockCount: 3,
 				},
 			}}, nil
 		},

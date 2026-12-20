@@ -33,6 +33,21 @@ func getChallengeOverlay() challengeOverlay {
 	return overlay
 }
 
+// challengeCommitLeadBlocks is set from poc at init to avoid a package cycle.
+var challengeCommitLeadBlocks int64 = 4
+
+// SetChallengeCommitLeadBlocks sets how many blocks before the challenge finish generation winds down.
+func SetChallengeCommitLeadBlocks(n int64) {
+	if n > 0 {
+		challengeCommitLeadBlocks = n
+	}
+}
+
+// ChallengeCommitLeadBlocksValue returns how many blocks before the challenge finish generation winds down.
+func ChallengeCommitLeadBlocksValue() int64 {
+	return challengeCommitLeadBlocks
+}
+
 func overlayUnderChallenge() *types.OpenPoCChallenge {
 	overlay := getChallengeOverlay()
 	if overlay == nil {

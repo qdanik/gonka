@@ -2,7 +2,8 @@ package event_listener
 
 import (
 	"context"
-	"decentralized-api/mlnodeclient"
+	"decentralized-api/mlnodelink"
+	"decentralized-api/mlnodelink/mlnodeapi"
 	"decentralized-api/participant"
 	"fmt"
 	"os"
@@ -281,14 +282,14 @@ func (m *MockQueryClient) markSeedSubmitted(epochIndex uint64) {
 // Test setup helpers
 
 type IntegrationTestSetup struct {
-	Dispatcher        *OnNewBlockDispatcher
-	NodeBroker        *broker.Broker
-	PhaseTracker      *chainphase.ChainPhaseTracker
-	MockClientFactory *mlnodeclient.MockClientFactory
-	MockChainBridge   *MockBrokerChainBridge
-	MockQueryClient   *MockQueryClient
-	MockSeedManager   *MockRandomSeedManager
-	EpochParams       *types.EpochParams
+	Dispatcher      *OnNewBlockDispatcher
+	NodeBroker      *broker.Broker
+	PhaseTracker    *chainphase.ChainPhaseTracker
+	Link            *testLink
+	MockChainBridge *MockBrokerChainBridge
+	MockQueryClient *MockQueryClient
+	MockSeedManager *MockRandomSeedManager
+	EpochParams     *types.EpochParams
 }
 
 func createIntegrationTestSetup(reconcilialtionConfig *MlNodeReconciliationConfig, params *types.EpochParams) *IntegrationTestSetup {
@@ -304,8 +305,7 @@ func createIntegrationTestSetup(reconcilialtionConfig *MlNodeReconciliationConfi
 
 	phaseTracker := &chainphase.ChainPhaseTracker{}
 
-	// Create mock client factory that tracks calls
-	mockClientFactory := mlnodeclient.NewMockClientFactory()
+	link := newTestLink()
 
 	// Create real broker with mocked chain bridge
 	mockChainBridge := &MockBrokerChainBridge{}
@@ -314,7 +314,7 @@ func createIntegrationTestSetup(reconcilialtionConfig *MlNodeReconciliationConfi
 		PubKey:  "some-pub-key",
 	}
 	mockConfigManager := &apiconfig.ConfigManager{}
-	nodeBroker := broker.NewBroker(mockChainBridge, phaseTracker, &participantInfo, "http://localhost:8080/poc", mockClientFactory, mockConfigManager)
+	nodeBroker := broker.NewBroker(mockChainBridge, phaseTracker, &participantInfo, "http://localhost:8080/poc", link, mlnodeapi.NewTransports(), mockConfigManager)
 
 	// Mock status function
 	mockStatusFunc := func() (*coretypes.ResultStatus, error) {
@@ -435,14 +435,14 @@ func createIntegrationTestSetup(reconcilialtionConfig *MlNodeReconciliationConfi
 	)
 
 	return &IntegrationTestSetup{
-		Dispatcher:        dispatcher,
-		NodeBroker:        nodeBroker,
-		PhaseTracker:      phaseTracker,
-		MockClientFactory: mockClientFactory,
-		MockChainBridge:   mockChainBridge,
-		MockQueryClient:   mockQueryClient,
-		MockSeedManager:   mockSeedManager,
-		EpochParams:       paramsToReturn,
+		Dispatcher:      dispatcher,
+		NodeBroker:      nodeBroker,
+		PhaseTracker:    phaseTracker,
+		Link:            link,
+		MockChainBridge: mockChainBridge,
+		MockQueryClient: mockQueryClient,
+		MockSeedManager: mockSeedManager,
+		EpochParams:     paramsToReturn,
 	}
 }
 
@@ -551,24 +551,6 @@ func (setup *IntegrationTestSetup) waitForSeedEnsureIdle() {
 	}
 }
 
-func (setup *IntegrationTestSetup) getNodeClient(nodeId string, port int) *mlnodeclient.MockClient {
-	// Construct URLs the same way the broker does
-	pocUrl := fmt.Sprintf("http://localhost:%d/poc", port)
-	inferenceUrl := fmt.Sprintf("http://localhost:8080/inference")
-
-	client := setup.MockClientFactory.GetClientForNode(pocUrl)
-	if client == nil {
-		// Create the client if it doesn't exist (should have been created by node registration)
-		setup.MockClientFactory.CreateClient(pocUrl, inferenceUrl)
-		client = setup.MockClientFactory.GetClientForNode(pocUrl)
-		if client == nil {
-			panic(fmt.Sprintf("Mock client is still nil after creation for pocUrl: %s", pocUrl))
-		}
-	}
-
-	return client
-}
-
 func (setup *IntegrationTestSetup) assertNode(nodeId string, assertion func(n broker.NodeResponse)) {
 	nodes, err := setup.NodeBroker.GetNodes()
 	if err != nil {
@@ -583,37 +565,12 @@ func (setup *IntegrationTestSetup) assertNode(nodeId string, assertion func(n br
 	}
 }
 
-func (setup *IntegrationTestSetup) getNode(nodeId string) (*broker.Node, *broker.NodeState) {
-	nodes, err := setup.NodeBroker.GetNodes()
-	if err != nil {
-		panic(err)
-	}
-
-	for _, node := range nodes {
-		if node.Node.Id == nodeId {
-			return &node.Node, &node.State
-		}
-	}
-
-	panic("node not found")
-}
-
-func waitForAsync(duration time.Duration) {
-	time.Sleep(duration)
-}
-
-func waitForNodeStatus(t *testing.T, setup *IntegrationTestSetup, nodeId string, expectedStatus types.HardwareNodeStatus, timeout time.Duration) {
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		_, state := setup.getNode(nodeId)
-		if state.CurrentStatus == expectedStatus {
-			return // Success
-		}
-		time.Sleep(50 * time.Millisecond) // Poll interval
-	}
-	// If the loop finishes, the condition was not met in time.
-	_, state := setup.getNode(nodeId)
-	require.Equal(t, expectedStatus, state.CurrentStatus, "timed out waiting for node status")
+func (setup *IntegrationTestSetup) waitForHardwareStatus(t *testing.T, nodeId string, expected types.HardwareNodeStatus) {
+	t.Helper()
+	setup.Link.waitFor(t, nodeId+" to report "+expected.String(), func() bool {
+		status, ok := setup.Link.Status(mlnodelink.NodeID(nodeId))
+		return ok && status.HardwareStatus() == expected
+	})
 }
 
 func testreconcilialtionConfig(blockInterval int) MlNodeReconciliationConfig {
@@ -631,169 +588,115 @@ func testreconcilialtionConfig(blockInterval int) MlNodeReconciliationConfig {
 	}
 }
 
+// Test flow:
+// 1. Two nodes register and nothing is stated to the link until the chain is synced.
+// 2. The inference reconciliation interval of blocks passes.
+// 3. Both nodes are stated in inference mode and report INFERENCE.
 func TestInferenceReconciliation(t *testing.T) {
 	epochParams := defaultEpochParams
 	reconciliationConfig := testreconcilialtionConfig(5)
 	setup := createIntegrationTestSetup(&reconciliationConfig, &epochParams)
 
 	setup.addTestNode("node-1", 8081)
-	waitForNodeStatus(t, setup, "node-1", types.HardwareNodeStatus_STOPPED, 2*time.Second)
-
 	setup.addTestNode("node-2", 8082)
-	waitForNodeStatus(t, setup, "node-2", types.HardwareNodeStatus_STOPPED, 2*time.Second)
 
-	setup.assertNode("node-1", func(n broker.NodeResponse) {
-		require.Equal(t, types.HardwareNodeStatus_STOPPED, n.State.CurrentStatus)
-		require.Equal(t, types.HardwareNodeStatus_UNKNOWN, n.State.IntendedStatus)
-	})
-	setup.assertNode("node-2", func(n broker.NodeResponse) {
-		require.Equal(t, types.HardwareNodeStatus_STOPPED, n.State.CurrentStatus)
-		require.Equal(t, types.HardwareNodeStatus_UNKNOWN, n.State.IntendedStatus)
-	})
-
-	node1Client := setup.getNodeClient("node-1", 8081)
-	node2Client := setup.getNodeClient("node-2", 8082)
-	assertNodeClient(t, NodeClientAssertion{0, 0, 0}, node1Client)
-	assertNodeClient(t, NodeClientAssertion{0, 0, 0}, node2Client)
-
-	var i = int64(1)
-	for i <= int64(reconciliationConfig.Inference.BlockInterval) {
-		err := setup.simulateBlock(i)
-		require.NoError(t, err)
-
-		i++
+	for _, id := range []string{"node-1", "node-2"} {
+		setup.assertNode(id, func(n broker.NodeResponse) {
+			require.Equal(t, types.HardwareNodeStatus_UNKNOWN, n.State.HardwareStatus())
+			require.Equal(t, types.HardwareNodeStatus_UNKNOWN, n.State.IntendedStatus)
+		})
+		require.Empty(t, setup.Link.modes(id))
 	}
 
-	waitForAsync(500 * time.Millisecond)
-
-	setup.assertNode("node-1", func(n broker.NodeResponse) {
-		require.Equal(t, types.HardwareNodeStatus_INFERENCE, n.State.CurrentStatus)
-		require.Equal(t, types.HardwareNodeStatus_INFERENCE, n.State.IntendedStatus)
-	})
-	setup.assertNode("node-2", func(n broker.NodeResponse) {
-		require.Equal(t, types.HardwareNodeStatus_INFERENCE, n.State.CurrentStatus)
-		require.Equal(t, types.HardwareNodeStatus_INFERENCE, n.State.IntendedStatus)
-	})
-
-	expected := NodeClientAssertion{1, 0, 1}
-	assertNodeClient(t, expected, node1Client)
-	assertNodeClient(t, expected, node2Client)
-
-	for i < setup.EpochParams.EpochLength {
-		i++
+	for i := int64(1); i <= int64(reconciliationConfig.Inference.BlockInterval); i++ {
+		require.NoError(t, setup.simulateBlock(i))
 	}
 
-	assertNodeClient(t, expected, node1Client)
-	assertNodeClient(t, expected, node2Client)
+	for _, id := range []string{"node-1", "node-2"} {
+		setup.Link.waitForModes(t, id, mlnodelink.ModeInference)
+		setup.waitForHardwareStatus(t, id, types.HardwareNodeStatus_INFERENCE)
+		setup.assertNode(id, func(n broker.NodeResponse) {
+			require.Equal(t, types.HardwareNodeStatus_INFERENCE, n.State.IntendedStatus)
+		})
+	}
 }
 
+// Test flow:
+// 1. Two nodes reach inference, then the next epoch starts and both are stated for PoC generation.
+// 2. Blocks of the PoC stage pass without a new statement.
+// 3. The validation stage states validation and the end of validation states inference again.
 func TestRegularPocScenario(t *testing.T) {
 	epochParams := defaultEpochParams
 	setup := createIntegrationTestSetup(nil, &epochParams)
 
-	// Add two nodes - both initially enabled
 	setup.addTestNode("node-1", 8081)
 	setup.addTestNode("node-2", 8082)
-
-	node1Client := setup.getNodeClient("node-1", 8081)
-	node2Client := setup.getNodeClient("node-2", 8082)
-	assertNodeClient(t, NodeClientAssertion{0, 0, 0}, node1Client)
-	assertNodeClient(t, NodeClientAssertion{0, 0, 0}, node2Client)
+	nodes := []string{"node-1", "node-2"}
 
 	var i int64 = 1
 	inferenceReconcileHeight := int64(defaultReconciliationConfig.Inference.BlockInterval)
 	for i <= inferenceReconcileHeight {
-		err := setup.simulateBlock(i)
-		require.NoError(t, err)
-
+		require.NoError(t, setup.simulateBlock(i))
 		i++
 	}
-
-	waitForNodeStatus(t, setup, "node-1", types.HardwareNodeStatus_INFERENCE, 2*time.Second)
-	waitForNodeStatus(t, setup, "node-2", types.HardwareNodeStatus_INFERENCE, 2*time.Second)
-	assertNodeClient(t, NodeClientAssertion{StopCalled: 1, InitGenerateV2Called: 0, InferenceUpCalled: 1}, node1Client)
-	assertNodeClient(t, NodeClientAssertion{StopCalled: 1, InitGenerateV2Called: 0, InferenceUpCalled: 1}, node2Client)
+	for _, id := range nodes {
+		setup.waitForHardwareStatus(t, id, types.HardwareNodeStatus_INFERENCE)
+		setup.Link.waitForModes(t, id, mlnodelink.ModeInference)
+	}
 
 	for i < setup.EpochParams.EpochLength {
-		err := setup.simulateBlock(i)
-		require.NoError(t, err)
-		require.Equal(t, 0, node1Client.GetInitGenerateV2Called(), "InitGenerateV2 was called early. i = %d", i)
-		require.Equal(t, 0, node2Client.GetInitGenerateV2Called(), "InitGenerateV2 was called early. i = %d", i)
+		require.NoError(t, setup.simulateBlock(i))
+		for _, id := range nodes {
+			require.Equal(t, []mlnodelink.Mode{mlnodelink.ModeInference}, setup.Link.modes(id), "PoC was stated early. i = %d", i)
+		}
 		i++
 	}
 
 	setup.transitionChainStateToNextEpoch(i)
-	err := setup.simulateBlock(i)
-	require.NoError(t, err)
+	require.NoError(t, setup.simulateBlock(i))
 
-	time.Sleep(100 * time.Millisecond)
-
-	setup.assertNode("node-1", func(n broker.NodeResponse) {
-		require.Equal(t, types.HardwareNodeStatus_POC, n.State.CurrentStatus)
-		require.Equal(t, broker.PocStatusGenerating, n.State.PocCurrentStatus)
-		require.Equal(t, types.HardwareNodeStatus_POC, n.State.IntendedStatus)
-	})
-	setup.assertNode("node-2", func(n broker.NodeResponse) {
-		require.Equal(t, types.HardwareNodeStatus_POC, n.State.CurrentStatus)
-		require.Equal(t, broker.PocStatusGenerating, n.State.PocCurrentStatus)
-		require.Equal(t, types.HardwareNodeStatus_POC, n.State.IntendedStatus)
-	})
-
-	// v2 doesn't call Stop() before PoC generation (unlike v1)
-	expected := NodeClientAssertion{StopCalled: 1, InitGenerateV2Called: 1, InferenceUpCalled: 1}
-	assertNodeClient(t, expected, node1Client)
-	assertNodeClient(t, expected, node2Client)
+	for _, id := range nodes {
+		setup.Link.waitForModes(t, id, mlnodelink.ModeInference, mlnodelink.ModePoCGenerate)
+		setup.assertNode(id, func(n broker.NodeResponse) {
+			require.Equal(t, types.HardwareNodeStatus_POC, n.State.HardwareStatus())
+			require.Equal(t, types.HardwareNodeStatus_POC, n.State.IntendedStatus)
+		})
+	}
 
 	pocGenEnd := setup.EpochParams.EpochLength + setup.EpochParams.GetEndOfPoCStage()
 	for i < pocGenEnd {
-		err := setup.simulateBlock(i)
-		require.NoError(t, err)
-
-		// Expect no new calls to ml node client
-		expected := NodeClientAssertion{StopCalled: 1, InitGenerateV2Called: 1, InferenceUpCalled: 1}
-		assertNodeClient(t, expected, node1Client)
-		assertNodeClient(t, expected, node2Client)
+		require.NoError(t, setup.simulateBlock(i))
+		for _, id := range nodes {
+			require.Equal(t, []mlnodelink.Mode{mlnodelink.ModeInference, mlnodelink.ModePoCGenerate}, setup.Link.modes(id), "i = %d", i)
+		}
 		i++
 	}
 	require.GreaterOrEqual(t, setup.MockQueryClient.listRandomSeedsCalls.Load(), int64(1),
 		"seed ensure should query ListRandomSeeds at least once during PoC window")
 
-	pocValStart := i
-	pocValEnd := pocValStart + setup.EpochParams.PocValidationDelay + setup.EpochParams.PocValidationDuration
+	pocValEnd := i + setup.EpochParams.PocValidationDelay + setup.EpochParams.PocValidationDuration
 	for i < pocValEnd {
-		err := setup.simulateBlock(i)
-		require.NoError(t, err)
-
-		if i == pocValStart {
-			waitForAsync(300 * time.Millisecond)
-		}
-
-		expected := NodeClientAssertion{StopCalled: 1, InitGenerateV2Called: 1, InferenceUpCalled: 1}
-		assertNodeClient(t, expected, node1Client)
-		assertNodeClient(t, expected, node2Client)
-
+		require.NoError(t, setup.simulateBlock(i))
 		i++
 	}
-	require.Equal(t, pocValEnd, i)
+	for _, id := range nodes {
+		setup.Link.waitForModes(t, id, mlnodelink.ModeInference, mlnodelink.ModePoCGenerate, mlnodelink.ModePoCValidate)
+	}
 
-	err = setup.simulateBlock(i)
-	require.NoError(t, err)
-	waitForAsync(300 * time.Millisecond)
-
-	// After PoC validation ends, nodes return to inference (+1 stop for inference transition)
-	expected = NodeClientAssertion{StopCalled: 2, InitGenerateV2Called: 1, InferenceUpCalled: 2}
-	assertNodeClient(t, expected, node1Client)
-	assertNodeClient(t, expected, node2Client)
-	setup.assertNode("node-1", func(n broker.NodeResponse) {
-		assert.Equal(t, types.HardwareNodeStatus_INFERENCE, n.State.IntendedStatus)
-		assert.Equal(t, types.HardwareNodeStatus_INFERENCE, n.State.CurrentStatus)
-	})
-	setup.assertNode("node-2", func(n broker.NodeResponse) {
-		assert.Equal(t, types.HardwareNodeStatus_INFERENCE, n.State.IntendedStatus)
-		assert.Equal(t, types.HardwareNodeStatus_INFERENCE, n.State.CurrentStatus)
-	})
+	require.NoError(t, setup.simulateBlock(i))
+	for _, id := range nodes {
+		setup.Link.waitForModes(t, id, mlnodelink.ModeInference, mlnodelink.ModePoCGenerate, mlnodelink.ModePoCValidate, mlnodelink.ModeInference)
+		setup.waitForHardwareStatus(t, id, types.HardwareNodeStatus_INFERENCE)
+		setup.assertNode(id, func(n broker.NodeResponse) {
+			assert.Equal(t, types.HardwareNodeStatus_INFERENCE, n.State.IntendedStatus)
+		})
+	}
 }
 
+// Test flow:
+// 1. A node reaches inference at its first address.
+// 2. The node is updated to another host and ports.
+// 3. The next PoC is stated with the new control address.
 func TestNodeUpdateSwitchesPocAddresses(t *testing.T) {
 	reconciliationConfig := testreconcilialtionConfig(4)
 	epochParams := defaultEpochParams
@@ -805,19 +708,13 @@ func TestNodeUpdateSwitchesPocAddresses(t *testing.T) {
 	)
 
 	setup.addTestNode(nodeID, initialPort)
-	waitForNodeStatus(t, setup, nodeID, types.HardwareNodeStatus_STOPPED, 2*time.Second)
-
-	nodeClient := setup.getNodeClient(nodeID, initialPort)
 
 	var height int64 = 1
 	for height <= int64(reconciliationConfig.Inference.BlockInterval) {
 		require.NoError(t, setup.simulateBlock(height))
 		height++
 	}
-	waitForAsync(200 * time.Millisecond)
-	waitForNodeStatus(t, setup, nodeID, types.HardwareNodeStatus_INFERENCE, 2*time.Second)
-
-	assertNodeClient(t, NodeClientAssertion{StopCalled: 1, InitGenerateV2Called: 0, InferenceUpCalled: 1}, nodeClient)
+	setup.Link.waitForModes(t, nodeID, mlnodelink.ModeInference)
 
 	nodes, err := setup.NodeBroker.GetNodes()
 	require.NoError(t, err)
@@ -825,17 +722,17 @@ func TestNodeUpdateSwitchesPocAddresses(t *testing.T) {
 	originalNode := nodes[0].Node
 
 	oldPocURL := fmt.Sprintf("http://%s:%d%s", originalNode.Host, originalNode.PoCPort, originalNode.PoCSegment)
-	oldClient := setup.MockClientFactory.GetClientForNode(oldPocURL)
-	require.NotNil(t, oldClient, "expected ML client for original address")
+	spec, ok := setup.Link.spec(nodeID)
+	require.True(t, ok)
+	require.Equal(t, oldPocURL, spec.Endpoint.ControlURL)
 
 	updatedHost := "node1-updated-host"
-	updatedInferencePort := 18081
 	updatedPocPort := 18082
 	updatedConfig := apiconfig.InferenceNodeConfig{
 		Id:               nodeID,
 		Host:             updatedHost,
 		InferenceSegment: originalNode.InferenceSegment,
-		InferencePort:    updatedInferencePort,
+		InferencePort:    18081,
 		PoCSegment:       originalNode.PoCSegment,
 		PoCPort:          updatedPocPort,
 		MaxConcurrent:    originalNode.MaxConcurrent,
@@ -860,35 +757,17 @@ func TestNodeUpdateSwitchesPocAddresses(t *testing.T) {
 		height++
 	}
 
-	waitForAsync(500 * time.Millisecond)
-
 	newPocURL := fmt.Sprintf("http://%s:%d%s", updatedHost, updatedPocPort, originalNode.PoCSegment)
-	newClient := setup.MockClientFactory.GetClientForNode(newPocURL)
-	require.NotNil(t, newClient, "expected ML client to be recreated for updated address")
-
-	newClient.WithTryLock(t, func() {
-		assert.Greater(t, newClient.InitGenerateV2Called, 0, "PoC should use updated address")
-	})
-	oldClient.WithTryLock(t, func() {
-		assert.Equal(t, 0, oldClient.InitGenerateV2Called, "PoC should not use stale address")
+	setup.Link.waitFor(t, "the PoC to be stated at the updated address", func() bool {
+		spec, ok := setup.Link.spec(nodeID)
+		return ok && spec.Desired.Mode == mlnodelink.ModePoCGenerate && spec.Endpoint.ControlURL == newPocURL
 	})
 }
 
-type NodeClientAssertion struct {
-	StopCalled           int
-	InitGenerateV2Called int
-	InferenceUpCalled    int
-}
-
-func assertNodeClient(t *testing.T, expected NodeClientAssertion, nodeClient *mlnodeclient.MockClient) {
-	nodeClient.WithTryLock(t, func() {
-		require.Equal(t, expected.InitGenerateV2Called, nodeClient.InitGenerateV2Called, "InitGenerateV2 was called. n = %d", nodeClient.InitGenerateV2Called)
-		require.Equal(t, expected.InferenceUpCalled, nodeClient.InferenceUpCalled, "InferenceUp was called. n = %d", nodeClient.InferenceUpCalled)
-		require.Equal(t, expected.StopCalled, nodeClient.StopCalled, "Stop was called. n = %d", nodeClient.StopCalled)
-	})
-}
-
-// Test Scenario 1: Node disable scenario - node should skip PoC when disabled
+// Test flow:
+// 1. Two nodes reach inference and the first is disabled before the next epoch.
+// 2. The next epoch's PoC stage and validation pass.
+// 3. Only the enabled node was stated for PoC and both are stated for inference at the end.
 func TestNodeDisableScenario_Integration(t *testing.T) {
 	reconciliationConfig := testreconcilialtionConfig(5)
 	epochParams := &types.EpochParams{
@@ -902,17 +781,10 @@ func TestNodeDisableScenario_Integration(t *testing.T) {
 	}
 	setup := createIntegrationTestSetup(&reconciliationConfig, epochParams)
 
-	// Add two nodes - both initially enabled
 	setup.addTestNode("node-1", 8081)
 	setup.addTestNode("node-2", 8082)
 
-	node1Client := setup.getNodeClient("node-1", 8081)
-	node2Client := setup.getNodeClient("node-2", 8082)
-
-	// Disable node-1 before the PoC starts
-	err := setup.setNodeAdminState("node-1", false)
-	require.NoError(t, err)
-	waitForAsync(100 * time.Millisecond)
+	require.NoError(t, setup.setNodeAdminState("node-1", false))
 
 	setup.assertNode("node-1", func(n broker.NodeResponse) {
 		require.Equal(t, false, n.State.AdminState.Enabled)
@@ -923,8 +795,6 @@ func TestNodeDisableScenario_Integration(t *testing.T) {
 		require.Equal(t, uint64(0), n.State.AdminState.Epoch)
 	})
 
-	// Simulate epoch PoC phase (block 100) to avoid same-epoch restrictions
-	// Only node-2 should participate since node-1 is disabled
 	latestEpoch := types.Epoch{
 		Index:               1,
 		PocStartBlockHeight: epochParams.EpochLength,
@@ -935,208 +805,113 @@ func TestNodeDisableScenario_Integration(t *testing.T) {
 	ec := types.NewEpochContext(latestEpoch, *setup.EpochParams)
 
 	for i < 2*setup.EpochParams.EpochLength {
-		err = setup.simulateBlock(i)
-		require.NoError(t, err)
-
-		// TODO: overall feels like a hack, should we just unconditionally wait after each block?
-		//  or maybe add some explicit sync mechanism that would notify subscribers when all commands are processed?
-		if ec.IsStartOfPocStage(i) ||
-			ec.IsEndOfPoCStage(i) ||
-			ec.IsStartOfPoCValidationStage(i) ||
-			ec.IsEndOfPoCValidationStage(i) {
-			println("Simulating block:", i, "ec.IsStartOfPocStage == ", ec.IsStartOfPocStage(i), "ec.IsEndOfPoCValidationStage == ", ec.IsEndOfPoCValidationStage(i))
-			// Wait for all commands to finish so we don't cancel them too soon
-			waitForAsync(500 * time.Millisecond)
+		require.NoError(t, setup.simulateBlock(i))
+		if ec.IsStartOfPocStage(i) {
+			setup.Link.waitFor(t, "node-2 to be stated for PoC", func() bool {
+				spec, ok := setup.Link.spec("node-2")
+				return ok && spec.Desired.Mode == mlnodelink.ModePoCGenerate
+			})
 		}
-
+		if ec.IsEndOfPoCValidationStage(i) {
+			setup.Link.waitFor(t, "node-2 to return to inference", func() bool {
+				spec, ok := setup.Link.spec("node-2")
+				return ok && spec.Desired.Mode == mlnodelink.ModeInference
+			})
+		}
 		i++
 	}
 
-	waitForAsync(300 * time.Millisecond)
-
-	// Verify only node-2 received PoC start command, node-1 should be excluded
-	node1Client.WithTryLock(t, func() {
-		assert.Equal(t, 0, node1Client.InitGenerateV2Called, "Disabled node-1 should NOT receive InitGenerateV2 call")
-	})
-	node2Client.WithTryLock(t, func() {
-		assert.Equal(t, 1, node2Client.InitGenerateV2Called, "Enabled node-2 should receive InitGenerateV2 call")
-	})
-
-	node1Expected := NodeClientAssertion{StopCalled: 1, InitGenerateV2Called: 0, InferenceUpCalled: 1}
-	assertNodeClient(t, node1Expected, node1Client)
+	require.NotContains(t, setup.Link.modes("node-1"), mlnodelink.ModePoCGenerate, "disabled node-1 must not be stated for PoC")
+	require.Contains(t, setup.Link.modes("node-2"), mlnodelink.ModePoCGenerate, "enabled node-2 must be stated for PoC")
 	setup.assertNode("node-1", func(n broker.NodeResponse) {
-		// Default state is inference
-		require.Equal(t, types.HardwareNodeStatus_INFERENCE, n.State.CurrentStatus)
-	})
-
-	node2Expected := NodeClientAssertion{StopCalled: 1, InitGenerateV2Called: 1, InferenceUpCalled: 1}
-	assertNodeClient(t, node2Expected, node2Client)
-	setup.assertNode("node-2", func(n broker.NodeResponse) {
-		require.Equal(t, types.HardwareNodeStatus_INFERENCE, n.State.CurrentStatus)
+		require.Equal(t, types.HardwareNodeStatus_INFERENCE, n.State.HardwareStatus())
 	})
 }
 
-// Test Scenario 2: Node enable scenario - node should participate in PoC after being enabled
+// Test flow:
+// 1. Node-1 is disabled and the first PoC runs on node-2 only.
+// 2. Node-1 is enabled during inference and reaches inference.
+// 3. The next PoC is stated for both nodes.
 func TestNodeEnableScenario_Integration(t *testing.T) {
 	reconciliationConfig := testreconcilialtionConfig(4)
 	setup := createIntegrationTestSetup(&reconciliationConfig, nil)
 
-	// Add two nodes - node-1 initially disabled, node-2 enabled
 	setup.addTestNode("node-1", 8081)
 	setup.addTestNode("node-2", 8082)
 
-	node1Client := setup.getNodeClient("node-1", 8081)
-	node2Client := setup.getNodeClient("node-2", 8082)
+	require.NoError(t, setup.setNodeAdminState("node-1", false))
 
-	// Disable node-1 initially
-	err := setup.setNodeAdminState("node-1", false)
-	require.NoError(t, err)
-	waitForAsync(100 * time.Millisecond)
-
-	setup.assertNode("node-1", func(n broker.NodeResponse) {
-		require.Equal(t, false, n.State.AdminState.Enabled)
-		require.Equal(t, uint64(0), n.State.AdminState.Epoch)
-	})
-	setup.assertNode("node-2", func(n broker.NodeResponse) {
-		require.Equal(t, true, n.State.AdminState.Enabled)
-		require.Equal(t, uint64(0), n.State.AdminState.Epoch)
-	})
-
-	// Simulate first PoC (block 100) - only node-2 should participate
 	setup.transitionChainStateToNextEpoch(100)
-	err = setup.simulateBlock(100)
-	require.NoError(t, err)
+	require.NoError(t, setup.simulateBlock(100))
 
-	// Give time for processing
-	waitForAsync(500 * time.Millisecond)
-
-	// Verify only node-2 received PoC start command
-	node1Client.WithTryLock(t, func() {
-		require.Equal(t, 0, node1Client.InitGenerateV2Called, "Disabled node-1 should NOT receive InitGenerateV2 call")
-	})
-	node2Client.WithTryLock(t, func() {
-		require.Equal(t, 1, node2Client.InitGenerateV2Called, "Enabled node-2 should receive InitGenerateV2 call")
-	})
-	setup.assertNode("node-1", func(n broker.NodeResponse) {
-		require.Equal(t, types.HardwareNodeStatus_INFERENCE, n.State.CurrentStatus)
-	})
+	setup.Link.waitForModes(t, "node-2", mlnodelink.ModePoCGenerate)
 	setup.assertNode("node-2", func(n broker.NodeResponse) {
-		require.Equal(t, types.HardwareNodeStatus_POC, n.State.CurrentStatus)
-		require.Equal(t, broker.PocStatusGenerating, n.State.PocCurrentStatus)
+		require.Equal(t, types.HardwareNodeStatus_POC, n.State.HardwareStatus())
+	})
+	require.NotContains(t, setup.Link.modes("node-1"), mlnodelink.ModePoCGenerate, "disabled node-1 must not be stated for PoC")
+	setup.assertNode("node-1", func(n broker.NodeResponse) {
+		require.Equal(t, types.HardwareNodeStatus_INFERENCE, n.State.HardwareStatus())
 	})
 
-	// Enable node-1 during inference phase
-	err = setup.setNodeAdminState("node-1", true)
-	require.NoError(t, err)
-	waitForAsync(300 * time.Millisecond)
+	require.NoError(t, setup.setNodeAdminState("node-1", true))
 
 	var i = int64(150)
 	for i < int64(150+reconciliationConfig.Inference.BlockInterval) {
-		err = setup.simulateBlock(i)
-		require.NoError(t, err)
+		require.NoError(t, setup.simulateBlock(i))
 		i++
 	}
-	waitForAsync(300 * time.Millisecond)
+	for _, id := range []string{"node-1", "node-2"} {
+		setup.waitForHardwareStatus(t, id, types.HardwareNodeStatus_INFERENCE)
+	}
 
-	setup.assertNode("node-1", func(n broker.NodeResponse) {
-		require.Equal(t, types.HardwareNodeStatus_INFERENCE, n.State.CurrentStatus)
-	})
-	setup.assertNode("node-2", func(n broker.NodeResponse) {
-		require.Equal(t, types.HardwareNodeStatus_INFERENCE, n.State.CurrentStatus)
-	})
-
-	// Simulate next epoch PoC (block 200) - both nodes should participate
 	setup.transitionChainStateToNextEpoch(200)
-	err = setup.simulateBlock(200)
-	require.NoError(t, err)
+	require.NoError(t, setup.simulateBlock(200))
 
-	// Give time for processing
-	waitForAsync(500 * time.Millisecond)
-
-	setup.assertNode("node-1", func(n broker.NodeResponse) {
-		require.Equal(t, types.HardwareNodeStatus_POC, n.State.CurrentStatus)
-		require.Equal(t, broker.PocStatusGenerating, n.State.PocCurrentStatus)
-	})
-	setup.assertNode("node-2", func(n broker.NodeResponse) {
-		require.Equal(t, types.HardwareNodeStatus_POC, n.State.CurrentStatus)
-		require.Equal(t, broker.PocStatusGenerating, n.State.PocCurrentStatus)
-	})
-
-	// Verify both nodes received PoC start command
-	node1Client.WithTryLock(t, func() {
-		require.Equal(t, 1, node1Client.InitGenerateV2Called, "Node-1 should receive InitGenerateV2 call after being enabled")
-	})
-	node2Client.WithTryLock(t, func() {
-		require.Equal(t, 2, node2Client.InitGenerateV2Called, "Node-2 should continue to receive InitGenerateV2 call")
-	})
+	for _, id := range []string{"node-1", "node-2"} {
+		setup.Link.waitFor(t, id+" to be stated for PoC", func() bool {
+			spec, ok := setup.Link.spec(id)
+			return ok && spec.Desired.Mode == mlnodelink.ModePoCGenerate
+		})
+		setup.waitForHardwareStatus(t, id, types.HardwareNodeStatus_POC)
+	}
 }
 
-// Test Scenario 4: Full epoch transition with PoC commands
+// Test flow:
+// 1. Two nodes start with no statement to the link.
+// 2. The PoC epoch starts and then the PoC, validation and inference blocks pass.
+// 3. Both nodes are stated for PoC generation, then validation, then inference.
 func TestFullEpochTransitionWithPocCommands_Integration(t *testing.T) {
 	setup := createIntegrationTestSetup(nil, nil)
 
-	// Add two nodes
 	setup.addTestNode("node-1", 8081)
 	setup.addTestNode("node-2", 8082)
+	nodes := []string{"node-1", "node-2"}
+	for _, id := range nodes {
+		require.Empty(t, setup.Link.modes(id))
+	}
 
-	node1Client := setup.getNodeClient("node-1", 8081)
-	node2Client := setup.getNodeClient("node-2", 8082)
-
-	assertNodeClient(t, NodeClientAssertion{0, 0, 0}, node1Client)
-	assertNodeClient(t, NodeClientAssertion{0, 0, 0}, node2Client)
-
-	// Simulate PoC start (block 0)
 	setup.transitionChainStateToNextEpoch(100)
-	err := setup.simulateBlock(100)
-	require.NoError(t, err)
-	waitForAsync(100 * time.Millisecond)
+	require.NoError(t, setup.simulateBlock(100))
+	for _, id := range nodes {
+		setup.Link.waitForModes(t, id, mlnodelink.ModePoCGenerate)
+	}
 
-	// Both nodes should start PoC
-	node1Client.WithTryLock(t, func() {
-		assert.Greater(t, node1Client.InitGenerateV2Called, 0, "Node-1 should start PoC v2")
-	})
-	node2Client.WithTryLock(t, func() {
-		assert.Greater(t, node2Client.InitGenerateV2Called, 0, "Node-2 should start PoC v2")
-	})
+	require.NoError(t, setup.simulateBlock(120))
+	require.NoError(t, setup.simulateBlock(122))
+	for _, id := range nodes {
+		setup.Link.waitForModes(t, id, mlnodelink.ModePoCGenerate, mlnodelink.ModePoCValidate)
+	}
 
-	// Simulate end of PoC stage (block 20)
-	err = setup.simulateBlock(120)
-	require.NoError(t, err)
-	waitForAsync(100 * time.Millisecond)
-
-	// Simulate PoC validation start (block 22)
-	err = setup.simulateBlock(122)
-	require.NoError(t, err)
-	waitForAsync(100 * time.Millisecond)
-
-	// Nodes should receive validation commands
-
-	// Simulate end of validation (block 32)
-	err = setup.simulateBlock(132)
-	require.NoError(t, err)
-	waitForAsync(100 * time.Millisecond)
-
-	// Nodes should receive inference up commands
-	assert.Greater(t, node1Client.GetInferenceUpCalled(), 0, "Node-1 should receive InferenceUp command")
-	assert.Greater(t, node2Client.GetInferenceUpCalled(), 0, "Node-2 should receive InferenceUp command")
-
-	t.Logf("✅ Test 4 passed: Full epoch transition with proper PoC and validation commands")
+	require.NoError(t, setup.simulateBlock(132))
+	for _, id := range nodes {
+		setup.Link.waitForModes(t, id, mlnodelink.ModePoCGenerate, mlnodelink.ModePoCValidate, mlnodelink.ModeInference)
+	}
 }
 
-func TestBasicSetup(t *testing.T) {
-	reconcilialtionConfig := testreconcilialtionConfig(5)
-	setup := createIntegrationTestSetup(&reconcilialtionConfig, nil)
-	require.NotNil(t, setup)
-	require.NotNil(t, setup.Dispatcher)
-	require.NotNil(t, setup.NodeBroker)
-	require.NotNil(t, setup.MockClientFactory)
-
-	// Add a node and verify client creation
-	setup.addTestNode("test-node", 8081)
-	client := setup.getNodeClient("test-node", 8081)
-	require.NotNil(t, client)
-}
-
+// Test flow:
+// 1. Two nodes register and the PoC epoch starts.
+// 2. Blocks of the PoC stage pass, including the PoC reconciliation interval.
+// 3. Both nodes are stated for PoC once and stay generating.
 func TestPoCRetry(t *testing.T) {
 	params := types.EpochParams{
 		EpochLength:           100,
@@ -1150,70 +925,30 @@ func TestPoCRetry(t *testing.T) {
 	reconciliationConfig := testreconcilialtionConfig(2)
 	setup := createIntegrationTestSetup(&reconciliationConfig, &params)
 
-	// Add two nodes
 	setup.addTestNode("node-1", 8081)
 	setup.addTestNode("node-2", 8082)
-
-	node1Client := setup.getNodeClient("node-1", 8081)
-	node2Client := setup.getNodeClient("node-2", 8082)
+	nodes := []string{"node-1", "node-2"}
 
 	var i = params.EpochLength
 	setup.transitionChainStateToNextEpoch(i)
-	err := setup.simulateBlock(i)
+	require.NoError(t, setup.simulateBlock(i))
 	i++
-	require.NoError(t, err)
 
-	waitForAsync(100 * time.Millisecond)
-
-	// v2: no error injection, so both nodes successfully start PoC
-	assertNodeClient(t, NodeClientAssertion{0, 1, 0}, node1Client)
-	assertNodeClient(t, NodeClientAssertion{0, 1, 0}, node2Client)
-	setup.assertNode("node-1", func(n broker.NodeResponse) {
-		require.Equal(t, types.HardwareNodeStatus_POC, n.State.CurrentStatus)
-	})
-	setup.assertNode("node-2", func(n broker.NodeResponse) {
-		require.Equal(t, types.HardwareNodeStatus_POC, n.State.CurrentStatus)
-		require.Equal(t, broker.PocStatusGenerating, n.State.PocCurrentStatus)
-	})
-
-	for i <= params.EpochLength+int64(reconciliationConfig.PoC.BlockInterval) {
-		err = setup.simulateBlock(i)
-		require.NoError(t, err)
-
-		i++
+	for _, id := range nodes {
+		setup.Link.waitForModes(t, id, mlnodelink.ModePoCGenerate)
+		setup.waitForHardwareStatus(t, id, types.HardwareNodeStatus_POC)
 	}
-
-	waitForAsync(100 * time.Millisecond)
-
-	// v2: no errors injected, so no retry needed - still 1 call each
-	assertNodeClient(t, NodeClientAssertion{0, 1, 0}, node1Client)
-	assertNodeClient(t, NodeClientAssertion{0, 1, 0}, node2Client)
-	setup.assertNode("node-1", func(n broker.NodeResponse) {
-		require.Equal(t, types.HardwareNodeStatus_POC, n.State.CurrentStatus)
-	})
-	setup.assertNode("node-2", func(n broker.NodeResponse) {
-		require.Equal(t, types.HardwareNodeStatus_POC, n.State.CurrentStatus)
-		require.Equal(t, broker.PocStatusGenerating, n.State.PocCurrentStatus)
-	})
 
 	for i < params.EpochLength+params.GetEndOfPoCStage() {
-		err = setup.simulateBlock(i)
-		require.NoError(t, err)
-
-		waitForAsync(100 * time.Millisecond)
-
+		require.NoError(t, setup.simulateBlock(i))
+		for _, id := range nodes {
+			require.Equal(t, []mlnodelink.Mode{mlnodelink.ModePoCGenerate}, setup.Link.modes(id), "i = %d", i)
+		}
 		i++
 	}
-
-	// v2: no error injection means no retries - just 1 successful call per node
-	assertNodeClient(t, NodeClientAssertion{0, 1, 0}, node1Client)
-	assertNodeClient(t, NodeClientAssertion{0, 1, 0}, node2Client)
-	setup.assertNode("node-1", func(n broker.NodeResponse) {
-		require.Equal(t, types.HardwareNodeStatus_POC, n.State.CurrentStatus)
-		require.Equal(t, broker.PocStatusGenerating, n.State.PocCurrentStatus)
-	})
-	setup.assertNode("node-2", func(n broker.NodeResponse) {
-		require.Equal(t, types.HardwareNodeStatus_POC, n.State.CurrentStatus)
-		require.Equal(t, broker.PocStatusGenerating, n.State.PocCurrentStatus)
-	})
+	for _, id := range nodes {
+		setup.assertNode(id, func(n broker.NodeResponse) {
+			require.Equal(t, types.HardwareNodeStatus_POC, n.State.HardwareStatus())
+		})
+	}
 }

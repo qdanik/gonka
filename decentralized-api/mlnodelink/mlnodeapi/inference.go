@@ -8,8 +8,10 @@ const inferenceUpDtype = "auto"
 type Deployment struct {
 	GovernanceID string
 	LoadModel    string
-	Args         []string
-	Fingerprint  string
+	// LoadCommit is the model revision the download check looks for; empty means the default revision. vLLM receives it through Args.
+	LoadCommit  string
+	Args        []string
+	Fingerprint string
 }
 
 type inferenceUpBody struct {

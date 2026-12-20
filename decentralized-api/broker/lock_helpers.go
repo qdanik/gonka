@@ -2,6 +2,8 @@ package broker
 
 import (
 	"common/logging"
+	"context"
+	"decentralized-api/mlnodelink"
 	"errors"
 	"fmt"
 	"net/http"
@@ -60,15 +62,30 @@ func NewApplicationActionError(err error) *ActionError {
 	return &ActionError{Kind: ActionErrorApplication, Err: err}
 }
 
-func isTimeoutError(err error) bool {
+// outcomeKindOf classifies a request that did not succeed for the link's health evidence.
+func outcomeKindOf(actionError *ActionError, response *http.Response) mlnodelink.OutcomeKind {
+	switch {
+	case actionError != nil && actionError.Kind == ActionErrorTransport && isTimeoutOrCancel(actionError.Err):
+		return mlnodelink.OutcomeTimeout
+	case actionError != nil && actionError.Kind == ActionErrorTransport:
+		return mlnodelink.OutcomeTransportError
+	case actionError == nil && response != nil && response.StatusCode >= http.StatusInternalServerError:
+		return mlnodelink.OutcomeServerError
+	default:
+		return mlnodelink.OutcomeClientError
+	}
+}
+
+// isTimeoutOrCancel reports a request that ended without an answer because its deadline passed or the caller cancelled it; neither says anything about the node.
+func isTimeoutOrCancel(err error) bool {
 	var urlErr *url.Error
-	return errors.As(err, &urlErr) && urlErr.Timeout()
+	return errors.Is(err, context.Canceled) || (errors.As(err, &urlErr) && urlErr.Timeout())
 }
 
 // DoWithLockedNodeHTTPRetry is a convenience helper for HTTP calls under a node lock.
-// It centralizes retry and status re-check logic:
-// - Transport errors (no HTTP response) trigger status re-check, node skip and retry.
-// - HTTP 5xx responses trigger status re-check, node skip and retry.
+// It centralizes retry logic:
+// - Transport errors (no HTTP response) trigger node skip and retry.
+// - HTTP 5xx responses trigger node skip and retry.
 // - HTTP 4xx responses are returned as-is without retry.
 // - 2xx responses are returned.
 func DoWithLockedNodeHTTPRetry(
@@ -133,63 +150,53 @@ func DoWithLockedNodeHTTPRetry(
 
 		// Decide outcome and retry policy
 		retry := false
-		triggerRecheck := false
 
 		if aerr != nil {
 			if aerr.Kind == ActionErrorTransport {
-				if isTimeoutError(aerr.Err) {
+				if isTimeoutOrCancel(aerr.Err) {
 					retry = false
-					triggerRecheck = true
 					lastErr = fmt.Errorf("node %s timeout: %w", node.Id, aerr)
 					logging.Info("HTTP retry helper: timeout (no retry)", types.Inferences,
 						"attempt", attempts, "node_id", node.Id, "error", aerr.Err)
 				} else {
 					retry = true
-					triggerRecheck = true
 					lastErr = fmt.Errorf("node %s transport failure: %w", node.Id, aerr)
 					logging.Info("HTTP retry helper: transport error from node", types.Inferences,
 						"attempt", attempts,
 						"node_id", node.Id,
 						"error_kind", aerr.Kind.String(),
 						"retry", retry,
-						"recheck", triggerRecheck,
 						"error", aerr.Err)
 				}
 			} else {
 				// Application error: do not retry
 				retry = false
-				triggerRecheck = false
 				lastErr = aerr
 				logging.Info("HTTP retry helper: application error from node (no retry)", types.Inferences,
 					"attempt", attempts,
 					"node_id", node.Id,
 					"error_kind", aerr.Kind.String(),
 					"retry", retry,
-					"recheck", triggerRecheck,
 					"error", aerr.Err)
 			}
 		} else if resp != nil {
 			if resp.StatusCode >= 500 {
-				// Server error: retry and recheck
+				// Server error: retry
 				retry = true
-				triggerRecheck = true
 				lastErr = fmt.Errorf("node %s server error: status=%d", node.Id, resp.StatusCode)
 				logging.Info("HTTP retry helper: received 5xx from node", types.Inferences,
 					"attempt", attempts,
 					"node_id", node.Id,
 					"http_status", resp.StatusCode,
-					"retry", retry,
-					"recheck", triggerRecheck)
+					"retry", retry)
 			} else if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 				// 4xx or other non-success (non-retryable)
 				retry = false
-				triggerRecheck = false
 				logging.Info("HTTP retry helper: received non-success non-retryable status from node", types.Inferences,
 					"attempt", attempts,
 					"node_id", node.Id,
 					"http_status", resp.StatusCode,
-					"retry", retry,
-					"recheck", triggerRecheck)
+					"retry", retry)
 			} else {
 				// Success path
 				logging.Info("HTTP retry helper: received success from node", types.Inferences,
@@ -201,8 +208,7 @@ func DoWithLockedNodeHTTPRetry(
 			logging.Info("HTTP retry helper: no response and no error from node", types.Inferences,
 				"attempt", attempts,
 				"node_id", node.Id,
-				"retry", retry,
-				"recheck", triggerRecheck)
+				"retry", retry)
 		}
 
 		// Release lock with outcome immediately
@@ -219,14 +225,11 @@ func DoWithLockedNodeHTTPRetry(
 			} else {
 				msg = "unknown error"
 			}
-			outcome = InferenceError{Message: msg}
+			outcome = InferenceError{Message: msg, OutcomeKind: outcomeKindOf(aerr, resp)}
 		}
 		_ = b.QueueMessage(ReleaseNode{NodeId: node.Id, RegistrationSeq: node.RegistrationSeq, Outcome: outcome, Response: make(chan bool, 2)})
 
 		if retry {
-			if triggerRecheck {
-				b.TriggerStatusQuery(false)
-			}
 			if resp != nil && resp.Body != nil {
 				// Ensure we don't leak the body before retrying
 				_ = resp.Body.Close()
@@ -240,8 +243,7 @@ func DoWithLockedNodeHTTPRetry(
 				"node_id", node.Id,
 				"next_attempt", attempts+1,
 				"max_attempts", maxAttempts,
-				"skip_count", len(orderedSkip),
-				"recheck_triggered", triggerRecheck)
+				"skip_count", len(orderedSkip))
 			// Continue to next attempt
 			continue
 		}

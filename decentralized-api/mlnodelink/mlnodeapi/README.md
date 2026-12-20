@@ -8,7 +8,7 @@ HTTP client for one ML node. It owns requests, transports and failure phases; it
 - Probes (state, readiness, health, models, PoC status) and actions (stop, inference up, PoC init, generate and stop) use separate connection pools, see `Transports`.
 - No call has a client-side timeout. The caller's context carries the deadline.
 - Every error is a `PhaseError` naming the phase the exchange stalled in: `dns`, `connect`, `write`, `first_byte`, `status` or `body`. A non-2xx answer wraps a `StatusError`.
-- The PoC request and response types are aliases of the `mlnodeclient` wire types. The state, inference-up and models bodies are copies that `TestWireFormatMatchesMlnodeclient` checks.
+- The wire types of every request and response live in this package, and `TestWireFormat` pins the bodies it sends.
 
 `mlnodetest` holds an in-memory fake ML node for tests.
 

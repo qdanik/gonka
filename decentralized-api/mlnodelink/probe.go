@@ -4,7 +4,9 @@ import (
 	"context"
 	"time"
 
+	"common/probe"
 	"decentralized-api/mlnodelink/mlnodeapi"
+	"decentralized-api/observability"
 )
 
 // inferenceUnhealthyReason is the reason of a serving observation made from a state answer.
@@ -33,7 +35,7 @@ func probeControl(ctx context.Context, client *mlnodeapi.Client, timeout time.Du
 		}
 		return obs
 	}
-	obs.PoC = &mlnodeapi.PoCStatus{Status: state.PoCStatus}
+	obs.PoC = &mlnodeapi.PoCStatusResponseV2{Status: state.PoCStatus}
 	return obs
 }
 
@@ -61,4 +63,55 @@ func probeServing(ctx context.Context, client *mlnodeapi.Client, timeout time.Du
 
 func failedObservation(plane plane, err error, started time.Time) observation {
 	return observation{At: time.Now(), Started: started, plane: plane, source: sourceProbe, Reason: err.Error()}
+}
+
+func (n *node) probeInterval() time.Duration {
+	n.mutex.Lock()
+	defer n.mutex.Unlock()
+	switch n.verdict.Health {
+	case HealthOK, HealthDown:
+		return n.deps.cfg.ProbeInterval
+	default:
+		return suspectProbeInterval
+	}
+}
+
+func (n *node) probeOnce(ctx context.Context, plane plane) {
+	n.mutex.Lock()
+	client := n.client
+	now := time.Now()
+	shouldProbeServing := n.conditionsLocked(now).ServesVLLM && !n.trafficProvesServingLocked(now)
+	if shouldProbeServing {
+		n.lastServingProbe = now
+	}
+	previousPoCStatus, afterAction := n.pocStatus, n.awaitingState
+	n.mutex.Unlock()
+
+	var obs observation
+	switch {
+	case plane == planeControl:
+		obs = probeControl(ctx, client, n.deps.cfg.ControlTimeout, previousPoCStatus, afterAction)
+	case shouldProbeServing:
+		obs = probeServing(ctx, client, n.deps.cfg.ServingTimeout)
+	default:
+		return
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	n.mutex.Lock()
+	defer n.mutex.Unlock()
+	if client == n.client && !n.stopped {
+		if plane == planeControl {
+			observability.ObserveMLNodePingResult(probe.Result{Key: string(n.spec.Node), Up: obs.OK, Kind: probe.KindHealth, RTT: obs.At.Sub(obs.Started), ConnReused: true, At: obs.At})
+		}
+		n.applyLocked(obs)
+	}
+}
+
+// trafficProvesServingLocked reports whether a healthy node serves real requests, which makes a serving probe redundant.
+// Any other health keeps probing, because only a probe confirms a node coming back; one failed request already makes the node Suspect.
+// A probe still runs once per [servingProbeMaxGap], because a request can succeed while /health fails.
+func (n *node) trafficProvesServingLocked(now time.Time) bool {
+	return n.verdict.Health == HealthOK && now.Sub(n.lastTrafficOK) < n.deps.cfg.ProbeInterval && now.Sub(n.lastServingProbe) < servingProbeMaxGap
 }

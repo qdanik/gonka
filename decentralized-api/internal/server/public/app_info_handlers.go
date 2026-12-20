@@ -102,8 +102,8 @@ func (s *Server) generateVersionsResponse() (*versionsResponse, error) {
 			for _, nodeResp := range nodes {
 				mlnodes = append(mlnodes, mlnodeVersionResponse{
 					NodeID:                 nodeResp.Node.Id,
-					Version:                nodeResp.State.MlNodeVersion,
-					PoCValidationInference: nodeResp.State.PoCValidationInference,
+					Version:                nodeResp.State.MLNodeVersion(),
+					PoCValidationInference: nodeResp.State.ValidationInferenceCapable(),
 				})
 			}
 		}

@@ -52,7 +52,7 @@ type ActionKind uint8
 
 // String names the action for logs.
 func (k ActionKind) String() string {
-	names := [...]string{"none", "stop", "inference_up", "keep_inference", "poc_start", "poc_stop", "restart"}
+	names := [...]string{"none", "stop", "inference_up", "keep_inference", "poc_start", "poc_stop", "restart", "await_model"}
 	if int(k) >= len(names) {
 		return "unknown"
 	}
@@ -69,6 +69,8 @@ const (
 	ActionPoCStart
 	ActionPoCStop
 	ActionRestart
+	// ActionAwaitModel is published while an InferenceUp waits for the model; the link never runs it, and vLLM keeps serving.
+	ActionAwaitModel
 )
 
 // Status is the published state of one ML node.
@@ -92,10 +94,12 @@ type Status struct {
 	HealthSince  time.Time
 	RecentErrors int
 	// LastControlOK and LastServingOK are the times of the last successful probe of each plane.
-	LastControlOK         time.Time
-	LastServingOK         time.Time
-	Version               string
-	LoadedModel           string
+	LastControlOK time.Time
+	LastServingOK time.Time
+	Version       string
+	LoadedModel   string
+	// DeployedFingerprint is the fingerprint of the deployment the link last applied, or the one the spec seeded.
+	DeployedFingerprint   string
 	ValidationInference   Capability
 	ValidationOutstanding int
 	// Revision increases on every change of the status.

@@ -86,7 +86,6 @@ func (m *logMockBroker) AcquireMLNode(ctx context.Context, model string, skipNod
 func (m *logMockBroker) ReleaseMLNode(lockID string, outcome broker.InferenceResult) (string, error) {
 	return m.releaseFunc(lockID, outcome)
 }
-func (m *logMockBroker) TriggerStatusQuery(_ bool)                {}
 func (m *logMockBroker) GetNodes() ([]broker.NodeResponse, error) { return nil, nil }
 
 func startTracedGRPC(t *testing.T, srv *nodemanager.Server) (*grpc.ClientConn, func()) {

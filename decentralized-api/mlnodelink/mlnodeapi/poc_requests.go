@@ -1,11 +1,6 @@
-package mlnodeclient
+package mlnodeapi
 
 import (
-	"common/utils"
-	"context"
-	"encoding/json"
-	"fmt"
-	"io"
 	"net/url"
 
 	"github.com/productscience/inference/x/inference/types"
@@ -21,6 +16,11 @@ func PoCCallbackBase(base string, scheme types.PocScheme) string {
 		return base + "/v3/poc-batches"
 	}
 	return base + "/v2/poc-batches"
+}
+
+// PoCCallbackURL is the callback URL of a model's PoC batches; the model id is path-escaped twice, so a slash in it stays inside one path segment after a decode.
+func PoCCallbackURL(base string, scheme types.PocScheme, modelID string) string {
+	return PoCCallbackBase(base, scheme) + "/" + url.PathEscape(url.PathEscape(modelID))
 }
 
 // PoCParamsV2 contains model-specific parameters for PoC v2 generation/validation.
@@ -170,125 +170,4 @@ type PoCStopResponseV2 struct {
 	Status  string          `json:"status"`
 	Results []BackendResult `json:"results,omitempty"`
 	Errors  []BackendError  `json:"errors,omitempty"`
-}
-
-// InitGenerateV2 starts PoC v2 generation on the MLNode.
-// This is the entry point for mining - it starts generation and artifacts are delivered via callback.
-func (c *Client) InitGenerateV2(ctx context.Context, req PoCInitGenerateRequestV2) (*PoCInitGenerateResponseV2, error) {
-	requestUrl, err := url.JoinPath(c.pocUrl, "/api/v1/inference/pow/init/generate")
-	if err != nil {
-		return nil, err
-	}
-
-	httpResp, err := utils.SendPostJsonRequest(ctx, &c.client, requestUrl, req)
-	if err != nil {
-		return nil, err
-	}
-	defer httpResp.Body.Close()
-
-	body, err := io.ReadAll(httpResp.Body)
-	if err != nil {
-		return nil, err
-	}
-
-	if httpResp.StatusCode >= 400 {
-		return nil, fmt.Errorf("InitGenerateV2 failed with status %d: %s", httpResp.StatusCode, string(body))
-	}
-
-	var resp PoCInitGenerateResponseV2
-	if err := json.Unmarshal(body, &resp); err != nil {
-		return nil, err
-	}
-	return &resp, nil
-}
-
-// GenerateV2 triggers PoC v2 generation for specific nonces, optionally with validation artifacts.
-// This is used for validation - the validator provides nonces and their expected artifacts.
-func (c *Client) GenerateV2(ctx context.Context, req PoCGenerateRequestV2) (*PoCGenerateResponseV2, error) {
-	requestUrl, err := url.JoinPath(c.pocUrl, "/api/v1/inference/pow/generate")
-	if err != nil {
-		return nil, err
-	}
-
-	httpResp, err := utils.SendPostJsonRequest(ctx, &c.client, requestUrl, req)
-	if err != nil {
-		return nil, err
-	}
-	defer httpResp.Body.Close()
-
-	body, err := io.ReadAll(httpResp.Body)
-	if err != nil {
-		return nil, err
-	}
-
-	if httpResp.StatusCode >= 400 {
-		return nil, fmt.Errorf("GenerateV2 failed with status %d: %s", httpResp.StatusCode, string(body))
-	}
-
-	var resp PoCGenerateResponseV2
-	if err := json.Unmarshal(body, &resp); err != nil {
-		return nil, err
-	}
-	return &resp, nil
-}
-
-// GetPowStatusV2 retrieves the current PoC v2 status from the MLNode.
-// This can be used to check if generation is in progress without calling Stop.
-func (c *Client) GetPowStatusV2(ctx context.Context) (*PoCStatusResponseV2, error) {
-	requestUrl, err := url.JoinPath(c.pocUrl, "/api/v1/inference/pow/status")
-	if err != nil {
-		return nil, err
-	}
-
-	httpResp, err := utils.SendGetRequest(ctx, &c.client, requestUrl)
-	if err != nil {
-		return nil, err
-	}
-	defer httpResp.Body.Close()
-
-	body, err := io.ReadAll(httpResp.Body)
-	if err != nil {
-		return nil, err
-	}
-
-	if httpResp.StatusCode >= 400 {
-		return nil, fmt.Errorf("GetPowStatusV2 failed with status %d: %s", httpResp.StatusCode, string(body))
-	}
-
-	var resp PoCStatusResponseV2
-	if err := json.Unmarshal(body, &resp); err != nil {
-		return nil, err
-	}
-	return &resp, nil
-}
-
-// StopPowV2 stops PoC v2 generation on the MLNode.
-// This fans out to all vLLM backends via the MLNode /api/v1/inference/pow/stop endpoint.
-func (c *Client) StopPowV2(ctx context.Context) (*PoCStopResponseV2, error) {
-	requestUrl, err := url.JoinPath(c.pocUrl, "/api/v1/inference/pow/stop")
-	if err != nil {
-		return nil, err
-	}
-
-	// POST with empty body
-	httpResp, err := utils.SendPostJsonRequest(ctx, &c.client, requestUrl, struct{}{})
-	if err != nil {
-		return nil, err
-	}
-	defer httpResp.Body.Close()
-
-	body, err := io.ReadAll(httpResp.Body)
-	if err != nil {
-		return nil, err
-	}
-
-	if httpResp.StatusCode >= 400 {
-		return nil, fmt.Errorf("StopPowV2 failed with status %d: %s", httpResp.StatusCode, string(body))
-	}
-
-	var resp PoCStopResponseV2
-	if err := json.Unmarshal(body, &resp); err != nil {
-		return nil, err
-	}
-	return &resp, nil
 }

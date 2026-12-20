@@ -3,7 +3,6 @@ package broker
 import (
 	"common/logging"
 	"decentralized-api/chainphase"
-	"time"
 
 	"github.com/productscience/inference/x/inference/types"
 )
@@ -308,82 +307,4 @@ func (c InferenceUpAllCommand) shouldMutateState(b *Broker, epochState *chainpha
 	}
 
 	return false
-}
-
-type SetNodesActualStatusCommand struct {
-	StatusUpdates []StatusUpdate
-	Response      chan bool
-}
-
-func NewSetNodesActualStatusCommand(statusUpdates []StatusUpdate) SetNodesActualStatusCommand {
-	return SetNodesActualStatusCommand{
-		StatusUpdates: statusUpdates,
-		Response:      make(chan bool, 2),
-	}
-}
-
-type StatusUpdate struct {
-	NodeId                 string
-	RegistrationSeq        uint64
-	PrevStatus             types.HardwareNodeStatus
-	NewStatus              types.HardwareNodeStatus
-	Timestamp              time.Time
-	MlNodeVersion          string
-	PoCValidationInference bool
-}
-
-func (c SetNodesActualStatusCommand) GetResponseChannelCapacity() int {
-	return cap(c.Response)
-}
-
-func (c SetNodesActualStatusCommand) Execute(b *Broker) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-
-	for _, update := range c.StatusUpdates {
-		nodeId := update.NodeId
-		node, exists := b.nodes[nodeId]
-		if !exists {
-			logging.Error("Cannot set status: node not found", types.Nodes, "node_id", nodeId)
-			continue
-		}
-
-		if node.State.RegistrationSeq != update.RegistrationSeq {
-			logging.Info("Skipping status update: registration seq mismatch", types.Nodes,
-				"node_id", nodeId,
-				"update_registration_seq", update.RegistrationSeq,
-				"current_registration_seq", node.State.RegistrationSeq)
-			continue
-		}
-
-		// The poll read PrevStatus, then the query ran. Reconciliation can
-		// move the node in that gap. A STOPPED result from UNKNOWN must not
-		// replace a POC transition that already landed.
-		if node.State.CurrentStatus != update.PrevStatus {
-			logging.Info("Skipping status update: node left the observed status", types.Nodes,
-				"node_id", nodeId,
-				"update.prev_status", update.PrevStatus.String(),
-				"node.State.CurrentStatus", node.State.CurrentStatus)
-			continue
-		}
-
-		if node.State.StatusTimestamp.After(update.Timestamp) {
-			logging.Info("Skipping status update: older than current", types.Nodes, "node_id", nodeId)
-			continue
-		}
-
-		logging.Info("Setting actual status for node", types.Nodes,
-			"node_id", nodeId,
-			"update.status", update.NewStatus.String(),
-			"update.prev_status", update.PrevStatus.String(),
-			"update.timestamp", update.Timestamp,
-			"node.State.CurrentStatus", node.State.CurrentStatus,
-			"node.State.StatusTimestamp", node.State.StatusTimestamp)
-
-		node.State.UpdateStatusAt(update.Timestamp, update.NewStatus)
-		node.State.MlNodeVersion = update.MlNodeVersion
-		node.State.PoCValidationInference = update.PoCValidationInference
-	}
-
-	c.Response <- true
 }

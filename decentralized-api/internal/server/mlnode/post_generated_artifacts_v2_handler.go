@@ -9,7 +9,7 @@ import (
 
 	"common/logging"
 	"common/utils"
-	"decentralized-api/mlnodeclient"
+	"decentralized-api/mlnodelink/mlnodeapi"
 	"decentralized-api/poc"
 	"decentralized-api/poc/artifacts"
 
@@ -40,7 +40,7 @@ func (s *Server) postGeneratedArtifacts(ctx echo.Context, scheme types.PocScheme
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "artifact store not configured")
 	}
 
-	var body mlnodeclient.GeneratedArtifactBatchV2
+	var body mlnodeapi.GeneratedArtifactBatchV2
 
 	if err := ctx.Bind(&body); err != nil {
 		logging.Error("ArtifactBatchV2-callback. Failed to decode request body", types.PoC, "error", err)
@@ -177,7 +177,7 @@ func (s *Server) postValidatedArtifactsV2(ctx echo.Context) error {
 }
 
 func (s *Server) postValidatedArtifacts(ctx echo.Context, scheme types.PocScheme) error {
-	var body mlnodeclient.ValidatedResultV2
+	var body mlnodeapi.ValidatedResultV2
 
 	if err := ctx.Bind(&body); err != nil {
 		logging.Error("ValidatedArtifactsV2-callback. Failed to decode request body", types.PoC, "error", err)

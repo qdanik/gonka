@@ -14,7 +14,8 @@ import (
 	"decentralized-api/broker"
 	"decentralized-api/chainphase"
 	"decentralized-api/cosmosclient"
-	"decentralized-api/mlnodeclient"
+	"decentralized-api/mlnodelink"
+	"decentralized-api/mlnodelink/mlnodeapi"
 	"decentralized-api/observability"
 	"decentralized-api/poc"
 	"decentralized-api/poc/artifacts"
@@ -162,7 +163,8 @@ func newMLNodeTestBrokerWithBridge(t *testing.T, phase types.EpochPhase, bridge 
 		tracker,
 		nil,
 		"http://callback",
-		mlnodeclient.NewMockClientFactory(),
+		&noopLink{},
+		mlnodeapi.NewTransports(),
 		&apiconfig.ConfigManager{},
 	)
 
@@ -663,3 +665,15 @@ func TestV3ValidatedCallbackUsesPathModelID(t *testing.T) {
 	assert.Equal(t, http.StatusOK, rec.Code)
 	mockRecorder.AssertExpectations(t)
 }
+
+type noopLink struct{}
+
+func (*noopLink) Upsert(mlnodelink.Spec)   {}
+func (*noopLink) Remove(mlnodelink.NodeID) {}
+func (*noopLink) Status(mlnodelink.NodeID) (mlnodelink.Status, bool) {
+	return mlnodelink.Status{}, false
+}
+func (*noopLink) Admission(mlnodelink.NodeID, mlnodelink.Mode) mlnodelink.Admission {
+	return mlnodelink.Admission{}
+}
+func (*noopLink) ReportOutcome(mlnodelink.NodeID, mlnodelink.Outcome) {}

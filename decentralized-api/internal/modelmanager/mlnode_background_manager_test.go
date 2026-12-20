@@ -5,7 +5,7 @@ import (
 	"decentralized-api/apiconfig"
 	"decentralized-api/broker"
 	"decentralized-api/chainphase"
-	"decentralized-api/mlnodeclient"
+	"decentralized-api/mlnodelink/mlnodeapi"
 	"errors"
 	"testing"
 	"time"
@@ -67,29 +67,6 @@ type mockPhaseTracker struct {
 
 func (m *mockPhaseTracker) GetCurrentEpochState() *chainphase.EpochState {
 	return m.epochState
-}
-
-// Mock ClientFactory
-type mockClientFactory struct {
-	client mlnodeclient.MLNodeClient
-}
-
-func (m *mockClientFactory) CreateClient(pocUrl, inferenceUrl string) mlnodeclient.MLNodeClient {
-	return m.client
-}
-
-// Custom mock client for testing error handling
-type customMockClient struct {
-	*mlnodeclient.MockClient
-	callCount int
-}
-
-func (c *customMockClient) CheckModelStatus(ctx context.Context, model mlnodeclient.Model) (*mlnodeclient.ModelStatusResponse, error) {
-	c.callCount++
-	if c.callCount == 1 {
-		return nil, errors.New("network error")
-	}
-	return c.MockClient.CheckModelStatus(ctx, model)
 }
 
 // Test isInDownloadWindow
@@ -225,12 +202,12 @@ func TestIsInDownloadWindow(t *testing.T) {
 }
 
 func TestCheckNodeModelsUsesOverrideRepositoryAndCommit(t *testing.T) {
-	client := mlnodeclient.NewMockClient()
+	client := newModelNodeStub()
 	manager := NewMLNodeBackgroundManager(
 		&mockConfigManager{},
 		&mockPhaseTracker{},
 		&mockBroker{},
-		&mockClientFactory{client: client},
+		client.transports(),
 		time.Minute,
 	)
 	commit := "0123456789abcdef0123456789abcdef01234567"
@@ -266,7 +243,7 @@ func TestCheckNodeModelsUsesOverrideRepositoryAndCommit(t *testing.T) {
 // Test checkNodeModels
 func TestCheckNodeModels(t *testing.T) {
 	t.Run("model not found triggers download", func(t *testing.T) {
-		mockClient := mlnodeclient.NewMockClient()
+		mockClient := newModelNodeStub()
 		// Don't add to CachedModels - it will return NOT_FOUND by default
 
 		configMgr := &mockConfigManager{
@@ -286,7 +263,7 @@ func TestCheckNodeModels(t *testing.T) {
 			currentNodeVersion: "",
 		}
 
-		factory := &mockClientFactory{client: mockClient}
+		factory := mockClient.transports()
 
 		manager := NewMLNodeBackgroundManager(
 			configMgr,
@@ -308,13 +285,13 @@ func TestCheckNodeModels(t *testing.T) {
 	})
 
 	t.Run("partial model triggers download", func(t *testing.T) {
-		mockClient := mlnodeclient.NewMockClient()
-		mockClient.CachedModels["test-model:latest"] = mlnodeclient.ModelListItem{
-			Model: mlnodeclient.Model{
+		mockClient := newModelNodeStub()
+		mockClient.CachedModels["test-model:latest"] = mlnodeapi.ModelListItem{
+			Model: mlnodeapi.Model{
 				HfRepo:   "test-model",
 				HfCommit: nil,
 			},
-			Status: mlnodeclient.ModelStatusPartial,
+			Status: mlnodeapi.ModelStatusPartial,
 		}
 
 		configMgr := &mockConfigManager{
@@ -334,7 +311,7 @@ func TestCheckNodeModels(t *testing.T) {
 			currentNodeVersion: "",
 		}
 
-		factory := &mockClientFactory{client: mockClient}
+		factory := mockClient.transports()
 
 		manager := NewMLNodeBackgroundManager(
 			configMgr,
@@ -352,9 +329,9 @@ func TestCheckNodeModels(t *testing.T) {
 	})
 
 	t.Run("already downloading skips download", func(t *testing.T) {
-		mockClient := mlnodeclient.NewMockClient()
+		mockClient := newModelNodeStub()
 		// Add to DownloadingModels to simulate downloading state
-		mockClient.DownloadingModels["test-model:latest"] = &mlnodeclient.DownloadProgress{
+		mockClient.DownloadingModels["test-model:latest"] = &mlnodeapi.DownloadProgress{
 			StartTime:      1234567890,
 			ElapsedSeconds: 100,
 		}
@@ -376,7 +353,7 @@ func TestCheckNodeModels(t *testing.T) {
 			currentNodeVersion: "",
 		}
 
-		factory := &mockClientFactory{client: mockClient}
+		factory := mockClient.transports()
 
 		manager := NewMLNodeBackgroundManager(
 			configMgr,
@@ -398,13 +375,13 @@ func TestCheckNodeModels(t *testing.T) {
 	})
 
 	t.Run("already downloaded skips download", func(t *testing.T) {
-		mockClient := mlnodeclient.NewMockClient()
-		mockClient.CachedModels["test-model:latest"] = mlnodeclient.ModelListItem{
-			Model: mlnodeclient.Model{
+		mockClient := newModelNodeStub()
+		mockClient.CachedModels["test-model:latest"] = mlnodeapi.ModelListItem{
+			Model: mlnodeapi.Model{
 				HfRepo:   "test-model",
 				HfCommit: nil,
 			},
-			Status: mlnodeclient.ModelStatusDownloaded,
+			Status: mlnodeapi.ModelStatusDownloaded,
 		}
 
 		configMgr := &mockConfigManager{
@@ -424,7 +401,7 @@ func TestCheckNodeModels(t *testing.T) {
 			currentNodeVersion: "",
 		}
 
-		factory := &mockClientFactory{client: mockClient}
+		factory := mockClient.transports()
 
 		manager := NewMLNodeBackgroundManager(
 			configMgr,
@@ -446,11 +423,8 @@ func TestCheckNodeModels(t *testing.T) {
 	})
 
 	t.Run("endpoint not implemented stops checking node", func(t *testing.T) {
-		mockClient := mlnodeclient.NewMockClient()
-		mockClient.CheckModelStatusError = &mlnodeclient.ErrAPINotImplemented{
-			Endpoint:   "/api/v1/models/status",
-			StatusCode: 404,
-		}
+		mockClient := newModelNodeStub()
+		mockClient.CheckModelStatusError = errStubNotImplemented
 
 		configMgr := &mockConfigManager{
 			nodes: []apiconfig.InferenceNodeConfig{
@@ -470,7 +444,7 @@ func TestCheckNodeModels(t *testing.T) {
 			currentNodeVersion: "",
 		}
 
-		factory := &mockClientFactory{client: mockClient}
+		factory := mockClient.transports()
 
 		manager := NewMLNodeBackgroundManager(
 			configMgr,
@@ -494,10 +468,8 @@ func TestCheckNodeModels(t *testing.T) {
 
 	t.Run("network error continues to next model", func(t *testing.T) {
 		// Create a custom mock that will fail only on first call
-		mockClient := &customMockClient{
-			MockClient: mlnodeclient.NewMockClient(),
-			callCount:  0,
-		}
+		mockClient := newModelNodeStub()
+		mockClient.FailFirstModelCheck = true
 
 		configMgr := &mockConfigManager{
 			nodes: []apiconfig.InferenceNodeConfig{
@@ -517,7 +489,7 @@ func TestCheckNodeModels(t *testing.T) {
 			currentNodeVersion: "",
 		}
 
-		factory := &mockClientFactory{client: mockClient}
+		factory := mockClient.transports()
 
 		manager := NewMLNodeBackgroundManager(
 			configMgr,
@@ -530,21 +502,21 @@ func TestCheckNodeModels(t *testing.T) {
 		manager.checkNodeModels(configMgr.nodes[0])
 
 		// Should try checking both models despite first error
-		if mockClient.callCount != 2 {
-			t.Errorf("expected CheckModelStatus to be called twice, got %d", mockClient.callCount)
+		if mockClient.CheckModelStatusCalled != 2 {
+			t.Errorf("expected CheckModelStatus to be called twice, got %d", mockClient.CheckModelStatusCalled)
 		}
 	})
 
 	t.Run("multiple models in config", func(t *testing.T) {
-		mockClient := mlnodeclient.NewMockClient()
+		mockClient := newModelNodeStub()
 		// model1: NOT_FOUND (not in CachedModels)
 		// model2: DOWNLOADED
-		mockClient.CachedModels["model2:latest"] = mlnodeclient.ModelListItem{
-			Model: mlnodeclient.Model{
+		mockClient.CachedModels["model2:latest"] = mlnodeapi.ModelListItem{
+			Model: mlnodeapi.Model{
 				HfRepo:   "model2",
 				HfCommit: nil,
 			},
-			Status: mlnodeclient.ModelStatusDownloaded,
+			Status: mlnodeapi.ModelStatusDownloaded,
 		}
 		// model3: NOT_FOUND (not in CachedModels)
 
@@ -567,7 +539,7 @@ func TestCheckNodeModels(t *testing.T) {
 			currentNodeVersion: "",
 		}
 
-		factory := &mockClientFactory{client: mockClient}
+		factory := mockClient.transports()
 
 		manager := NewMLNodeBackgroundManager(
 			configMgr,
@@ -653,7 +625,7 @@ func TestURLFormatting(t *testing.T) {
 func TestTransformGPUDevicesToHardware(t *testing.T) {
 	t.Run("identical GPUs grouped", func(t *testing.T) {
 		totalMem := int(24576) // 24GB in MB
-		devices := []mlnodeclient.GPUDevice{
+		devices := []mlnodeapi.GPUDevice{
 			{
 				Index:         0,
 				Name:          "NVIDIA RTX 3090",
@@ -688,7 +660,7 @@ func TestTransformGPUDevicesToHardware(t *testing.T) {
 	t.Run("mixed GPU types", func(t *testing.T) {
 		mem3090 := int(24576)
 		mem4090 := int(24576)
-		devices := []mlnodeclient.GPUDevice{
+		devices := []mlnodeapi.GPUDevice{
 			{Name: "NVIDIA RTX 3090", TotalMemoryMB: &mem3090, IsAvailable: true},
 			{Name: "NVIDIA RTX 3090", TotalMemoryMB: &mem3090, IsAvailable: true},
 			{Name: "NVIDIA RTX 4090", TotalMemoryMB: &mem4090, IsAvailable: true},
@@ -711,7 +683,7 @@ func TestTransformGPUDevicesToHardware(t *testing.T) {
 
 	t.Run("skip unavailable GPUs", func(t *testing.T) {
 		mem := int(24576)
-		devices := []mlnodeclient.GPUDevice{
+		devices := []mlnodeapi.GPUDevice{
 			{Name: "NVIDIA RTX 3090", TotalMemoryMB: &mem, IsAvailable: false},
 			{Name: "NVIDIA RTX 4090", TotalMemoryMB: &mem, IsAvailable: true},
 		}
@@ -730,7 +702,7 @@ func TestTransformGPUDevicesToHardware(t *testing.T) {
 	t.Run("skip GPUs with error", func(t *testing.T) {
 		mem := int(24576)
 		errMsg := "NVML error"
-		devices := []mlnodeclient.GPUDevice{
+		devices := []mlnodeapi.GPUDevice{
 			{Name: "NVIDIA RTX 3090", TotalMemoryMB: &mem, IsAvailable: true, ErrorMessage: &errMsg},
 			{Name: "NVIDIA RTX 4090", TotalMemoryMB: &mem, IsAvailable: true, ErrorMessage: nil},
 		}
@@ -748,7 +720,7 @@ func TestTransformGPUDevicesToHardware(t *testing.T) {
 
 	t.Run("skip GPUs without memory info", func(t *testing.T) {
 		mem := int(24576)
-		devices := []mlnodeclient.GPUDevice{
+		devices := []mlnodeapi.GPUDevice{
 			{Name: "NVIDIA RTX 3090", TotalMemoryMB: nil, IsAvailable: true},
 			{Name: "NVIDIA RTX 4090", TotalMemoryMB: &mem, IsAvailable: true},
 		}
@@ -762,7 +734,7 @@ func TestTransformGPUDevicesToHardware(t *testing.T) {
 
 	t.Run("memory conversion MB to GB", func(t *testing.T) {
 		mem := int(16384) // 16GB in MB
-		devices := []mlnodeclient.GPUDevice{
+		devices := []mlnodeapi.GPUDevice{
 			{Name: "NVIDIA RTX 3080", TotalMemoryMB: &mem, IsAvailable: true},
 		}
 
@@ -774,7 +746,7 @@ func TestTransformGPUDevicesToHardware(t *testing.T) {
 	})
 
 	t.Run("empty device list", func(t *testing.T) {
-		hardware := transformGPUDevicesToHardware([]mlnodeclient.GPUDevice{})
+		hardware := transformGPUDevicesToHardware([]mlnodeapi.GPUDevice{})
 
 		if len(hardware) != 0 {
 			t.Errorf("expected empty hardware list, got %d", len(hardware))
@@ -786,8 +758,8 @@ func TestTransformGPUDevicesToHardware(t *testing.T) {
 func TestCheckAndUpdateGPUs(t *testing.T) {
 	t.Run("successful GPU fetch and update", func(t *testing.T) {
 		mem := int(24576)
-		mockClient := &mlnodeclient.MockClient{
-			GPUDevices: []mlnodeclient.GPUDevice{
+		mockClient := &modelNodeStub{
+			GPUDevices: []mlnodeapi.GPUDevice{
 				{Name: "NVIDIA RTX 3090", TotalMemoryMB: &mem, IsAvailable: true},
 			},
 		}
@@ -806,7 +778,7 @@ func TestCheckAndUpdateGPUs(t *testing.T) {
 		}
 
 		broker := &mockBroker{}
-		factory := &mockClientFactory{client: mockClient}
+		factory := mockClient.transports()
 
 		manager := NewMLNodeBackgroundManager(
 			configMgr,
@@ -835,8 +807,8 @@ func TestCheckAndUpdateGPUs(t *testing.T) {
 	})
 
 	t.Run("ErrAPINotImplemented handling", func(t *testing.T) {
-		mockClient := &mlnodeclient.MockClient{
-			GetGPUDevicesError: &mlnodeclient.ErrAPINotImplemented{Endpoint: "/api/v1/gpu/devices"},
+		mockClient := &modelNodeStub{
+			GetGPUDevicesError: errStubNotImplemented,
 		}
 
 		configMgr := &mockConfigManager{
@@ -846,7 +818,7 @@ func TestCheckAndUpdateGPUs(t *testing.T) {
 		}
 
 		broker := &mockBroker{}
-		factory := &mockClientFactory{client: mockClient}
+		factory := mockClient.transports()
 
 		manager := NewMLNodeBackgroundManager(
 			configMgr,
@@ -871,7 +843,7 @@ func TestCheckAndUpdateGPUs(t *testing.T) {
 	})
 
 	t.Run("network error handling", func(t *testing.T) {
-		mockClient := &mlnodeclient.MockClient{
+		mockClient := &modelNodeStub{
 			GetGPUDevicesError: errors.New("network error"),
 		}
 
@@ -882,7 +854,7 @@ func TestCheckAndUpdateGPUs(t *testing.T) {
 		}
 
 		broker := &mockBroker{}
-		factory := &mockClientFactory{client: mockClient}
+		factory := mockClient.transports()
 
 		manager := NewMLNodeBackgroundManager(
 			configMgr,
@@ -903,8 +875,8 @@ func TestCheckAndUpdateGPUs(t *testing.T) {
 
 	t.Run("broker queue failure", func(t *testing.T) {
 		mem := int(24576)
-		mockClient := &mlnodeclient.MockClient{
-			GPUDevices: []mlnodeclient.GPUDevice{
+		mockClient := &modelNodeStub{
+			GPUDevices: []mlnodeapi.GPUDevice{
 				{Name: "NVIDIA RTX 3090", TotalMemoryMB: &mem, IsAvailable: true},
 			},
 		}
@@ -916,7 +888,7 @@ func TestCheckAndUpdateGPUs(t *testing.T) {
 		}
 
 		broker := &mockBroker{queueError: errors.New("queue full")}
-		factory := &mockClientFactory{client: mockClient}
+		factory := mockClient.transports()
 
 		manager := NewMLNodeBackgroundManager(
 			configMgr,
@@ -937,8 +909,8 @@ func TestCheckAndUpdateGPUs(t *testing.T) {
 
 	t.Run("config save failure", func(t *testing.T) {
 		mem := int(24576)
-		mockClient := &mlnodeclient.MockClient{
-			GPUDevices: []mlnodeclient.GPUDevice{
+		mockClient := &modelNodeStub{
+			GPUDevices: []mlnodeapi.GPUDevice{
 				{Name: "NVIDIA RTX 3090", TotalMemoryMB: &mem, IsAvailable: true},
 			},
 		}
@@ -951,7 +923,7 @@ func TestCheckAndUpdateGPUs(t *testing.T) {
 		}
 
 		broker := &mockBroker{}
-		factory := &mockClientFactory{client: mockClient}
+		factory := mockClient.transports()
 
 		manager := NewMLNodeBackgroundManager(
 			configMgr,
@@ -971,8 +943,8 @@ func TestCheckAndUpdateGPUs(t *testing.T) {
 	})
 
 	t.Run("empty GPU list", func(t *testing.T) {
-		mockClient := &mlnodeclient.MockClient{
-			GPUDevices: []mlnodeclient.GPUDevice{},
+		mockClient := &modelNodeStub{
+			GPUDevices: []mlnodeapi.GPUDevice{},
 		}
 
 		configMgr := &mockConfigManager{
@@ -982,7 +954,7 @@ func TestCheckAndUpdateGPUs(t *testing.T) {
 		}
 
 		broker := &mockBroker{}
-		factory := &mockClientFactory{client: mockClient}
+		factory := mockClient.transports()
 
 		manager := NewMLNodeBackgroundManager(
 			configMgr,

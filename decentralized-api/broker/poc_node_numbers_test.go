@@ -9,7 +9,6 @@ import (
 
 	"decentralized-api/apiconfig"
 	"decentralized-api/chainphase"
-	"decentralized-api/mlnodeclient"
 	"github.com/productscience/inference/x/inference/types"
 	"github.com/stretchr/testify/require"
 )
@@ -35,12 +34,12 @@ func TestPoCNodeNumbers_PerModelAndRestart(t *testing.T) {
 	params := &pocParams{startPoCBlockHeight: 100, models: map[string]apiconfig.PoCModelConfigCache{
 		"model-a": {ModelId: "model-a"}, "model-b": {ModelId: "model-b"},
 	}}
-	cmd := StartPoCNodeCommandV2{Model: "model-b", BlockHeight: 100, CallbackUrl: "http://api/v2/poc-batches"}
+	cmd := pocNumbering{Model: "model-b"}
 	require.NoError(t, b.assignPoCNodeNumber(ctx, "node-150", params, &cmd))
 	require.Equal(t, 0, *cmd.ModelNodeID)
 	require.Equal(t, 1, cmd.TotalNodes)
 	for i := 0; i < 150; i++ {
-		a := StartPoCNodeCommandV2{Model: "model-a"}
+		a := pocNumbering{Model: "model-a"}
 		id := fmt.Sprintf("node-%03d", i)
 		require.NoError(t, b.assignPoCNodeNumber(ctx, id, params, &a))
 		require.Equal(t, i, *a.ModelNodeID)
@@ -49,13 +48,6 @@ func TestPoCNodeNumbers_PerModelAndRestart(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, id, original)
 	}
-	client := mlnodeclient.NewMockClient()
-	worker := NewNodeWorkerWithClient("node-150", b.nodes["node-150"], client, b)
-	defer worker.Shutdown()
-	require.True(t, cmd.Execute(ctx, worker).Succeeded)
-	require.Equal(t, 0, client.LastInitGenerateV2Req.NodeId)
-	require.Equal(t, 1, client.LastInitGenerateV2Req.NodeCount)
-	require.Equal(t, "http://api/v2/poc-batches/model-b/m", client.LastInitGenerateV2Req.URL)
 
 	// A restarted API loads the same IDs even if its node list changed.
 	restarted := &Broker{configManager: config, nodes: b.nodes}
@@ -63,7 +55,7 @@ func TestPoCNodeNumbers_PerModelAndRestart(t *testing.T) {
 	original, err := restarted.PoCNodeID(ctx, 100, "model-b", 0)
 	require.NoError(t, err)
 	require.Equal(t, "node-150", original)
-	a := StartPoCNodeCommandV2{Model: "model-a"}
+	a := pocNumbering{Model: "model-a"}
 	require.NoError(t, restarted.assignPoCNodeNumber(ctx, "node-001", params, &a))
 	require.Equal(t, 1, *a.ModelNodeID)
 	require.Equal(t, 150, a.TotalNodes)
@@ -112,7 +104,7 @@ func TestPoCNodeNumbers_RolloutDuringGenerationDefersUntilNextStage(t *testing.T
 	params := &pocParams{startPoCBlockHeight: 100, models: map[string]apiconfig.PoCModelConfigCache{
 		"model-a": {ModelId: "model-a"},
 	}}
-	cmd := StartPoCNodeCommandV2{Model: "model-a"}
+	cmd := pocNumbering{Model: "model-a"}
 	err = b.assignPoCNodeNumber(ctx, "node-1", params, &cmd)
 	require.ErrorIs(t, err, errPoCNodeNumberRolloutStage)
 
@@ -141,7 +133,7 @@ func TestPoCNodeNumbers_RolloutBetweenStagesEnablesImmediately(t *testing.T) {
 	params := &pocParams{startPoCBlockHeight: 400, models: map[string]apiconfig.PoCModelConfigCache{
 		"model-a": {ModelId: "model-a"},
 	}}
-	cmd := StartPoCNodeCommandV2{Model: "model-a"}
+	cmd := pocNumbering{Model: "model-a"}
 	require.NoError(t, b.assignPoCNodeNumber(context.Background(), "node-1", params, &cmd))
 	require.Equal(t, 0, *cmd.ModelNodeID)
 }
@@ -160,7 +152,7 @@ func TestPoCNodeNumbers_RolloutDuringGenerationWithoutCurrentMappingStaysGlobal(
 	params := &pocParams{startPoCBlockHeight: 100, models: map[string]apiconfig.PoCModelConfigCache{
 		"model-a": {ModelId: "model-a"},
 	}}
-	cmd := StartPoCNodeCommandV2{Model: "model-a", TotalNodes: 8}
+	cmd := pocNumbering{Model: "model-a", TotalNodes: 8}
 	require.NoError(t, b.assignPoCNodeNumber(context.Background(), "node-1", params, &cmd))
 	require.Nil(t, cmd.ModelNodeID)
 	require.Equal(t, 8, cmd.TotalNodes)
@@ -185,7 +177,7 @@ func TestPoCNodeNumbers_EpochModelFilterDoesNotDeadlock(t *testing.T) {
 			"model-a": {ModelId: "model-a"},
 		},
 	}
-	cmd := StartPoCNodeCommandV2{Model: "model-a"}
+	cmd := pocNumbering{Model: "model-a"}
 	err := b.assignPoCNodeNumber(context.Background(), "node-1", params, &cmd)
 	require.NoError(t, err)
 	require.Equal(t, 0, *cmd.ModelNodeID)

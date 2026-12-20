@@ -40,10 +40,12 @@ const (
 // Deadlines of the calls an action makes to an ML node.
 const (
 	// actionRetryDelay is the wait before a failed action is tried again.
-	actionRetryDelay          = 30 * time.Second
-	stopTimeout               = 2 * time.Minute
-	inferenceUpTimeout        = 15 * time.Minute
-	pocCommandTimeout         = 30 * time.Second
+	actionRetryDelay   = 30 * time.Second
+	stopTimeout        = 2 * time.Minute
+	inferenceUpTimeout = 15 * time.Minute
+	pocCommandTimeout  = 30 * time.Second
+	// modelCheckTimeout bounds the serving check, the model status check and the download start of a redeploy.
+	modelCheckTimeout         = 30 * time.Second
 	validationDispatchTimeout = 20 * time.Second
 )
 

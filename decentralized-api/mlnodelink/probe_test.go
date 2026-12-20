@@ -192,7 +192,7 @@ func TestSuccessfulTrafficSuppressesTheServingProbeUntilItStops(t *testing.T) {
 // Test flow:
 // 1. Run a healthy inference node and report a success, then a server error before the next probe tick.
 // 2. Assert the next tick still probes /health: a failed request makes the node Suspect, which ends the suppression.
-// 3. Report two more server errors and assert the node restarts vLLM, so detection under traffic is not delayed.
+// 3. Make /health fail, report two more server errors and assert the node restarts vLLM, so detection under traffic is not delayed.
 func TestFailedTrafficEndsTheSuppressionAndStillDrivesARestart(t *testing.T) {
 	withRig(t, func(r *rig) {
 		r.scriptHealthy("a", false)
@@ -210,6 +210,7 @@ func TestFailedTrafficEndsTheSuppressionAndStillDrivesARestart(t *testing.T) {
 			t.Fatalf("serving probes after a failed request: %d, want %d", probes, baseline+1)
 		}
 
+		r.script(http.MethodGet, health, mlnodetest.Reply{Status: http.StatusServiceUnavailable})
 		r.advance(3 * time.Second)
 		r.outcome("a", OutcomeServerError)
 		r.advance(3 * time.Second)
