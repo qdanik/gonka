@@ -5,7 +5,7 @@ import (
 
 	"decentralized-api/apiconfig"
 	"decentralized-api/chainphase"
-	"decentralized-api/mlnodelink"
+	"decentralized-api/mlnode"
 
 	"github.com/productscience/inference/x/inference/types"
 	"github.com/stretchr/testify/require"
@@ -244,7 +244,7 @@ func TestSpecFor_ChallengeStageAndWindDown(t *testing.T) {
 		models:              map[string]apiconfig.PoCModelConfigCache{"model-a": {ModelId: "model-a", SeqLen: 128}},
 	}
 
-	specAt := func(height int64) mlnodelink.Spec {
+	specAt := func(height int64) mlnode.Spec {
 		tracker := &chainphase.ChainPhaseTracker{}
 		tracker.Update(chainphase.BlockInfo{Height: height, Hash: "h"}, &types.Epoch{Index: 1, PocStartBlockHeight: 100}, epochParams, true, nil)
 		b := NewTestBroker()
@@ -259,7 +259,7 @@ func TestSpecFor_ChallengeStageAndWindDown(t *testing.T) {
 	}
 
 	outside := specAt(800)
-	require.Equal(t, mlnodelink.ModePoCGenerate, outside.Desired.Mode)
+	require.Equal(t, mlnode.ModePoCGenerate, outside.Desired.Mode)
 	require.Equal(t, int64(500), outside.Desired.Stage)
 	require.NotNil(t, outside.Desired.PoC)
 	require.False(t, outside.Desired.PoC.WindDown, "outside the lead the node keeps generating")

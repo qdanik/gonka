@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"decentralized-api/mlnodelink"
+	"decentralized-api/mlnode"
 
 	"github.com/stretchr/testify/require"
 )
@@ -26,12 +26,12 @@ type appearingLink struct {
 	appearAfter int
 }
 
-func (a *appearingLink) ValidationExecutors(model string) []mlnodelink.NodeID {
+func (a *appearingLink) ValidationExecutors(model string) []mlnode.NodeID {
 	a.stubLink.ValidationExecutors(model)
 	if a.executorQueries <= a.appearAfter {
 		return nil
 	}
-	return []mlnodelink.NodeID{stubExecutor}
+	return []mlnode.NodeID{stubExecutor}
 }
 
 // Test flow:
@@ -49,8 +49,8 @@ func TestDispatchRoundRobinsOverTheExecutorsAndKeysTheJob(t *testing.T) {
 		require.Equal(t, validateDispatched, result)
 	}
 
-	require.Equal(t, []mlnodelink.NodeID{"node-1", "node-2", "node-1"}, link.dispatchedTo)
-	require.Equal(t, mlnodelink.JobKey{Stage: 1000, Model: "test-model", Validatee: "testpubkey"}, link.jobs[0].Key)
+	require.Equal(t, []mlnode.NodeID{"node-1", "node-2", "node-1"}, link.dispatchedTo)
+	require.Equal(t, mlnode.JobKey{Stage: 1000, Model: "test-model", Validatee: "testpubkey"}, link.jobs[0].Key)
 	require.Equal(t, 2, link.jobs[0].Request.NodeCount)
 	require.Equal(t, int64(1000), link.jobs[0].Request.BlockHeight)
 }

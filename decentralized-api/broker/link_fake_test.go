@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"decentralized-api/mlnodelink"
+	"decentralized-api/mlnode"
 
 	"github.com/productscience/inference/x/inference/types"
 )
@@ -32,25 +32,25 @@ func createTestNode(id string) *NodeWithState {
 
 type fakeLink struct {
 	mutex      sync.Mutex
-	specs      map[mlnodelink.NodeID]mlnodelink.Spec
-	statuses   map[mlnodelink.NodeID]mlnodelink.Status
-	admissions map[mlnodelink.NodeID]mlnodelink.Admission
-	outcomes   map[mlnodelink.NodeID][]mlnodelink.Outcome
-	removed    []mlnodelink.NodeID
+	specs      map[mlnode.NodeID]mlnode.Spec
+	statuses   map[mlnode.NodeID]mlnode.Status
+	admissions map[mlnode.NodeID]mlnode.Admission
+	outcomes   map[mlnode.NodeID][]mlnode.Outcome
+	removed    []mlnode.NodeID
 	changed    chan struct{}
 }
 
 func newFakeLink() *fakeLink {
 	return &fakeLink{
-		specs:      map[mlnodelink.NodeID]mlnodelink.Spec{},
-		statuses:   map[mlnodelink.NodeID]mlnodelink.Status{},
-		admissions: map[mlnodelink.NodeID]mlnodelink.Admission{},
-		outcomes:   map[mlnodelink.NodeID][]mlnodelink.Outcome{},
+		specs:      map[mlnode.NodeID]mlnode.Spec{},
+		statuses:   map[mlnode.NodeID]mlnode.Status{},
+		admissions: map[mlnode.NodeID]mlnode.Admission{},
+		outcomes:   map[mlnode.NodeID][]mlnode.Outcome{},
 		changed:    make(chan struct{}),
 	}
 }
 
-func (f *fakeLink) Upsert(spec mlnodelink.Spec) {
+func (f *fakeLink) Upsert(spec mlnode.Spec) {
 	f.mutex.Lock()
 	defer f.mutex.Unlock()
 	f.specs[spec.Node] = spec
@@ -58,49 +58,49 @@ func (f *fakeLink) Upsert(spec mlnodelink.Spec) {
 	f.changed = make(chan struct{})
 }
 
-func (f *fakeLink) Remove(node mlnodelink.NodeID) {
+func (f *fakeLink) Remove(node mlnode.NodeID) {
 	f.mutex.Lock()
 	defer f.mutex.Unlock()
 	delete(f.specs, node)
 	f.removed = append(f.removed, node)
 }
 
-func (f *fakeLink) Status(node mlnodelink.NodeID) (mlnodelink.Status, bool) {
+func (f *fakeLink) Status(node mlnode.NodeID) (mlnode.Status, bool) {
 	f.mutex.Lock()
 	defer f.mutex.Unlock()
 	status, ok := f.statuses[node]
 	return status, ok
 }
 
-func (f *fakeLink) Admission(node mlnodelink.NodeID, _ mlnodelink.Mode) mlnodelink.Admission {
+func (f *fakeLink) Admission(node mlnode.NodeID, _ mlnode.Mode) mlnode.Admission {
 	f.mutex.Lock()
 	defer f.mutex.Unlock()
 	return f.admissions[node]
 }
 
-func (f *fakeLink) ReportOutcome(node mlnodelink.NodeID, outcome mlnodelink.Outcome) {
+func (f *fakeLink) ReportOutcome(node mlnode.NodeID, outcome mlnode.Outcome) {
 	f.mutex.Lock()
 	defer f.mutex.Unlock()
 	f.outcomes[node] = append(f.outcomes[node], outcome)
 }
 
-func (f *fakeLink) setStatus(node string, status mlnodelink.Status) {
+func (f *fakeLink) setStatus(node string, status mlnode.Status) {
 	f.mutex.Lock()
 	defer f.mutex.Unlock()
-	status.Node = mlnodelink.NodeID(node)
+	status.Node = mlnode.NodeID(node)
 	f.statuses[status.Node] = status
 }
 
-func (f *fakeLink) setAdmission(node string, admission mlnodelink.Admission) {
+func (f *fakeLink) setAdmission(node string, admission mlnode.Admission) {
 	f.mutex.Lock()
 	defer f.mutex.Unlock()
-	f.admissions[mlnodelink.NodeID(node)] = admission
+	f.admissions[mlnode.NodeID(node)] = admission
 }
 
-func (f *fakeLink) spec(node string) (mlnodelink.Spec, bool) {
+func (f *fakeLink) spec(node string) (mlnode.Spec, bool) {
 	f.mutex.Lock()
 	defer f.mutex.Unlock()
-	spec, ok := f.specs[mlnodelink.NodeID(node)]
+	spec, ok := f.specs[mlnode.NodeID(node)]
 	return spec, ok
 }
 
@@ -110,27 +110,27 @@ func (f *fakeLink) specCount() int {
 	return len(f.specs)
 }
 
-func (f *fakeLink) removedNodes() []mlnodelink.NodeID {
+func (f *fakeLink) removedNodes() []mlnode.NodeID {
 	f.mutex.Lock()
 	defer f.mutex.Unlock()
-	return append([]mlnodelink.NodeID(nil), f.removed...)
+	return append([]mlnode.NodeID(nil), f.removed...)
 }
 
-func (f *fakeLink) outcomesOf(node string) []mlnodelink.Outcome {
+func (f *fakeLink) outcomesOf(node string) []mlnode.Outcome {
 	f.mutex.Lock()
 	defer f.mutex.Unlock()
-	return append([]mlnodelink.Outcome(nil), f.outcomes[mlnodelink.NodeID(node)]...)
+	return append([]mlnode.Outcome(nil), f.outcomes[mlnode.NodeID(node)]...)
 }
 
 const linkWaitBound = 5 * time.Second
 
-func (f *fakeLink) waitForSpec(t *testing.T, node, what string, condition func(mlnodelink.Spec) bool) {
+func (f *fakeLink) waitForSpec(t *testing.T, node, what string, condition func(mlnode.Spec) bool) {
 	t.Helper()
 	deadline := time.NewTimer(linkWaitBound)
 	defer deadline.Stop()
 	for {
 		f.mutex.Lock()
-		spec, ok := f.specs[mlnodelink.NodeID(node)]
+		spec, ok := f.specs[mlnode.NodeID(node)]
 		changed := f.changed
 		f.mutex.Unlock()
 		if ok && condition(spec) {

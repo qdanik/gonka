@@ -9,7 +9,7 @@ import (
 	"strings"
 	"sync"
 
-	"decentralized-api/mlnodelink/mlnodeapi"
+	"decentralized-api/mlnode/client"
 )
 
 var errStubNotImplemented = errors.New("stub: endpoint not implemented")
@@ -17,9 +17,9 @@ var errStubNotImplemented = errors.New("stub: endpoint not implemented")
 type modelNodeStub struct {
 	mutex sync.Mutex
 
-	CachedModels      map[string]mlnodeapi.ModelListItem
-	DownloadingModels map[string]*mlnodeapi.DownloadProgress
-	GPUDevices        []mlnodeapi.GPUDevice
+	CachedModels      map[string]client.ModelListItem
+	DownloadingModels map[string]*client.DownloadProgress
+	GPUDevices        []client.GPUDevice
 
 	CheckModelStatusError error
 	GetGPUDevicesError    error
@@ -27,23 +27,23 @@ type modelNodeStub struct {
 
 	CheckModelStatusCalled int
 	DownloadModelCalled    int
-	LastModelStatusCheck   *mlnodeapi.Model
-	LastModelDownload      *mlnodeapi.Model
+	LastModelStatusCheck   *client.Model
+	LastModelDownload      *client.Model
 }
 
 func newModelNodeStub() *modelNodeStub {
 	return &modelNodeStub{
-		CachedModels:      map[string]mlnodeapi.ModelListItem{},
-		DownloadingModels: map[string]*mlnodeapi.DownloadProgress{},
+		CachedModels:      map[string]client.ModelListItem{},
+		DownloadingModels: map[string]*client.DownloadProgress{},
 	}
 }
 
-func (s *modelNodeStub) transports() *mlnodeapi.Transports {
-	client := &http.Client{Transport: s}
-	return &mlnodeapi.Transports{Probe: client, Action: client}
+func (s *modelNodeStub) transports() *client.Transports {
+	httpClient := &http.Client{Transport: s}
+	return &client.Transports{Probe: httpClient, Action: httpClient}
 }
 
-func modelKey(model mlnodeapi.Model) string {
+func modelKey(model client.Model) string {
 	commit := "latest"
 	if model.HfCommit != nil {
 		commit = *model.HfCommit
@@ -55,7 +55,7 @@ func (s *modelNodeStub) RoundTrip(req *http.Request) (*http.Response, error) {
 	s.mutex.Lock()
 	defer s.mutex.Unlock()
 
-	var model mlnodeapi.Model
+	var model client.Model
 	if req.Body != nil {
 		raw, _ := io.ReadAll(req.Body)
 		_ = req.Body.Close()
@@ -76,24 +76,24 @@ func (s *modelNodeStub) RoundTrip(req *http.Request) (*http.Response, error) {
 		if s.CheckModelStatusError != nil {
 			return stubFailure(s.CheckModelStatusError)
 		}
-		response := mlnodeapi.ModelStatusResponse{Model: model, Status: mlnodeapi.ModelStatusNotFound}
+		response := client.ModelStatusResponse{Model: model, Status: client.ModelStatusNotFound}
 		if item, ok := s.CachedModels[modelKey(model)]; ok {
 			response.Status = item.Status
 		}
 		if progress, ok := s.DownloadingModels[modelKey(model)]; ok {
-			response.Status = mlnodeapi.ModelStatusDownloading
+			response.Status = client.ModelStatusDownloading
 			response.Progress = progress
 		}
 		return stubJSON(response)
 	case strings.HasSuffix(req.URL.Path, "/api/v1/models/download"):
 		s.DownloadModelCalled++
 		s.LastModelDownload = &model
-		return stubJSON(mlnodeapi.DownloadStartResponse{Status: mlnodeapi.ModelStatusDownloading, Model: model})
+		return stubJSON(client.DownloadStartResponse{Status: client.ModelStatusDownloading, Model: model})
 	case strings.HasSuffix(req.URL.Path, "/api/v1/gpu/devices"):
 		if s.GetGPUDevicesError != nil {
 			return stubFailure(s.GetGPUDevicesError)
 		}
-		return stubJSON(mlnodeapi.GPUDevicesResponse{Devices: s.GPUDevices, Count: len(s.GPUDevices)})
+		return stubJSON(client.GPUDevicesResponse{Devices: s.GPUDevices, Count: len(s.GPUDevices)})
 	}
 	return stubReply(http.StatusNotFound, nil), nil
 }

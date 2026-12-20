@@ -3,7 +3,7 @@ package broker
 import (
 	"common/logging"
 	"decentralized-api/apiconfig"
-	"decentralized-api/mlnodelink"
+	"decentralized-api/mlnode"
 
 	"github.com/productscience/inference/x/inference/types"
 )
@@ -79,7 +79,7 @@ func (c GetNodesCommand) Execute(b *Broker) {
 		// --- Deep copy NodeState ---
 		stateCopy := nodeWithState.State // Start with a shallow copy
 
-		if status, ok := b.link.Status(mlnodelink.NodeID(nodeWithState.Node.Id)); ok {
+		if status, ok := b.link.Status(mlnode.NodeID(nodeWithState.Node.Id)); ok {
 			stateCopy.Link = &status
 			stateCopy.StatusTimestamp = status.HealthSince
 			if status.HardwareStatus() == types.HardwareNodeStatus_FAILED {
@@ -103,7 +103,7 @@ type InferenceResult interface {
 	IsSuccess() bool
 	GetMessage() string
 	// Kind classifies the outcome for the link's health evidence.
-	Kind() mlnodelink.OutcomeKind
+	Kind() mlnode.OutcomeKind
 }
 
 type InferenceSuccess struct {
@@ -112,7 +112,7 @@ type InferenceSuccess struct {
 type InferenceError struct {
 	Message string
 	// OutcomeKind is what failed; the zero value, which is the success kind, is reported as a transport error.
-	OutcomeKind mlnodelink.OutcomeKind
+	OutcomeKind mlnode.OutcomeKind
 }
 
 func (i InferenceSuccess) IsSuccess() bool {
@@ -132,14 +132,14 @@ func (i InferenceError) GetMessage() string {
 }
 
 // Kind is always the success kind.
-func (i InferenceSuccess) Kind() mlnodelink.OutcomeKind {
-	return mlnodelink.OutcomeSuccess
+func (i InferenceSuccess) Kind() mlnode.OutcomeKind {
+	return mlnode.OutcomeSuccess
 }
 
 // Kind is the failure kind of the request, or a transport error when none was set.
-func (i InferenceError) Kind() mlnodelink.OutcomeKind {
-	if i.OutcomeKind == mlnodelink.OutcomeSuccess {
-		return mlnodelink.OutcomeTransportError
+func (i InferenceError) Kind() mlnode.OutcomeKind {
+	if i.OutcomeKind == mlnode.OutcomeSuccess {
+		return mlnode.OutcomeTransportError
 	}
 	return i.OutcomeKind
 }

@@ -4,7 +4,7 @@ import (
 	"common/logging"
 	"context"
 	"decentralized-api/apiconfig"
-	"decentralized-api/mlnodelink"
+	"decentralized-api/mlnode"
 	"errors"
 	"fmt"
 	"strings"
@@ -298,7 +298,7 @@ func (command RemoveNode) Execute(b *Broker) {
 	if _, ok := b.nodes[command.NodeId]; ok {
 		existed = true
 		delete(b.nodes, command.NodeId)
-		b.link.Remove(mlnodelink.NodeID(command.NodeId))
+		b.link.Remove(mlnode.NodeID(command.NodeId))
 		delete(b.lastDeployments, command.NodeId)
 		b.persistedFingerprints.Delete(command.NodeId)
 	}

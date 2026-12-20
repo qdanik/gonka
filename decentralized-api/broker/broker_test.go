@@ -3,8 +3,8 @@ package broker
 import (
 	"decentralized-api/apiconfig"
 	"decentralized-api/chainphase"
-	"decentralized-api/mlnodelink"
-	"decentralized-api/mlnodelink/mlnodeapi"
+	"decentralized-api/mlnode"
+	"decentralized-api/mlnode/client"
 	"decentralized-api/participant"
 	"errors"
 	"fmt"
@@ -152,7 +152,7 @@ func NewTestBroker() *Broker {
 	mockChainBridge.On("GetEpochGroupDataByModelId", uint64(100), "model1").Return(model1EpochData, nil)
 
 	mockConfigManager := &apiconfig.ConfigManager{}
-	return NewBroker(mockChainBridge, phaseTracker, participantInfo, "", newFakeLink(), mlnodeapi.NewTransports(), mockConfigManager)
+	return NewBroker(mockChainBridge, phaseTracker, participantInfo, "", newFakeLink(), client.NewTransports(), mockConfigManager)
 }
 
 func newTestBrokerWithChainBridge(mockChainBridge *MockBrokerChainBridge) *Broker {
@@ -172,7 +172,7 @@ func newTestBrokerWithParticipantAddress(mockChainBridge *MockBrokerChainBridge,
 		true,
 		nil,
 	)
-	return NewBroker(mockChainBridge, phaseTracker, participantInfo, "", newFakeLink(), mlnodeapi.NewTransports(), &apiconfig.ConfigManager{})
+	return NewBroker(mockChainBridge, phaseTracker, participantInfo, "", newFakeLink(), client.NewTransports(), &apiconfig.ConfigManager{})
 }
 
 func TestResolvePoCModelForNode_PrefersEpochMLNodes(t *testing.T) {
@@ -670,7 +670,7 @@ func registerNodeAndSetInferenceStatus(t *testing.T, broker *Broker, node apicon
 	queueMessage(t, broker, inferenceUpCommand)
 	<-inferenceUpCommand.Response
 
-	linkOf(broker).setAdmission(node.Id, mlnodelink.Admission{Routable: true, MaxConcurrent: node.MaxConcurrent})
+	linkOf(broker).setAdmission(node.Id, mlnode.Admission{Routable: true, MaxConcurrent: node.MaxConcurrent})
 }
 
 func linkOf(broker *Broker) *fakeLink {
@@ -1118,7 +1118,7 @@ func TestUpdateNodeConfiguration(t *testing.T) {
 	spec, ok := linkOf(broker).spec("node1")
 	require.True(t, ok, "the link must hold the updated node")
 	assert.Equal(t, updated.MaxConcurrent, spec.MaxConcurrent)
-	assert.Equal(t, mlnodeapi.Endpoint{ControlURL: after.Node.PoCUrlWithVersion(""), ServingURL: after.Node.InferenceUrlWithVersion("")}, spec.Endpoint)
+	assert.Equal(t, client.Endpoint{ControlURL: after.Node.PoCUrlWithVersion(""), ServingURL: after.Node.InferenceUrlWithVersion("")}, spec.Endpoint)
 
 	// Validate models args updated
 	require.Contains(t, after.Node.Models, "model1")
@@ -2058,7 +2058,7 @@ func TestAreHardwareNodesEqual_Version(t *testing.T) {
 func TestConvertInferenceNodeToHardwareNode_Version(t *testing.T) {
 	node := createTestNode("node-1")
 
-	hw := convertInferenceNodeToHardwareNode(node, node.Node.Models, mlnodelink.Status{Version: "v2.3.4"})
+	hw := convertInferenceNodeToHardwareNode(node, node.Node.Models, mlnode.Status{Version: "v2.3.4"})
 
 	assert.Equal(t, "v2.3.4", hw.Version)
 }

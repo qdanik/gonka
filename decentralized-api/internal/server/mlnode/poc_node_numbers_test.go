@@ -11,7 +11,7 @@ import (
 
 	"decentralized-api/apiconfig"
 	"decentralized-api/broker"
-	"decentralized-api/mlnodelink/mlnodeapi"
+	"decentralized-api/mlnode/client"
 	"decentralized-api/poc/artifacts"
 	"github.com/productscience/inference/x/inference/types"
 	"github.com/stretchr/testify/require"
@@ -28,7 +28,7 @@ func TestModelNodeCallbackPreservesWeightAttribution(t *testing.T) {
 		"height": 100, "models": map[string][]string{"model-a": {"original-a"}, "model-b": {"original-b"}},
 	}))
 	tracker := newMLNodeTestBroker(t, types.PoCGeneratePhase, testModelA).GetPhaseTracker()
-	b := broker.NewBroker(stubBrokerChainBridge{models: []string{"model-a", "model-b"}}, tracker, nil, "", &noopLink{}, mlnodeapi.NewTransports(), config)
+	b := broker.NewBroker(stubBrokerChainBridge{models: []string{"model-a", "model-b"}}, tracker, nil, "", &noopLink{}, client.NewTransports(), config)
 	store := artifacts.NewManagedArtifactStore(t.TempDir(), 3)
 	defer store.Close()
 	server := NewServer(nil, b, WithArtifactStore(store))
@@ -59,7 +59,7 @@ func TestModelNodeDecodeCallbackPreservesWeightAttribution(t *testing.T) {
 		models: []string{"model-a"}, scheme: types.PocScheme_POC_SCHEME_DECODE, seqLen: 256, decodeSteps: 2,
 	}
 	tracker := newMLNodeTestBrokerWithBridge(t, types.PoCGeneratePhase, bridge).GetPhaseTracker()
-	b := broker.NewBroker(bridge, tracker, nil, "", &noopLink{}, mlnodeapi.NewTransports(), config)
+	b := broker.NewBroker(bridge, tracker, nil, "", &noopLink{}, client.NewTransports(), config)
 	store := artifacts.NewManagedArtifactStore(t.TempDir(), 3)
 	defer store.Close()
 	server := NewServer(nil, b, WithArtifactStore(store))

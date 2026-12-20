@@ -7,8 +7,8 @@ import (
 	"decentralized-api/broker"
 	"decentralized-api/chainphase"
 	"decentralized-api/cosmosclient"
-	"decentralized-api/mlnodelink"
-	"decentralized-api/mlnodelink/mlnodetest"
+	"decentralized-api/mlnode"
+	"decentralized-api/mlnode/mlnodetest"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -260,12 +260,12 @@ func TestPostVersionStatus(t *testing.T) {
 
 type noopLink struct{}
 
-func (*noopLink) Upsert(mlnodelink.Spec)   {}
-func (*noopLink) Remove(mlnodelink.NodeID) {}
-func (*noopLink) Status(mlnodelink.NodeID) (mlnodelink.Status, bool) {
-	return mlnodelink.Status{}, false
+func (*noopLink) Upsert(mlnode.Spec)   {}
+func (*noopLink) Remove(mlnode.NodeID) {}
+func (*noopLink) Status(mlnode.NodeID) (mlnode.Status, bool) {
+	return mlnode.Status{}, false
 }
-func (*noopLink) Admission(mlnodelink.NodeID, mlnodelink.Mode) mlnodelink.Admission {
-	return mlnodelink.Admission{}
+func (*noopLink) Admission(mlnode.NodeID, mlnode.Mode) mlnode.Admission {
+	return mlnode.Admission{}
 }
-func (*noopLink) ReportOutcome(mlnodelink.NodeID, mlnodelink.Outcome) {}
+func (*noopLink) ReportOutcome(mlnode.NodeID, mlnode.Outcome) {}

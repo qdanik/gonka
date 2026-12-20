@@ -6,8 +6,8 @@ import (
 	"decentralized-api/apiconfig"
 	"decentralized-api/chainphase"
 	"decentralized-api/cosmosclient"
-	"decentralized-api/mlnodelink"
-	"decentralized-api/mlnodelink/mlnodeapi"
+	"decentralized-api/mlnode"
+	"decentralized-api/mlnode/client"
 	"decentralized-api/participant"
 	"encoding/hex"
 	"encoding/json"
@@ -147,7 +147,7 @@ type Broker struct {
 	nextRegistrationSeq   atomic.Uint64
 	chainBridge           BrokerChainBridge
 	link                  nodeLink
-	transports            *mlnodeapi.Transports
+	transports            *client.Transports
 	phaseTracker          *chainphase.ChainPhaseTracker
 	participantInfo       participant.CurrenParticipantInfo
 	callbackUrl           string
@@ -155,7 +155,7 @@ type Broker struct {
 	lastEpochIndex        uint64
 	lastEpochPhase        types.EpochPhase
 	persistedFingerprints sync.Map
-	lastDeployments       map[string]mlnodelink.Deployment
+	lastDeployments       map[string]mlnode.Deployment
 	configManager         *apiconfig.ConfigManager
 	lockMap               map[string]lockEntry
 	lockMapMu             sync.Mutex
@@ -241,7 +241,7 @@ type NodeState struct {
 	PocIntendedStatus PocStatus                `json:"poc_intended_status"`
 
 	// Link is the ML node link's status of the node; it is set on the copies GetNodes returns.
-	Link *mlnodelink.Status `json:"-"`
+	Link *mlnode.Status `json:"-"`
 
 	LockCount     int    `json:"lock_count"`
 	FailureReason string `json:"failure_reason"`
@@ -309,7 +309,7 @@ type NodeResponse struct {
 	State NodeState `json:"state"`
 }
 
-func NewBroker(chainBridge BrokerChainBridge, phaseTracker *chainphase.ChainPhaseTracker, participantInfo participant.CurrenParticipantInfo, callbackUrl string, link nodeLink, transports *mlnodeapi.Transports, configManager *apiconfig.ConfigManager) *Broker {
+func NewBroker(chainBridge BrokerChainBridge, phaseTracker *chainphase.ChainPhaseTracker, participantInfo participant.CurrenParticipantInfo, callbackUrl string, link nodeLink, transports *client.Transports, configManager *apiconfig.ConfigManager) *Broker {
 	broker := &Broker{
 		highPriorityCommands: make(chan Command, 100),
 		lowPriorityCommands:  make(chan Command, 10000),
@@ -321,7 +321,7 @@ func NewBroker(chainBridge BrokerChainBridge, phaseTracker *chainphase.ChainPhas
 		link:                 link,
 		transports:           transports,
 		reconcileTrigger:     make(chan struct{}, 1),
-		lastDeployments:      make(map[string]mlnodelink.Deployment),
+		lastDeployments:      make(map[string]mlnode.Deployment),
 		configManager:        configManager,
 		lockMap:              make(map[string]lockEntry),
 	}
@@ -481,8 +481,8 @@ func (b *Broker) commandQueue(command Command) (chan Command, error) {
 }
 
 // NewNodeClient returns a client for the node at the ML node version in use.
-func (b *Broker) NewNodeClient(node *Node) *mlnodeapi.Client {
-	return mlnodeapi.New(endpointFor(node, b.configManager.GetCurrentNodeVersion()), b.transports)
+func (b *Broker) NewNodeClient(node *Node) *client.Client {
+	return client.New(endpointFor(node, b.configManager.GetCurrentNodeVersion()), b.transports)
 }
 
 func (b *Broker) lockAvailableNode(command LockAvailableNode) {
@@ -525,7 +525,7 @@ func (b *Broker) getLeastBusyNode(command LockAvailableNode) *NodeWithState {
 	}
 
 	var leastBusyNode *NodeWithState = nil
-	var leastBusyRank mlnodelink.Rank
+	var leastBusyRank mlnode.Rank
 	for _, node := range b.nodes {
 		if _, shouldSkip := skip[node.Node.Id]; shouldSkip {
 			logging.Info("Node skipped by LockAvailableNode skip list", types.Nodes, "node_id", node.Node.Id)
@@ -547,7 +547,7 @@ func (b *Broker) getLeastBusyNode(command LockAvailableNode) *NodeWithState {
 type NodeNotAvailableReason = string
 
 // lessBusy orders routable nodes: a lower link rank first, then fewer locks.
-func lessBusy(rank mlnodelink.Rank, locks int, otherRank mlnodelink.Rank, otherLocks int) bool {
+func lessBusy(rank mlnode.Rank, locks int, otherRank mlnode.Rank, otherLocks int) bool {
 	if rank != otherRank {
 		return rank < otherRank
 	}
@@ -555,13 +555,13 @@ func lessBusy(rank mlnodelink.Rank, locks int, otherRank mlnodelink.Rank, otherL
 }
 
 // nodeAvailable reports whether the node can take a request; the admission it returns is the one the answer is based on.
-func (b *Broker) nodeAvailable(node *NodeWithState, neededModel string, currentEpoch uint64, currentPhase types.EpochPhase) (bool, NodeNotAvailableReason, mlnodelink.Admission) {
+func (b *Broker) nodeAvailable(node *NodeWithState, neededModel string, currentEpoch uint64, currentPhase types.EpochPhase) (bool, NodeNotAvailableReason, mlnode.Admission) {
 	desired, intended := inferenceMode(node.State)
 	if !intended {
-		return false, fmt.Sprintf("Node is not intended for INFERENCE at the moment: %s", node.State.IntendedStatus), mlnodelink.Admission{}
+		return false, fmt.Sprintf("Node is not intended for INFERENCE at the moment: %s", node.State.IntendedStatus), mlnode.Admission{}
 	}
 
-	admission := b.link.Admission(mlnodelink.NodeID(node.Node.Id), desired)
+	admission := b.link.Admission(mlnode.NodeID(node.Node.Id), desired)
 	if !admission.Routable {
 		return false, fmt.Sprintf("Node is not admitted by the link: %s", admission.Reason), admission
 	}
@@ -607,7 +607,7 @@ func (b *Broker) releaseNode(command ReleaseNode) {
 		return
 	}
 	if released {
-		b.link.ReportOutcome(mlnodelink.NodeID(command.NodeId), mlnodelink.Outcome{At: time.Now(), Kind: command.Outcome.Kind()})
+		b.link.ReportOutcome(mlnode.NodeID(command.NodeId), mlnode.Outcome{At: time.Now(), Kind: command.Outcome.Kind()})
 		if !command.Outcome.IsSuccess() {
 			logging.Error("Node failed", types.Nodes, "node_id", command.NodeId, "reason", command.Outcome.GetMessage())
 		}
@@ -724,7 +724,7 @@ func (b *Broker) calculateNodesDiff(chainNodesMap map[string]*types.HardwareNode
 	diff.Creator = b.participantInfo.GetAddress()
 
 	for id, localNode := range localNodes {
-		status, _ := b.link.Status(mlnodelink.NodeID(id))
+		status, _ := b.link.Status(mlnode.NodeID(id))
 		localHWNode := convertInferenceNodeToHardwareNode(localNode, b.supportedNodeModels(localNode.Node.Models), status)
 
 		chainNode, exists := chainNodesMap[id]
@@ -744,7 +744,7 @@ func (b *Broker) calculateNodesDiff(chainNodesMap map[string]*types.HardwareNode
 }
 
 // convertInferenceNodeToHardwareNode converts a local InferenceNode into a HardwareNode.
-func convertInferenceNodeToHardwareNode(in *NodeWithState, nodeModels map[string]ModelArgs, status mlnodelink.Status) *types.HardwareNode {
+func convertInferenceNodeToHardwareNode(in *NodeWithState, nodeModels map[string]ModelArgs, status mlnode.Status) *types.HardwareNode {
 	node := in.Node
 	hardware := make([]*types.Hardware, 0, len(node.Hardware))
 	for _, hw := range node.Hardware {

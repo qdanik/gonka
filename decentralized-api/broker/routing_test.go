@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"decentralized-api/mlnodelink"
+	"decentralized-api/mlnode"
 
 	"github.com/productscience/inference/x/inference/types"
 	"github.com/stretchr/testify/require"
@@ -36,12 +36,12 @@ func routingTestNode(intended types.HardwareNodeStatus, pocIntended PocStatus, l
 // 2. Ask nodeAvailable for each.
 // 3. Assert availability follows the link's admission and its limit, not the node's configured limit, and the broker's intent and model checks still apply.
 func TestNodeAvailableFollowsTheLinkAdmission(t *testing.T) {
-	routable := mlnodelink.Admission{Routable: true, MaxConcurrent: admissionLimit}
-	refused := mlnodelink.Admission{Reason: "health failing"}
+	routable := mlnode.Admission{Routable: true, MaxConcurrent: admissionLimit}
+	refused := mlnode.Admission{Reason: "health failing"}
 	cases := []struct {
 		name      string
 		node      *NodeWithState
-		admission mlnodelink.Admission
+		admission mlnode.Admission
 		model     string
 		want      bool
 		wantText  string
@@ -75,9 +75,9 @@ func TestNodeAvailableFollowsTheLinkAdmission(t *testing.T) {
 func TestSuspectNodeIsPreferredLast(t *testing.T) {
 	const idleLocks, busyLocks = 0, 5
 
-	require.True(t, lessBusy(mlnodelink.RankNormal, busyLocks, mlnodelink.RankSuspect, idleLocks), "the normal node wins although it is busier")
-	require.False(t, lessBusy(mlnodelink.RankSuspect, idleLocks, mlnodelink.RankNormal, busyLocks))
-	require.True(t, lessBusy(mlnodelink.RankNormal, 1, mlnodelink.RankNormal, 2), "equal ranks order by lock count")
+	require.True(t, lessBusy(mlnode.RankNormal, busyLocks, mlnode.RankSuspect, idleLocks), "the normal node wins although it is busier")
+	require.False(t, lessBusy(mlnode.RankSuspect, idleLocks, mlnode.RankNormal, busyLocks))
+	require.True(t, lessBusy(mlnode.RankNormal, 1, mlnode.RankNormal, 2), "equal ranks order by lock count")
 }
 
 // Test flow:
@@ -87,14 +87,14 @@ func TestSuspectNodeIsPreferredLast(t *testing.T) {
 func TestReleaseReportsTheOutcomeKindToTheLink(t *testing.T) {
 	kinds := []struct {
 		result InferenceResult
-		want   mlnodelink.OutcomeKind
+		want   mlnode.OutcomeKind
 	}{
-		{InferenceSuccess{}, mlnodelink.OutcomeSuccess},
-		{InferenceError{Message: "refused", OutcomeKind: mlnodelink.OutcomeTransportError}, mlnodelink.OutcomeTransportError},
-		{InferenceError{Message: "bad gateway", OutcomeKind: mlnodelink.OutcomeServerError}, mlnodelink.OutcomeServerError},
-		{InferenceError{Message: "deadline", OutcomeKind: mlnodelink.OutcomeTimeout}, mlnodelink.OutcomeTimeout},
-		{InferenceError{Message: "bad request", OutcomeKind: mlnodelink.OutcomeClientError}, mlnodelink.OutcomeClientError},
-		{InferenceError{Message: "unclassified"}, mlnodelink.OutcomeTransportError},
+		{InferenceSuccess{}, mlnode.OutcomeSuccess},
+		{InferenceError{Message: "refused", OutcomeKind: mlnode.OutcomeTransportError}, mlnode.OutcomeTransportError},
+		{InferenceError{Message: "bad gateway", OutcomeKind: mlnode.OutcomeServerError}, mlnode.OutcomeServerError},
+		{InferenceError{Message: "deadline", OutcomeKind: mlnode.OutcomeTimeout}, mlnode.OutcomeTimeout},
+		{InferenceError{Message: "bad request", OutcomeKind: mlnode.OutcomeClientError}, mlnode.OutcomeClientError},
+		{InferenceError{Message: "unclassified"}, mlnode.OutcomeTransportError},
 	}
 	for _, tc := range kinds {
 		link := newFakeLink()

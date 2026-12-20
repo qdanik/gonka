@@ -15,7 +15,7 @@ import (
 	"decentralized-api/apiconfig"
 	"decentralized-api/broker"
 	"decentralized-api/chainphase"
-	"decentralized-api/mlnodelink"
+	"decentralized-api/mlnode"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -236,12 +236,12 @@ func outcomeFromProto(o gen.ReleaseOutcome) broker.InferenceResult {
 	case gen.ReleaseOutcome_SUCCESS:
 		return broker.InferenceSuccess{}
 	case gen.ReleaseOutcome_TRANSPORT_ERROR:
-		return broker.InferenceError{Message: "transport error", OutcomeKind: mlnodelink.OutcomeTransportError}
+		return broker.InferenceError{Message: "transport error", OutcomeKind: mlnode.OutcomeTransportError}
 	case gen.ReleaseOutcome_APPLICATION_ERROR:
-		return broker.InferenceError{Message: "application error", OutcomeKind: mlnodelink.OutcomeClientError}
+		return broker.InferenceError{Message: "application error", OutcomeKind: mlnode.OutcomeClientError}
 	case gen.ReleaseOutcome_TIMEOUT:
-		return broker.InferenceError{Message: "timeout", OutcomeKind: mlnodelink.OutcomeTimeout}
+		return broker.InferenceError{Message: "timeout", OutcomeKind: mlnode.OutcomeTimeout}
 	default:
-		return broker.InferenceError{Message: fmt.Sprintf("unknown outcome: %v", o), OutcomeKind: mlnodelink.OutcomeClientError}
+		return broker.InferenceError{Message: fmt.Sprintf("unknown outcome: %v", o), OutcomeKind: mlnode.OutcomeClientError}
 	}
 }

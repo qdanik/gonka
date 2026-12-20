@@ -1,6 +1,6 @@
 # Broker Architectural Overview
 
-The `broker` package keeps the intent for each distributed machine learning node and the node registry, and states that intent to the ML node link (`mlnodelink`), which converges the nodes and keeps their health. The intent follows the network's current phase (e.g., `Inference`, `PoC Generate`, `PoC Validate`).
+The `broker` package keeps the intent for each distributed machine learning node and the node registry, and states that intent to the ML node link (`mlnode`), which converges the nodes and keeps their health. The intent follows the network's current phase (e.g., `Inference`, `PoC Generate`, `PoC Validate`).
 
 The architecture is designed around the following key principles:
 
@@ -13,7 +13,7 @@ The architecture is designed around the following key principles:
 
 3.  **Thread-Safe State Management**: All access to the shared `nodes` map and their state is protected by a `sync.RWMutex`, ensuring that reads and writes from different goroutines are safe.
 
-4.  **State Convergence Lives in the Link**: Calls to a node's API are made by the link, which cancels an outdated action when the intent changes and keeps the health verdict, restarts and admission of each node. See `decentralized-api/mlnodelink/README.md`.
+4.  **State Convergence Lives in the Link**: Calls to a node's API are made by the link, which cancels an outdated action when the intent changes and keeps the health verdict, restarts and admission of each node. See `decentralized-api/mlnode/README.md`.
 
 5.  **Non-Blocking API**: All commands sent to the broker are fast, non-blocking operations. They update the `IntendedStatus` and trigger the reconciler, ensuring the command processor remains responsive.
 
@@ -30,7 +30,7 @@ sequenceDiagram
     participant D as OnNewBlockDispatcher
     participant B as Broker (processCommands)
     participant R as Broker (reconcilerLoop)
-    participant L as mlnodelink
+    participant L as mlnode
     participant M as ML Node (External)
 
     D->>+B: Queues Command (e.g., StartPocCommand)

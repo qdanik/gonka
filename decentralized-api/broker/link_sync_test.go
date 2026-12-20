@@ -14,7 +14,7 @@ import (
 
 	"decentralized-api/apiconfig"
 	"decentralized-api/chainphase"
-	"decentralized-api/mlnodelink"
+	"decentralized-api/mlnode"
 
 	"github.com/productscience/inference/x/inference/types"
 	"github.com/stretchr/testify/require"
@@ -47,7 +47,7 @@ func TestSpecForDeploysTheModelOverride(t *testing.T) {
 	spec, ok := b.specFor(node, *b.phaseTracker.GetCurrentEpochState(), nil, nil, "")
 
 	require.True(t, ok)
-	require.Equal(t, mlnodelink.ModeInference, spec.Desired.Mode)
+	require.Equal(t, mlnode.ModeInference, spec.Desired.Mode)
 	deployment := spec.Desired.Deployment
 	require.Equal(t, specModel, deployment.GovernanceID)
 	require.Equal(t, overrideRepo, deployment.LoadModel)
@@ -70,12 +70,12 @@ func TestSpecForKeepsTheLastDeploymentWhenModelResolutionFails(t *testing.T) {
 
 	first, ok := b.specFor(node, epoch, nil, nil, "")
 	require.True(t, ok)
-	require.Equal(t, mlnodelink.ModeInference, first.Desired.Mode)
+	require.Equal(t, mlnode.ModeInference, first.Desired.Mode)
 
 	node.State.EpochMLNodes = map[string]types.MLNodeInfo{specModel: {NodeId: "node-1"}, "model-b": {NodeId: "node-1"}}
 	kept, ok := b.specFor(node, epoch, nil, nil, "")
 	require.True(t, ok)
-	require.Equal(t, mlnodelink.ModeInference, kept.Desired.Mode, "a healthy node must survive a failed model resolution")
+	require.Equal(t, mlnode.ModeInference, kept.Desired.Mode, "a healthy node must survive a failed model resolution")
 	require.Equal(t, first.Desired.Deployment, kept.Desired.Deployment)
 
 	fresh := inferenceNode(map[string]ModelArgs{specModel: {}})
@@ -86,7 +86,7 @@ func TestSpecForKeepsTheLastDeploymentWhenModelResolutionFails(t *testing.T) {
 	fresh.State.EpochMLNodes = node.State.EpochMLNodes
 	left, ok := b.specFor(fresh, epoch, nil, nil, "")
 	require.True(t, ok)
-	require.Equal(t, mlnodelink.ModeUnknown, left.Desired.Mode, "without a deployment to keep the node is left as it is")
+	require.Equal(t, mlnode.ModeUnknown, left.Desired.Mode, "without a deployment to keep the node is left as it is")
 }
 
 // Test flow:
@@ -96,17 +96,17 @@ func TestSpecForKeepsTheLastDeploymentWhenModelResolutionFails(t *testing.T) {
 func TestNodeStateJSONIsDerivedFromTheLinkStatus(t *testing.T) {
 	cases := []struct {
 		name       string
-		status     *mlnodelink.Status
+		status     *mlnode.Status
 		wantStatus string
 		wantPoC    PocStatus
 		wantVer    string
 		wantVal    bool
 	}{
-		{"serving", &mlnodelink.Status{Health: mlnodelink.HealthOK, Desired: mlnodelink.ModeInference, Converged: true, Version: "v3.0.8", ValidationInference: mlnodelink.CapabilityYes}, "INFERENCE", PocStatusIdle, "v3.0.8", true},
-		{"generating", &mlnodelink.Status{Health: mlnodelink.HealthOK, Desired: mlnodelink.ModePoCGenerate, Converged: true}, "POC", PocStatusGenerating, "", false},
-		{"validating", &mlnodelink.Status{Health: mlnodelink.HealthOK, Desired: mlnodelink.ModePoCValidate, Converged: true}, "POC", PocStatusValidating, "", false},
-		{"last action failed", &mlnodelink.Status{Health: mlnodelink.HealthOK, Desired: mlnodelink.ModeInference, ActionFailed: true}, "FAILED", PocStatusIdle, "", false},
-		{"failing", &mlnodelink.Status{Health: mlnodelink.HealthFailing, Desired: mlnodelink.ModeInference}, "FAILED", PocStatusIdle, "", false},
+		{"serving", &mlnode.Status{Health: mlnode.HealthOK, Desired: mlnode.ModeInference, Converged: true, Version: "v3.0.8", ValidationInference: mlnode.CapabilityYes}, "INFERENCE", PocStatusIdle, "v3.0.8", true},
+		{"generating", &mlnode.Status{Health: mlnode.HealthOK, Desired: mlnode.ModePoCGenerate, Converged: true}, "POC", PocStatusGenerating, "", false},
+		{"validating", &mlnode.Status{Health: mlnode.HealthOK, Desired: mlnode.ModePoCValidate, Converged: true}, "POC", PocStatusValidating, "", false},
+		{"last action failed", &mlnode.Status{Health: mlnode.HealthOK, Desired: mlnode.ModeInference, ActionFailed: true}, "FAILED", PocStatusIdle, "", false},
+		{"failing", &mlnode.Status{Health: mlnode.HealthFailing, Desired: mlnode.ModeInference}, "FAILED", PocStatusIdle, "", false},
 		{"unknown to the link", nil, "UNKNOWN", PocStatusIdle, "", false},
 	}
 	for _, tc := range cases {
@@ -136,7 +136,7 @@ func TestHardwareDiffReportsFailedWhenTheLastActionFailed(t *testing.T) {
 	b := NewTestBroker()
 	node := inferenceNode(map[string]ModelArgs{specModel: {}})
 	require.NoError(t, b.configManager.SetPoCParams(apiconfig.PoCParamsCache{Models: []apiconfig.PoCModelConfigCache{{ModelId: specModel, SeqLen: 128}}}))
-	linkOf(b).setStatus(node.Node.Id, mlnodelink.Status{Health: mlnodelink.HealthOK, Desired: mlnodelink.ModeInference, ActionFailed: true})
+	linkOf(b).setStatus(node.Node.Id, mlnode.Status{Health: mlnode.HealthOK, Desired: mlnode.ModeInference, ActionFailed: true})
 
 	diff := b.calculateNodesDiff(map[string]*types.HardwareNode{}, map[string]*NodeWithState{node.Node.Id: node})
 
@@ -153,13 +153,13 @@ func TestOutcomeKindOfSeparatesTimeoutsFromOtherFailures(t *testing.T) {
 	refused := &ActionError{Kind: ActionErrorTransport, Err: errors.New("connection refused")}
 	application := NewApplicationActionError(errors.New("bad input"))
 
-	require.Equal(t, mlnodelink.OutcomeTimeout, outcomeKindOf(timeout, nil))
-	require.Equal(t, mlnodelink.OutcomeTransportError, outcomeKindOf(refused, nil))
-	require.Equal(t, mlnodelink.OutcomeServerError, outcomeKindOf(nil, &http.Response{StatusCode: http.StatusBadGateway}))
-	require.Equal(t, mlnodelink.OutcomeClientError, outcomeKindOf(nil, &http.Response{StatusCode: http.StatusBadRequest}))
-	require.Equal(t, mlnodelink.OutcomeClientError, outcomeKindOf(application, nil))
+	require.Equal(t, mlnode.OutcomeTimeout, outcomeKindOf(timeout, nil))
+	require.Equal(t, mlnode.OutcomeTransportError, outcomeKindOf(refused, nil))
+	require.Equal(t, mlnode.OutcomeServerError, outcomeKindOf(nil, &http.Response{StatusCode: http.StatusBadGateway}))
+	require.Equal(t, mlnode.OutcomeClientError, outcomeKindOf(nil, &http.Response{StatusCode: http.StatusBadRequest}))
+	require.Equal(t, mlnode.OutcomeClientError, outcomeKindOf(application, nil))
 	canceled := &ActionError{Kind: ActionErrorTransport, Err: fmt.Errorf("post: %w", context.Canceled)}
-	require.Equal(t, mlnodelink.OutcomeTimeout, outcomeKindOf(canceled, nil), "a cancelled caller says nothing about the node")
+	require.Equal(t, mlnode.OutcomeTimeout, outcomeKindOf(canceled, nil), "a cancelled caller says nothing about the node")
 }
 
 // Test flow:
@@ -170,13 +170,13 @@ func TestUpdateNodeStatesTheNewEndpointToTheLink(t *testing.T) {
 	b := NewTestBroker()
 	registerNodeAndSetInferenceStatus(t, b, testRegisterNodeConfig("node1", "old-host", 8080, 5000))
 	b.TriggerReconciliation()
-	linkOf(b).waitForSpec(t, "node1", "the first spec", func(spec mlnodelink.Spec) bool { return spec.Endpoint.ControlURL != "" })
+	linkOf(b).waitForSpec(t, "node1", "the first spec", func(spec mlnode.Spec) bool { return spec.Endpoint.ControlURL != "" })
 
 	update := NewUpdateNodeCommand(testRegisterNodeConfig("node1", "new-host", 9090, 5050))
 	require.NoError(t, b.QueueMessage(update))
 	require.NoError(t, (<-update.Response).Error)
 
-	linkOf(b).waitForSpec(t, "node1", "the new endpoint", func(spec mlnodelink.Spec) bool {
+	linkOf(b).waitForSpec(t, "node1", "the new endpoint", func(spec mlnode.Spec) bool {
 		return strings.Contains(spec.Endpoint.ControlURL, "new-host:5050") && strings.Contains(spec.Endpoint.ServingURL, "new-host:9090")
 	})
 }
@@ -201,7 +201,7 @@ func TestSpecForStatesTheWindDownWhenNodeNumberingFails(t *testing.T) {
 	epochParams := &types.EpochParams{EpochLength: 1000, EpochMultiplier: 1, PocStageDuration: 100, PocExchangeDuration: 50, PocValidationDelay: 10, PocValidationDuration: 100}
 	withOverlay(t, stubChallengeOverlay{self: "me", ch: testOpenCh("me", challengeStart, challengeFinish, true, 1)})
 	params := &pocParams{startPoCBlockHeight: challengeStart, startPoCBlockHash: "abcd", models: map[string]apiconfig.PoCModelConfigCache{specModel: {ModelId: specModel, SeqLen: 128}}}
-	specAt := func(height int64) (mlnodelink.Spec, bool) {
+	specAt := func(height int64) (mlnode.Spec, bool) {
 		tracker := &chainphase.ChainPhaseTracker{}
 		tracker.Update(chainphase.BlockInfo{Height: height, Hash: "h"}, &types.Epoch{Index: 1, PocStartBlockHeight: 100}, epochParams, true, nil)
 		b := NewTestBroker()
@@ -249,7 +249,7 @@ func TestCancelledRequestIsNotRetriedAndCountsAsTimeout(t *testing.T) {
 	require.Len(t, attemptedNodes, 1, "a cancelled request cannot succeed on another node")
 	outcomes := linkOf(b).outcomesOf(attemptedNodes[0])
 	require.Len(t, outcomes, 1)
-	require.Equal(t, mlnodelink.OutcomeTimeout, outcomes[0].Kind)
+	require.Equal(t, mlnode.OutcomeTimeout, outcomes[0].Kind)
 }
 
 // Test flow:
@@ -264,7 +264,7 @@ func TestAppliedFingerprintRedeploysWhatTheRecordCannotConfirm(t *testing.T) {
 	manager, err := apiconfig.LoadConfigManagerWithPaths(configPath, filepath.Join(dir, "gonka.db"), "")
 	require.NoError(t, err)
 	b := &Broker{configManager: manager, nodes: map[string]*NodeWithState{}}
-	deployment := mlnodelink.Deployment{GovernanceID: specModel, LoadModel: specModel, Fingerprint: knownFingerprint}
+	deployment := mlnode.Deployment{GovernanceID: specModel, LoadModel: specModel, Fingerprint: knownFingerprint}
 	baseline := inferenceNode(map[string]ModelArgs{specModel: {}})
 	override := inferenceNode(map[string]ModelArgs{specModel: {ModelOverride: &apiconfig.ModelOverride{HfRepo: overrideRepo}}})
 	ctx := context.Background()

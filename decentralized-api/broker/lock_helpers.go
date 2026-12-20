@@ -3,7 +3,7 @@ package broker
 import (
 	"common/logging"
 	"context"
-	"decentralized-api/mlnodelink"
+	"decentralized-api/mlnode"
 	"errors"
 	"fmt"
 	"net/http"
@@ -63,16 +63,16 @@ func NewApplicationActionError(err error) *ActionError {
 }
 
 // outcomeKindOf classifies a request that did not succeed for the link's health evidence.
-func outcomeKindOf(actionError *ActionError, response *http.Response) mlnodelink.OutcomeKind {
+func outcomeKindOf(actionError *ActionError, response *http.Response) mlnode.OutcomeKind {
 	switch {
 	case actionError != nil && actionError.Kind == ActionErrorTransport && isTimeoutOrCancel(actionError.Err):
-		return mlnodelink.OutcomeTimeout
+		return mlnode.OutcomeTimeout
 	case actionError != nil && actionError.Kind == ActionErrorTransport:
-		return mlnodelink.OutcomeTransportError
+		return mlnode.OutcomeTransportError
 	case actionError == nil && response != nil && response.StatusCode >= http.StatusInternalServerError:
-		return mlnodelink.OutcomeServerError
+		return mlnode.OutcomeServerError
 	default:
-		return mlnodelink.OutcomeClientError
+		return mlnode.OutcomeClientError
 	}
 }
 

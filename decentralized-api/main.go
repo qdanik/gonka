@@ -13,8 +13,8 @@ import (
 	adminserver "decentralized-api/internal/server/admin"
 	mlserver "decentralized-api/internal/server/mlnode"
 	pserver "decentralized-api/internal/server/public"
-	"decentralized-api/mlnodelink"
-	"decentralized-api/mlnodelink/mlnodeapi"
+	"decentralized-api/mlnode"
+	"decentralized-api/mlnode/client"
 	"decentralized-api/payloadstorage"
 	"decentralized-api/poc"
 	"decentralized-api/poc/artifacts"
@@ -190,8 +190,8 @@ func main() {
 		logging.Error("Invalid mlnode_link config", types.Config, "error", err)
 		return
 	}
-	mlnodeTransports := mlnodeapi.NewTransports()
-	nodeLink, err := mlnodelink.New(linkConfig, mlnodelink.Deps{Transports: mlnodeTransports})
+	mlnodeTransports := client.NewTransports()
+	nodeLink, err := mlnode.New(linkConfig, mlnode.Deps{Transports: mlnodeTransports})
 	if err != nil {
 		logging.Error("Failed to create the ML node link", types.Nodes, "error", err)
 		return

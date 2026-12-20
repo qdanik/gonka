@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"decentralized-api/cosmosclient"
-	"decentralized-api/mlnodelink/mlnodeapi"
+	"decentralized-api/mlnode/client"
 
 	"github.com/productscience/inference/x/inference/types"
 	"github.com/stretchr/testify/mock"
@@ -19,14 +19,14 @@ const verdictValidateePublicKey = "02b463f7f42e5f4f1d2d0bb1c4b9f8d2c3b1a09c72fbc
 
 type recordedVerdict struct {
 	model   string
-	verdict mlnodeapi.ValidatedResultV2
+	verdict client.ValidatedResultV2
 }
 
 type fakeVerdictRecorder struct {
 	verdicts []recordedVerdict
 }
 
-func (f *fakeVerdictRecorder) RecordVerdict(model string, verdict mlnodeapi.ValidatedResultV2) {
+func (f *fakeVerdictRecorder) RecordVerdict(model string, verdict client.ValidatedResultV2) {
 	f.verdicts = append(f.verdicts, recordedVerdict{model: model, verdict: verdict})
 }
 

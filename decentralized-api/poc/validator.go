@@ -16,8 +16,8 @@ import (
 	"common/logging"
 	"decentralized-api/chainphase"
 	"decentralized-api/cosmosclient"
-	"decentralized-api/mlnodelink"
-	"decentralized-api/mlnodelink/mlnodeapi"
+	"decentralized-api/mlnode"
+	"decentralized-api/mlnode/client"
 	"decentralized-api/poc/artifacts"
 
 	"github.com/productscience/inference/x/inference/calculations"
@@ -40,8 +40,8 @@ type proofFetcher interface {
 
 // validationLink is the part of the ML node link that OffChainValidator uses.
 type validationLink interface {
-	ValidationExecutors(model string) []mlnodelink.NodeID
-	DispatchValidation(ctx context.Context, node mlnodelink.NodeID, job mlnodelink.ValidationJob) error
+	ValidationExecutors(model string) []mlnode.NodeID
+	DispatchValidation(ctx context.Context, node mlnode.NodeID, job mlnode.ValidationJob) error
 }
 
 // OffChainValidator handles off-chain PoC validation using SMST proofs.
@@ -962,10 +962,10 @@ func (v *OffChainValidator) dispatchToMLNode(
 	pocParams *types.PocParams,
 ) validateResult {
 	// Convert verified artifacts to ML node format
-	artifacts := make([]mlnodeapi.ArtifactV2, len(work.verified))
+	artifacts := make([]client.ArtifactV2, len(work.verified))
 	nonces := make([]int64, len(work.verified))
 	for i, a := range work.verified {
-		artifacts[i] = mlnodeapi.ArtifactV2{
+		artifacts[i] = client.ArtifactV2{
 			Nonce:     int64(a.Nonce),
 			VectorB64: a.VectorB64,
 		}
@@ -973,7 +973,7 @@ func (v *OffChainValidator) dispatchToMLNode(
 	}
 
 	// IMPORTANT: Use pocStartBlockHash (not samplingBlockHash) to match generation seed
-	validationCallbackUrl := mlnodeapi.PoCCallbackURL(v.callbackUrl, pocParams.PocScheme, work.modelId)
+	validationCallbackUrl := client.PoCCallbackURL(v.callbackUrl, pocParams.PocScheme, work.modelId)
 	// Commits are gated on governance models, not on PoC params, so a model can
 	// legitimately be committed without a config here.
 	modelConfig, ok := pocParams.GetModelConfig(work.modelId)
@@ -999,7 +999,7 @@ func (v *OffChainValidator) dispatchToMLNode(
 		for i := range artifacts {
 			raw, _ := base64.StdEncoding.DecodeString(artifacts[i].VectorB64)
 			artifacts[i].VectorB64 = ""
-			artifacts[i].KPointsSteps = mlnodeapi.BytesToKSteps(raw)
+			artifacts[i].KPointsSteps = client.BytesToKSteps(raw)
 		}
 	}
 
@@ -1011,18 +1011,18 @@ func (v *OffChainValidator) dispatchToMLNode(
 		return validateAbstainRetry
 	}
 
-	validationReq := mlnodeapi.PoCGenerateRequestV2{
+	validationReq := client.PoCGenerateRequestV2{
 		BlockHash:   pocStartBlockHash, // Must match the hash used during generation
 		BlockHeight: pocHeight,
 		PublicKey:   work.pubKey,
 		NodeCount:   len(executors),
 		Nonces:      nonces,
-		Params:      mlnodeapi.PoCParamsForScheme(modelConfig.ModelId, seqLen, decodeSteps, scheme),
+		Params:      client.PoCParamsForScheme(modelConfig.ModelId, seqLen, decodeSteps, scheme),
 		URL:         validationCallbackUrl,
-		Validation: &mlnodeapi.ValidationV2{
+		Validation: &client.ValidationV2{
 			Artifacts: artifacts,
 		},
-		StatTest:       mlnodeapi.StatTestParamsFromChain(types.StatTestForScheme(scheme, modelConfig)),
+		StatTest:       client.StatTestParamsFromChain(types.StatTestForScheme(scheme, modelConfig)),
 		PocStrongerRng: pocParams.PocStrongerRngEnabled,
 	}
 
@@ -1030,8 +1030,8 @@ func (v *OffChainValidator) dispatchToMLNode(
 	node := executors[*nodeCounter%len(executors)]
 	*nodeCounter++
 
-	job := mlnodelink.ValidationJob{
-		Key:     mlnodelink.JobKey{Stage: pocHeight, Model: work.modelId, Validatee: work.pubKey},
+	job := mlnode.ValidationJob{
+		Key:     mlnode.JobKey{Stage: pocHeight, Model: work.modelId, Validatee: work.pubKey},
 		Request: validationReq,
 	}
 	err := v.link.DispatchValidation(ctx, node, job)

@@ -18,7 +18,7 @@ import (
 	"common/httpguard"
 	"common/logging"
 	"decentralized-api/cosmosclient"
-	"decentralized-api/mlnodelink/mlnodeapi"
+	"decentralized-api/mlnode/client"
 	"decentralized-api/poc/artifacts"
 
 	"github.com/productscience/inference/x/inference/types"
@@ -400,7 +400,7 @@ func verifyProofItem(rootHash []byte, count uint32, treeDepth uint32, participan
 		err = nil
 		if int64(len(vectorBytes)) != decodeSteps+1 {
 			err = fmt.Errorf("invalid trajectory length: got %d bytes, expected %d", len(vectorBytes), decodeSteps+1)
-		} else if packErr := mlnodeapi.ValidatePackedKSteps(vectorBytes); packErr != nil {
+		} else if packErr := client.ValidatePackedKSteps(vectorBytes); packErr != nil {
 			err = packErr
 		}
 	}

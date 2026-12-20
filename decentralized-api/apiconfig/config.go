@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"decentralized-api/mlnodelink"
+	"decentralized-api/mlnode"
 	"decentralized-api/poc/earlyshare"
 
 	"github.com/productscience/inference/x/inference/types"
@@ -408,7 +408,7 @@ func DefaultEarlyShareGuardConfig() EarlyShareGuardConfig {
 }
 
 // MLNodeLinkConfig holds the tunable thresholds of the ML node link.
-// Defaults live once in the mlnodelink package, which also owns the validation; see [MLNodeLinkConfig.LinkConfig].
+// Defaults live once in the mlnode package, which also owns the validation; see [MLNodeLinkConfig.LinkConfig].
 type MLNodeLinkConfig struct {
 	ProbeInterval            time.Duration `koanf:"probe_interval" json:"probe_interval"`
 	ControlTimeout           time.Duration `koanf:"control_timeout" json:"control_timeout"`
@@ -418,7 +418,7 @@ type MLNodeLinkConfig struct {
 
 // DefaultMLNodeLinkConfig returns the link defaults that pre-seed the config before koanf unmarshalling.
 func DefaultMLNodeLinkConfig() MLNodeLinkConfig {
-	d := mlnodelink.DefaultConfig()
+	d := mlnode.DefaultConfig()
 	return MLNodeLinkConfig{
 		ProbeInterval:            d.ProbeInterval,
 		ControlTimeout:           d.ControlTimeout,
@@ -428,8 +428,8 @@ func DefaultMLNodeLinkConfig() MLNodeLinkConfig {
 }
 
 // LinkConfig converts the keys to the link's config and rejects values the link cannot run with.
-func (c MLNodeLinkConfig) LinkConfig() (mlnodelink.Config, error) {
-	cfg := mlnodelink.Config{
+func (c MLNodeLinkConfig) LinkConfig() (mlnode.Config, error) {
+	cfg := mlnode.Config{
 		ProbeInterval:            c.ProbeInterval,
 		ControlTimeout:           c.ControlTimeout,
 		ServingTimeout:           c.ServingTimeout,

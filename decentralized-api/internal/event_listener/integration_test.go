@@ -2,8 +2,8 @@ package event_listener
 
 import (
 	"context"
-	"decentralized-api/mlnodelink"
-	"decentralized-api/mlnodelink/mlnodeapi"
+	"decentralized-api/mlnode"
+	"decentralized-api/mlnode/client"
 	"decentralized-api/participant"
 	"fmt"
 	"os"
@@ -312,7 +312,7 @@ func createIntegrationTestSetup(reconcilialtionConfig *MlNodeReconciliationConfi
 		PubKey:  "some-pub-key",
 	}
 	mockConfigManager := &apiconfig.ConfigManager{}
-	nodeBroker := broker.NewBroker(mockChainBridge, phaseTracker, &participantInfo, "http://localhost:8080/poc", link, mlnodeapi.NewTransports(), mockConfigManager)
+	nodeBroker := broker.NewBroker(mockChainBridge, phaseTracker, &participantInfo, "http://localhost:8080/poc", link, client.NewTransports(), mockConfigManager)
 
 	// Mock status function
 	mockStatusFunc := func() (*coretypes.ResultStatus, error) {
@@ -566,7 +566,7 @@ func (setup *IntegrationTestSetup) assertNode(nodeId string, assertion func(n br
 func (setup *IntegrationTestSetup) waitForHardwareStatus(t *testing.T, nodeId string, expected types.HardwareNodeStatus) {
 	t.Helper()
 	setup.Link.waitFor(t, nodeId+" to report "+expected.String(), func() bool {
-		status, ok := setup.Link.Status(mlnodelink.NodeID(nodeId))
+		status, ok := setup.Link.Status(mlnode.NodeID(nodeId))
 		return ok && status.HardwareStatus() == expected
 	})
 }
@@ -611,7 +611,7 @@ func TestInferenceReconciliation(t *testing.T) {
 	}
 
 	for _, id := range []string{"node-1", "node-2"} {
-		setup.Link.waitForModes(t, id, mlnodelink.ModeInference)
+		setup.Link.waitForModes(t, id, mlnode.ModeInference)
 		setup.waitForHardwareStatus(t, id, types.HardwareNodeStatus_INFERENCE)
 		setup.assertNode(id, func(n broker.NodeResponse) {
 			require.Equal(t, types.HardwareNodeStatus_INFERENCE, n.State.IntendedStatus)
@@ -639,13 +639,13 @@ func TestRegularPocScenario(t *testing.T) {
 	}
 	for _, id := range nodes {
 		setup.waitForHardwareStatus(t, id, types.HardwareNodeStatus_INFERENCE)
-		setup.Link.waitForModes(t, id, mlnodelink.ModeInference)
+		setup.Link.waitForModes(t, id, mlnode.ModeInference)
 	}
 
 	for i < setup.EpochParams.EpochLength {
 		require.NoError(t, setup.simulateBlock(i))
 		for _, id := range nodes {
-			require.Equal(t, []mlnodelink.Mode{mlnodelink.ModeInference}, setup.Link.modes(id), "PoC was stated early. i = %d", i)
+			require.Equal(t, []mlnode.Mode{mlnode.ModeInference}, setup.Link.modes(id), "PoC was stated early. i = %d", i)
 		}
 		i++
 	}
@@ -654,7 +654,7 @@ func TestRegularPocScenario(t *testing.T) {
 	require.NoError(t, setup.simulateBlock(i))
 
 	for _, id := range nodes {
-		setup.Link.waitForModes(t, id, mlnodelink.ModeInference, mlnodelink.ModePoCGenerate)
+		setup.Link.waitForModes(t, id, mlnode.ModeInference, mlnode.ModePoCGenerate)
 		setup.assertNode(id, func(n broker.NodeResponse) {
 			require.Equal(t, types.HardwareNodeStatus_POC, n.State.HardwareStatus())
 			require.Equal(t, types.HardwareNodeStatus_POC, n.State.IntendedStatus)
@@ -665,7 +665,7 @@ func TestRegularPocScenario(t *testing.T) {
 	for i < pocGenEnd {
 		require.NoError(t, setup.simulateBlock(i))
 		for _, id := range nodes {
-			require.Equal(t, []mlnodelink.Mode{mlnodelink.ModeInference, mlnodelink.ModePoCGenerate}, setup.Link.modes(id), "i = %d", i)
+			require.Equal(t, []mlnode.Mode{mlnode.ModeInference, mlnode.ModePoCGenerate}, setup.Link.modes(id), "i = %d", i)
 		}
 		i++
 	}
@@ -678,12 +678,12 @@ func TestRegularPocScenario(t *testing.T) {
 		i++
 	}
 	for _, id := range nodes {
-		setup.Link.waitForModes(t, id, mlnodelink.ModeInference, mlnodelink.ModePoCGenerate, mlnodelink.ModePoCValidate)
+		setup.Link.waitForModes(t, id, mlnode.ModeInference, mlnode.ModePoCGenerate, mlnode.ModePoCValidate)
 	}
 
 	require.NoError(t, setup.simulateBlock(i))
 	for _, id := range nodes {
-		setup.Link.waitForModes(t, id, mlnodelink.ModeInference, mlnodelink.ModePoCGenerate, mlnodelink.ModePoCValidate, mlnodelink.ModeInference)
+		setup.Link.waitForModes(t, id, mlnode.ModeInference, mlnode.ModePoCGenerate, mlnode.ModePoCValidate, mlnode.ModeInference)
 		setup.waitForHardwareStatus(t, id, types.HardwareNodeStatus_INFERENCE)
 		setup.assertNode(id, func(n broker.NodeResponse) {
 			assert.Equal(t, types.HardwareNodeStatus_INFERENCE, n.State.IntendedStatus)
@@ -712,7 +712,7 @@ func TestNodeUpdateSwitchesPocAddresses(t *testing.T) {
 		require.NoError(t, setup.simulateBlock(height))
 		height++
 	}
-	setup.Link.waitForModes(t, nodeID, mlnodelink.ModeInference)
+	setup.Link.waitForModes(t, nodeID, mlnode.ModeInference)
 
 	nodes, err := setup.NodeBroker.GetNodes()
 	require.NoError(t, err)
@@ -758,7 +758,7 @@ func TestNodeUpdateSwitchesPocAddresses(t *testing.T) {
 	newPocURL := fmt.Sprintf("http://%s:%d%s", updatedHost, updatedPocPort, originalNode.PoCSegment)
 	setup.Link.waitFor(t, "the PoC to be stated at the updated address", func() bool {
 		spec, ok := setup.Link.spec(nodeID)
-		return ok && spec.Desired.Mode == mlnodelink.ModePoCGenerate && spec.Endpoint.ControlURL == newPocURL
+		return ok && spec.Desired.Mode == mlnode.ModePoCGenerate && spec.Endpoint.ControlURL == newPocURL
 	})
 }
 
@@ -807,20 +807,20 @@ func TestNodeDisableScenario_Integration(t *testing.T) {
 		if ec.IsStartOfPocStage(i) {
 			setup.Link.waitFor(t, "node-2 to be stated for PoC", func() bool {
 				spec, ok := setup.Link.spec("node-2")
-				return ok && spec.Desired.Mode == mlnodelink.ModePoCGenerate
+				return ok && spec.Desired.Mode == mlnode.ModePoCGenerate
 			})
 		}
 		if ec.IsEndOfPoCValidationStage(i) {
 			setup.Link.waitFor(t, "node-2 to return to inference", func() bool {
 				spec, ok := setup.Link.spec("node-2")
-				return ok && spec.Desired.Mode == mlnodelink.ModeInference
+				return ok && spec.Desired.Mode == mlnode.ModeInference
 			})
 		}
 		i++
 	}
 
-	require.NotContains(t, setup.Link.modes("node-1"), mlnodelink.ModePoCGenerate, "disabled node-1 must not be stated for PoC")
-	require.Contains(t, setup.Link.modes("node-2"), mlnodelink.ModePoCGenerate, "enabled node-2 must be stated for PoC")
+	require.NotContains(t, setup.Link.modes("node-1"), mlnode.ModePoCGenerate, "disabled node-1 must not be stated for PoC")
+	require.Contains(t, setup.Link.modes("node-2"), mlnode.ModePoCGenerate, "enabled node-2 must be stated for PoC")
 	setup.assertNode("node-1", func(n broker.NodeResponse) {
 		require.Equal(t, types.HardwareNodeStatus_INFERENCE, n.State.HardwareStatus())
 	})
@@ -842,11 +842,11 @@ func TestNodeEnableScenario_Integration(t *testing.T) {
 	setup.transitionChainStateToNextEpoch(100)
 	require.NoError(t, setup.simulateBlock(100))
 
-	setup.Link.waitForModes(t, "node-2", mlnodelink.ModePoCGenerate)
+	setup.Link.waitForModes(t, "node-2", mlnode.ModePoCGenerate)
 	setup.assertNode("node-2", func(n broker.NodeResponse) {
 		require.Equal(t, types.HardwareNodeStatus_POC, n.State.HardwareStatus())
 	})
-	require.NotContains(t, setup.Link.modes("node-1"), mlnodelink.ModePoCGenerate, "disabled node-1 must not be stated for PoC")
+	require.NotContains(t, setup.Link.modes("node-1"), mlnode.ModePoCGenerate, "disabled node-1 must not be stated for PoC")
 	setup.assertNode("node-1", func(n broker.NodeResponse) {
 		require.Equal(t, types.HardwareNodeStatus_INFERENCE, n.State.HardwareStatus())
 	})
@@ -868,7 +868,7 @@ func TestNodeEnableScenario_Integration(t *testing.T) {
 	for _, id := range []string{"node-1", "node-2"} {
 		setup.Link.waitFor(t, id+" to be stated for PoC", func() bool {
 			spec, ok := setup.Link.spec(id)
-			return ok && spec.Desired.Mode == mlnodelink.ModePoCGenerate
+			return ok && spec.Desired.Mode == mlnode.ModePoCGenerate
 		})
 		setup.waitForHardwareStatus(t, id, types.HardwareNodeStatus_POC)
 	}
@@ -891,18 +891,18 @@ func TestFullEpochTransitionWithPocCommands_Integration(t *testing.T) {
 	setup.transitionChainStateToNextEpoch(100)
 	require.NoError(t, setup.simulateBlock(100))
 	for _, id := range nodes {
-		setup.Link.waitForModes(t, id, mlnodelink.ModePoCGenerate)
+		setup.Link.waitForModes(t, id, mlnode.ModePoCGenerate)
 	}
 
 	require.NoError(t, setup.simulateBlock(120))
 	require.NoError(t, setup.simulateBlock(122))
 	for _, id := range nodes {
-		setup.Link.waitForModes(t, id, mlnodelink.ModePoCGenerate, mlnodelink.ModePoCValidate)
+		setup.Link.waitForModes(t, id, mlnode.ModePoCGenerate, mlnode.ModePoCValidate)
 	}
 
 	require.NoError(t, setup.simulateBlock(132))
 	for _, id := range nodes {
-		setup.Link.waitForModes(t, id, mlnodelink.ModePoCGenerate, mlnodelink.ModePoCValidate, mlnodelink.ModeInference)
+		setup.Link.waitForModes(t, id, mlnode.ModePoCGenerate, mlnode.ModePoCValidate, mlnode.ModeInference)
 	}
 }
 
@@ -933,14 +933,14 @@ func TestPoCRetry(t *testing.T) {
 	i++
 
 	for _, id := range nodes {
-		setup.Link.waitForModes(t, id, mlnodelink.ModePoCGenerate)
+		setup.Link.waitForModes(t, id, mlnode.ModePoCGenerate)
 		setup.waitForHardwareStatus(t, id, types.HardwareNodeStatus_POC)
 	}
 
 	for i < params.EpochLength+params.GetEndOfPoCStage() {
 		require.NoError(t, setup.simulateBlock(i))
 		for _, id := range nodes {
-			require.Equal(t, []mlnodelink.Mode{mlnodelink.ModePoCGenerate}, setup.Link.modes(id), "i = %d", i)
+			require.Equal(t, []mlnode.Mode{mlnode.ModePoCGenerate}, setup.Link.modes(id), "i = %d", i)
 		}
 		i++
 	}

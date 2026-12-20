@@ -9,8 +9,8 @@ import (
 
 	"decentralized-api/apiconfig"
 	"decentralized-api/chainphase"
-	"decentralized-api/mlnodelink"
-	"decentralized-api/mlnodelink/mlnodeapi"
+	"decentralized-api/mlnode"
+	"decentralized-api/mlnode/client"
 
 	"github.com/productscience/inference/x/inference/types"
 )
@@ -19,13 +19,13 @@ import (
 const versionHealthTimeout = 2 * time.Second
 
 // nodeLink is what the broker uses of the ML node link: it states what each node should do and reads back what the nodes are doing.
-// See decentralized-api/mlnodelink/README.md.
+// See decentralized-api/mlnode/README.md.
 type nodeLink interface {
-	Upsert(spec mlnodelink.Spec)
-	Remove(node mlnodelink.NodeID)
-	Status(node mlnodelink.NodeID) (mlnodelink.Status, bool)
-	Admission(node mlnodelink.NodeID, desiredByBroker mlnodelink.Mode) mlnodelink.Admission
-	ReportOutcome(node mlnodelink.NodeID, outcome mlnodelink.Outcome)
+	Upsert(spec mlnode.Spec)
+	Remove(node mlnode.NodeID)
+	Status(node mlnode.NodeID) (mlnode.Status, bool)
+	Admission(node mlnode.NodeID, desiredByBroker mlnode.Mode) mlnode.Admission
+	ReportOutcome(node mlnode.NodeID, outcome mlnode.Outcome)
 }
 
 // linkSnapshot is the part of the link status the admin API shows.
@@ -37,19 +37,19 @@ type linkSnapshot struct {
 }
 
 // linkView derives the admin API fields from the link status; a node the link does not know is UNKNOWN and IDLE.
-func linkView(status *mlnodelink.Status) linkSnapshot {
+func linkView(status *mlnode.Status) linkSnapshot {
 	view := linkSnapshot{hardware: types.HardwareNodeStatus_UNKNOWN, poc: PocStatusIdle}
 	if status == nil {
 		return view
 	}
 	view.hardware = status.HardwareStatus()
 	view.version = status.Version
-	view.validationInference = status.ValidationInference == mlnodelink.CapabilityYes
+	view.validationInference = status.ValidationInference == mlnode.CapabilityYes
 	if status.Converged {
 		switch status.Desired {
-		case mlnodelink.ModePoCGenerate:
+		case mlnode.ModePoCGenerate:
 			view.poc = PocStatusGenerating
-		case mlnodelink.ModePoCValidate:
+		case mlnode.ModePoCValidate:
 			view.poc = PocStatusValidating
 		}
 	}
@@ -66,34 +66,34 @@ func (s NodeState) MLNodeVersion() string { return linkView(s.Link).version }
 func (s NodeState) ValidationInferenceCapable() bool { return linkView(s.Link).validationInference }
 
 // inferenceMode returns the mode the broker wants a node in when it may take inference requests, and whether the intent allows any.
-func inferenceMode(state NodeState) (mlnodelink.Mode, bool) {
+func inferenceMode(state NodeState) (mlnode.Mode, bool) {
 	switch {
 	case state.IntendedStatus == types.HardwareNodeStatus_INFERENCE:
-		return mlnodelink.ModeInference, true
+		return mlnode.ModeInference, true
 	case state.IntendedStatus == types.HardwareNodeStatus_POC && state.PocIntendedStatus == PocStatusValidating:
-		return mlnodelink.ModePoCValidate, true
+		return mlnode.ModePoCValidate, true
 	default:
-		return mlnodelink.ModeUnknown, false
+		return mlnode.ModeUnknown, false
 	}
 }
 
 // desiredModeOf maps the broker's intent to the mode the link converges the node to.
-func desiredModeOf(state NodeState) mlnodelink.Mode {
+func desiredModeOf(state NodeState) mlnode.Mode {
 	if mode, ok := inferenceMode(state); ok {
 		return mode
 	}
 	switch {
 	case state.IntendedStatus == types.HardwareNodeStatus_STOPPED:
-		return mlnodelink.ModeStopped
+		return mlnode.ModeStopped
 	case state.IntendedStatus == types.HardwareNodeStatus_POC && state.PocIntendedStatus == PocStatusGenerating:
-		return mlnodelink.ModePoCGenerate
+		return mlnode.ModePoCGenerate
 	default:
-		return mlnodelink.ModeUnknown
+		return mlnode.ModeUnknown
 	}
 }
 
-func endpointFor(node *Node, version string) mlnodeapi.Endpoint {
-	return mlnodeapi.Endpoint{ControlURL: node.PoCUrlWithVersion(version), ServingURL: node.InferenceUrlWithVersion(version)}
+func endpointFor(node *Node, version string) client.Endpoint {
+	return client.Endpoint{ControlURL: node.PoCUrlWithVersion(version), ServingURL: node.InferenceUrlWithVersion(version)}
 }
 
 // reconcile states every node's intent to the link; the link converges the ML nodes and keeps their health.
@@ -130,31 +130,31 @@ func (b *Broker) reconcile(epochState chainphase.EpochState) {
 
 // specFor builds the link spec of a node from the broker's intent; it returns false when the intent cannot be stated yet, which leaves the link on its previous spec.
 // A node whose deployment cannot be resolved and has none to keep is stated with no mode: the link probes it and does not act on it.
-func (b *Broker) specFor(node *NodeWithState, epochState chainphase.EpochState, params *pocParams, paramsErr error, version string) (mlnodelink.Spec, bool) {
+func (b *Broker) specFor(node *NodeWithState, epochState chainphase.EpochState, params *pocParams, paramsErr error, version string) (mlnode.Spec, bool) {
 	id := node.Node.Id
-	spec := mlnodelink.Spec{
-		Node:          mlnodelink.NodeID(id),
+	spec := mlnode.Spec{
+		Node:          mlnode.NodeID(id),
 		NodeNum:       node.Node.NodeNum,
 		Endpoint:      endpointFor(&node.Node, version),
 		MaxConcurrent: node.Node.MaxConcurrent,
-		Desired:       mlnodelink.Desired{Mode: desiredModeOf(node.State)},
+		Desired:       mlnode.Desired{Mode: desiredModeOf(node.State)},
 	}
 	switch spec.Desired.Mode {
-	case mlnodelink.ModeInference, mlnodelink.ModePoCValidate:
+	case mlnode.ModeInference, mlnode.ModePoCValidate:
 		deployment, err := b.deploymentFor(node)
 		if err != nil {
 			logging.Warn("Cannot resolve the model deployment; stating no mode for the node", types.Nodes, "node_id", id, "error", err)
-			spec.Desired.Mode = mlnodelink.ModeUnknown
+			spec.Desired.Mode = mlnode.ModeUnknown
 			break
 		}
 		spec.Desired.Deployment = deployment
-		if spec.Desired.Mode == mlnodelink.ModePoCValidate {
+		if spec.Desired.Mode == mlnode.ModePoCValidate {
 			spec.Desired.Stage = validationStage(epochState, params)
 		}
 		if _, known := b.link.Status(spec.Node); !known {
 			spec.AppliedFingerprint = b.appliedFingerprint(node, deployment)
 		}
-	case mlnodelink.ModePoCGenerate:
+	case mlnode.ModePoCGenerate:
 		start, ok := b.pocStartFor(node, epochState, params, paramsErr)
 		if !ok {
 			return spec, false
@@ -173,7 +173,7 @@ func validationStage(epochState chainphase.EpochState, params *pocParams) int64 
 }
 
 // deploymentFor resolves what vLLM should run on the node, falling back to the last deployment resolved when the chain cannot be read.
-func (b *Broker) deploymentFor(node *NodeWithState) (mlnodelink.Deployment, error) {
+func (b *Broker) deploymentFor(node *NodeWithState) (mlnode.Deployment, error) {
 	model, err := b.selectInferenceModel(node)
 	if err != nil {
 		b.mu.RLock()
@@ -182,10 +182,10 @@ func (b *Broker) deploymentFor(node *NodeWithState) (mlnodelink.Deployment, erro
 		if ok {
 			return last, nil
 		}
-		return mlnodelink.Deployment{}, err
+		return mlnode.Deployment{}, err
 	}
 	resolved := b.ResolveModelDeployment(*model, node.Node.Models[model.Id])
-	deployment := mlnodelink.Deployment{
+	deployment := mlnode.Deployment{
 		GovernanceID: resolved.GovernanceID,
 		LoadModel:    resolved.LoadModel,
 		LoadCommit:   resolved.LoadCommit,
@@ -232,7 +232,7 @@ const (
 
 // appliedFingerprint reads the fingerprint a previous run applied.
 // A node with no record is redeployed only when it has a model override, so a baseline node keeps serving; a stale record of a removed node or a record of another model is redeployed too.
-func (b *Broker) appliedFingerprint(node *NodeWithState, deployment mlnodelink.Deployment) string {
+func (b *Broker) appliedFingerprint(node *NodeWithState, deployment mlnode.Deployment) string {
 	nodeID := node.Node.Id
 	if b.configManager == nil {
 		return noAppliedFingerprint
@@ -276,7 +276,7 @@ func (b *Broker) registeredLocked(node *NodeWithState) bool {
 }
 
 // persistDeployedFingerprint stores the fingerprint the link applied so a restart of dapi can tell whether the deployment changed.
-func (b *Broker) persistDeployedFingerprint(nodeID string, spec mlnodelink.Spec) {
+func (b *Broker) persistDeployedFingerprint(nodeID string, spec mlnode.Spec) {
 	deployment := spec.Desired.Deployment
 	if b.configManager == nil || deployment.Fingerprint == noAppliedFingerprint {
 		return
@@ -297,7 +297,7 @@ func (b *Broker) persistDeployedFingerprint(nodeID string, spec mlnodelink.Spec)
 }
 
 // pocStartFor builds the PoC generation parameters of a node; it returns false when the node cannot start PoC yet.
-func (b *Broker) pocStartFor(node *NodeWithState, epochState chainphase.EpochState, params *pocParams, paramsErr error) (*mlnodelink.PoCStart, bool) {
+func (b *Broker) pocStartFor(node *NodeWithState, epochState chainphase.EpochState, params *pocParams, paramsErr error) (*mlnode.PoCStart, bool) {
 	id := node.Node.Id
 	if params == nil || params.startPoCBlockHeight <= 0 {
 		logging.Error("Cannot start PoC: missing PoC parameters", types.Nodes, "node_id", id, "error", paramsErr)
@@ -322,12 +322,12 @@ func (b *Broker) pocStartFor(node *NodeWithState, epochState chainphase.EpochSta
 		}
 	}
 	nodeNum := node.Node.NodeNum
-	callbackURL := mlnodeapi.PoCCallbackURL(b.callbackUrl, params.scheme, modelConfig.ModelId)
+	callbackURL := client.PoCCallbackURL(b.callbackUrl, params.scheme, modelConfig.ModelId)
 	if numbering.ModelNodeID != nil {
 		nodeNum = uint64(*numbering.ModelNodeID)
 		callbackURL += "/m"
 	}
-	return &mlnodelink.PoCStart{
+	return &mlnode.PoCStart{
 		BlockHeight: params.startPoCBlockHeight,
 		BlockHash:   params.startPoCBlockHash,
 		PublicKey:   b.participantInfo.GetPubKey(),
@@ -359,7 +359,7 @@ func (b *Broker) CheckVersionHealth(version string) map[string]VersionHealthRepo
 		group.Go(func() {
 			ctx, cancel := context.WithTimeout(context.Background(), versionHealthTimeout)
 			defer cancel()
-			_, err := mlnodeapi.New(endpointFor(&node, version), b.transports).State(ctx)
+			_, err := client.New(endpointFor(&node, version), b.transports).State(ctx)
 			report := VersionHealthReport{IsAlive: err == nil}
 			if err != nil {
 				report.Error = err.Error()

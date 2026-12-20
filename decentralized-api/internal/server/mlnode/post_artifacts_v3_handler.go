@@ -1,7 +1,7 @@
 package mlnode
 
 import (
-	"decentralized-api/mlnodelink/mlnodeapi"
+	"decentralized-api/mlnode/client"
 	"fmt"
 	"github.com/labstack/echo/v4"
 	"github.com/productscience/inference/x/inference/types"
@@ -15,9 +15,9 @@ func (s *Server) postValidatedArtifactsV3(ctx echo.Context) error {
 	return s.postValidatedArtifacts(ctx, types.PocScheme_POC_SCHEME_DECODE)
 }
 
-func decodeArtifactVector(artifact mlnodeapi.ArtifactV2, steps int64) ([]byte, error) {
+func decodeArtifactVector(artifact client.ArtifactV2, steps int64) ([]byte, error) {
 	if int64(len(artifact.KPointsSteps)) != steps+1 {
 		return nil, fmt.Errorf("invalid decode trajectory length: expected %d", steps+1)
 	}
-	return mlnodeapi.KStepsToBytes(artifact.KPointsSteps)
+	return client.KStepsToBytes(artifact.KPointsSteps)
 }

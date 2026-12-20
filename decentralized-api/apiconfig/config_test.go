@@ -5,7 +5,7 @@ import (
 	"common/logging"
 	"context"
 	"decentralized-api/apiconfig"
-	"decentralized-api/mlnodelink"
+	"decentralized-api/mlnode"
 	"errors"
 	"os"
 	"path/filepath"
@@ -71,7 +71,7 @@ func TestEarlyShareGuardDefaults(t *testing.T) {
 
 // Test flow:
 // 1. Load the config from yaml with no mlnode_link keys and no environment overrides.
-// 2. Assert the link keys equal the mlnodelink defaults and convert to a valid link config.
+// 2. Assert the link keys equal the mlnode defaults and convert to a valid link config.
 func TestMLNodeLinkDefaults(t *testing.T) {
 	m := &apiconfig.ConfigManager{KoanProvider: rawbytes.Provider([]byte(testYaml))}
 	require.NoError(t, m.Load())
@@ -81,7 +81,7 @@ func TestMLNodeLinkDefaults(t *testing.T) {
 	require.Equal(t, apiconfig.DefaultMLNodeLinkConfig(), got)
 	linkConfig, err := got.LinkConfig()
 	require.NoError(t, err)
-	require.Equal(t, mlnodelink.DefaultConfig(), linkConfig)
+	require.Equal(t, mlnode.DefaultConfig(), linkConfig)
 }
 
 // Test flow:
@@ -98,7 +98,7 @@ func TestMLNodeLinkEnvOverrides(t *testing.T) {
 	linkConfig, err := m.GetMLNodeLinkConfig().LinkConfig()
 
 	require.NoError(t, err)
-	require.Equal(t, mlnodelink.Config{ProbeInterval: 8 * time.Second, ControlTimeout: 2 * time.Second, ServingTimeout: 4 * time.Second, ValidationInferenceShare: 0.5}, linkConfig)
+	require.Equal(t, mlnode.Config{ProbeInterval: 8 * time.Second, ControlTimeout: 2 * time.Second, ServingTimeout: 4 * time.Second, ValidationInferenceShare: 0.5}, linkConfig)
 }
 
 // Test flow:

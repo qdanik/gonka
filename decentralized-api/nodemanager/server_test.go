@@ -7,7 +7,7 @@ import (
 
 	"common/nodemanager/gen"
 	"decentralized-api/broker"
-	"decentralized-api/mlnodelink"
+	"decentralized-api/mlnode"
 
 	"github.com/productscience/inference/x/inference/types"
 	"github.com/stretchr/testify/require"
@@ -108,12 +108,12 @@ func TestReleaseMLNode_TransportError(t *testing.T) {
 func TestReleaseMLNode_OutcomeKinds(t *testing.T) {
 	cases := []struct {
 		outcome gen.ReleaseOutcome
-		want    mlnodelink.OutcomeKind
+		want    mlnode.OutcomeKind
 	}{
-		{gen.ReleaseOutcome_SUCCESS, mlnodelink.OutcomeSuccess},
-		{gen.ReleaseOutcome_TRANSPORT_ERROR, mlnodelink.OutcomeTransportError},
-		{gen.ReleaseOutcome_TIMEOUT, mlnodelink.OutcomeTimeout},
-		{gen.ReleaseOutcome_APPLICATION_ERROR, mlnodelink.OutcomeClientError},
+		{gen.ReleaseOutcome_SUCCESS, mlnode.OutcomeSuccess},
+		{gen.ReleaseOutcome_TRANSPORT_ERROR, mlnode.OutcomeTransportError},
+		{gen.ReleaseOutcome_TIMEOUT, mlnode.OutcomeTimeout},
+		{gen.ReleaseOutcome_APPLICATION_ERROR, mlnode.OutcomeClientError},
 	}
 	for _, tc := range cases {
 		t.Run(tc.outcome.String(), func(t *testing.T) {
@@ -167,7 +167,7 @@ func TestListNodeCapacity_MapsBrokerNodes(t *testing.T) {
 					},
 				},
 				State: broker.NodeState{
-					Link:      &mlnodelink.Status{Health: mlnodelink.HealthOK, Desired: mlnodelink.ModeInference},
+					Link:      &mlnode.Status{Health: mlnode.HealthOK, Desired: mlnode.ModeInference},
 					LockCount: 3,
 				},
 			}}, nil

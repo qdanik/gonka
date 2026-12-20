@@ -3,7 +3,7 @@ package broker
 import (
 	"testing"
 
-	"decentralized-api/mlnodelink"
+	"decentralized-api/mlnode"
 
 	"github.com/productscience/inference/x/inference/types"
 	"github.com/stretchr/testify/require"
@@ -17,10 +17,10 @@ func TestInitValidateStatesTheValidationModeToTheLink(t *testing.T) {
 	cases := []struct {
 		name            string
 		underChallenge  bool
-		wantPreservedAs mlnodelink.Mode
+		wantPreservedAs mlnode.Mode
 	}{
-		{"preserved node keeps inference", false, mlnodelink.ModeInference},
-		{"under challenge nothing is preserved", true, mlnodelink.ModePoCValidate},
+		{"preserved node keeps inference", false, mlnode.ModeInference},
+		{"under challenge nothing is preserved", true, mlnode.ModePoCValidate},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -41,7 +41,7 @@ func TestInitValidateStatesTheValidationModeToTheLink(t *testing.T) {
 			cmd.Execute(b)
 
 			require.Equal(t, tc.wantPreservedAs, desiredModeOf(preserved.State))
-			require.Equal(t, mlnodelink.ModePoCValidate, desiredModeOf(other.State))
+			require.Equal(t, mlnode.ModePoCValidate, desiredModeOf(other.State))
 		})
 	}
 }
@@ -53,7 +53,7 @@ func TestInitValidateStatesTheValidationModeToTheLink(t *testing.T) {
 func TestValidatingNodeIsCappedAndRankedBehindNormalNodes(t *testing.T) {
 	const admissionCap = 1
 	link := newFakeLink()
-	link.setAdmission(routingNode, mlnodelink.Admission{Routable: true, MaxConcurrent: admissionCap, Rank: mlnodelink.RankValidating})
+	link.setAdmission(routingNode, mlnode.Admission{Routable: true, MaxConcurrent: admissionCap, Rank: mlnode.RankValidating})
 	b := &Broker{link: link}
 
 	idle := routingTestNode(types.HardwareNodeStatus_POC, PocStatusValidating, 0)
@@ -63,6 +63,6 @@ func TestValidatingNodeIsCappedAndRankedBehindNormalNodes(t *testing.T) {
 
 	require.True(t, availableIdle, reasonIdle)
 	require.False(t, availableAtCap)
-	require.True(t, lessBusy(mlnodelink.RankNormal, 3, mlnodelink.RankValidating, 3))
-	require.False(t, lessBusy(mlnodelink.RankValidating, 3, mlnodelink.RankNormal, 3))
+	require.True(t, lessBusy(mlnode.RankNormal, 3, mlnode.RankValidating, 3))
+	require.False(t, lessBusy(mlnode.RankValidating, 3, mlnode.RankNormal, 3))
 }

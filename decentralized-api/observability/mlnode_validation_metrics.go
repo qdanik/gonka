@@ -14,7 +14,7 @@ var (
 func initMLNodeValidationMetrics() {
 	mlnodeValidationOnce.Do(func() {
 		mlnodeValidationOutstanding = prometheus.NewGaugeVec(prometheus.GaugeOpts{
-			Name: "mlnodelink_validation_outstanding",
+			Name: "mlnode_validation_outstanding",
 			Help: "Validation jobs dispatched to an ML node and not yet answered or expired.",
 		}, []string{"node_id"})
 		prometheus.MustRegister(mlnodeValidationOutstanding)

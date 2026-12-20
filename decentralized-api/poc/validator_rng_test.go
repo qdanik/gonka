@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"decentralized-api/cosmosclient"
-	"decentralized-api/mlnodelink"
-	"decentralized-api/mlnodelink/mlnodeapi"
+	"decentralized-api/mlnode"
+	"decentralized-api/mlnode/client"
 	"decentralized-api/poc/earlyshare"
 
 	"github.com/productscience/inference/x/inference/types"
@@ -66,24 +66,24 @@ func (f *cancellingProofFetcher) FetchAndVerifyProofsByNonce(_ context.Context, 
 
 // stubLink implements validationLink for tests: it lists executors per model and records the dispatched jobs.
 type stubLink struct {
-	executors     map[string][]mlnodelink.NodeID
+	executors     map[string][]mlnode.NodeID
 	dispatchError error
 
 	mutex           sync.Mutex
-	jobs            []mlnodelink.ValidationJob
-	dispatchedTo    []mlnodelink.NodeID
+	jobs            []mlnode.ValidationJob
+	dispatchedTo    []mlnode.NodeID
 	executorQueries int
 	queriedModels   []string
 }
 
-const stubExecutor mlnodelink.NodeID = "node-1"
+const stubExecutor mlnode.NodeID = "node-1"
 
 // linkWithExecutors returns a link that lists the given nodes as executors of model.
-func linkWithExecutors(model string, nodes ...mlnodelink.NodeID) *stubLink {
-	return &stubLink{executors: map[string][]mlnodelink.NodeID{model: nodes}}
+func linkWithExecutors(model string, nodes ...mlnode.NodeID) *stubLink {
+	return &stubLink{executors: map[string][]mlnode.NodeID{model: nodes}}
 }
 
-func (s *stubLink) ValidationExecutors(model string) []mlnodelink.NodeID {
+func (s *stubLink) ValidationExecutors(model string) []mlnode.NodeID {
 	s.mutex.Lock()
 	defer s.mutex.Unlock()
 	s.executorQueries++
@@ -91,7 +91,7 @@ func (s *stubLink) ValidationExecutors(model string) []mlnodelink.NodeID {
 	return s.executors[model]
 }
 
-func (s *stubLink) DispatchValidation(_ context.Context, node mlnodelink.NodeID, job mlnodelink.ValidationJob) error {
+func (s *stubLink) DispatchValidation(_ context.Context, node mlnode.NodeID, job mlnode.ValidationJob) error {
 	s.mutex.Lock()
 	defer s.mutex.Unlock()
 	if s.dispatchError != nil {
@@ -118,7 +118,7 @@ func instantAfter(time.Duration) <-chan time.Time {
 
 // runValidateParticipant is a helper that runs validateParticipant with fixed
 // test fixtures and returns the captured GenerateV2 request.
-func runValidateParticipant(t *testing.T, pocParams *types.PocParams, artifact VerifiedArtifact) *mlnodeapi.PoCGenerateRequestV2 {
+func runValidateParticipant(t *testing.T, pocParams *types.PocParams, artifact VerifiedArtifact) *client.PoCGenerateRequestV2 {
 	t.Helper()
 	link := linkWithExecutors("test-model", stubExecutor)
 
@@ -153,7 +153,7 @@ func runValidateParticipant(t *testing.T, pocParams *types.PocParams, artifact V
 	require.Equal(t, validateDispatched, result)
 
 	require.Len(t, link.jobs, 1, "the validation job should be dispatched once")
-	require.Equal(t, mlnodelink.JobKey{Stage: 1000, Model: "test-model", Validatee: "testpubkey"}, link.jobs[0].Key)
+	require.Equal(t, mlnode.JobKey{Stage: 1000, Model: "test-model", Validatee: "testpubkey"}, link.jobs[0].Key)
 	return &link.jobs[0].Request
 }
 

@@ -6,7 +6,7 @@ import (
 	"decentralized-api/apiconfig"
 	"decentralized-api/broker"
 	"decentralized-api/chainphase"
-	"decentralized-api/mlnodelink/mlnodeapi"
+	"decentralized-api/mlnode/client"
 	"errors"
 	"fmt"
 	"sort"
@@ -39,7 +39,7 @@ type MLNodeBackgroundManager struct {
 	configManager NodesConfigManagerInterface
 	phaseTracker  PhaseTrackerInterface
 	broker        BrokerInterface
-	transports    *mlnodeapi.Transports
+	transports    *client.Transports
 	checkInterval time.Duration
 }
 
@@ -48,7 +48,7 @@ func NewMLNodeBackgroundManager(
 	configManager NodesConfigManagerInterface,
 	phaseTracker PhaseTrackerInterface,
 	broker BrokerInterface,
-	transports *mlnodeapi.Transports,
+	transports *client.Transports,
 	checkInterval time.Duration,
 ) *MLNodeBackgroundManager {
 	return &MLNodeBackgroundManager{
@@ -127,7 +127,7 @@ func (m *MLNodeBackgroundManager) checkNodeModels(node apiconfig.InferenceNodeCo
 	version := m.configManager.GetCurrentNodeVersion()
 	pocUrl := getPoCUrlWithVersion(node, version)
 	inferenceUrl := getInferenceUrlWithVersion(node, version)
-	client := mlnodeapi.New(mlnodeapi.Endpoint{ControlURL: pocUrl, ServingURL: inferenceUrl}, m.transports)
+	api := client.New(client.Endpoint{ControlURL: pocUrl, ServingURL: inferenceUrl}, m.transports)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -135,7 +135,7 @@ func (m *MLNodeBackgroundManager) checkNodeModels(node apiconfig.InferenceNodeCo
 	endpointAvailable := true
 
 	for modelId, modelConfig := range node.Models {
-		model := mlnodeapi.Model{
+		model := client.Model{
 			HfRepo:   modelId,
 			HfCommit: nil, // nil = latest
 		}
@@ -147,9 +147,9 @@ func (m *MLNodeBackgroundManager) checkNodeModels(node apiconfig.InferenceNodeCo
 			}
 		}
 
-		statusResp, err := client.CheckModelStatus(ctx, model)
+		statusResp, err := api.CheckModelStatus(ctx, model)
 		if err != nil {
-			if errors.Is(err, mlnodeapi.ErrNotImplemented) {
+			if errors.Is(err, client.ErrNotImplemented) {
 				if endpointAvailable {
 					logging.Info("Model pre-download endpoint not available",
 						types.System,
@@ -169,14 +169,14 @@ func (m *MLNodeBackgroundManager) checkNodeModels(node apiconfig.InferenceNodeCo
 		}
 
 		switch statusResp.Status {
-		case mlnodeapi.ModelStatusNotFound, mlnodeapi.ModelStatusPartial:
+		case client.ModelStatusNotFound, client.ModelStatusPartial:
 			logging.Info("Pre-downloading model",
 				types.System,
 				"governance_model", modelId,
 				"load_model", model.HfRepo,
 				"node_id", node.Id)
 
-			_, err := client.DownloadModel(ctx, model)
+			_, err := api.DownloadModel(ctx, model)
 			if err != nil {
 				logging.Warn("Failed to start model download",
 					types.System,
@@ -185,14 +185,14 @@ func (m *MLNodeBackgroundManager) checkNodeModels(node apiconfig.InferenceNodeCo
 					"error", err.Error())
 			}
 
-		case mlnodeapi.ModelStatusDownloading:
+		case client.ModelStatusDownloading:
 			logging.Debug("Model already downloading",
 				types.System,
 				"governance_model", modelId,
 				"load_model", model.HfRepo,
 				"node_id", node.Id)
 
-		case mlnodeapi.ModelStatusDownloaded:
+		case client.ModelStatusDownloaded:
 			logging.Debug("Model already downloaded",
 				types.System,
 				"governance_model", modelId,
@@ -254,7 +254,7 @@ func (m *MLNodeBackgroundManager) checkAndUpdateGPUs(ctx context.Context) {
 
 		hardware, err := m.fetchNodeGPUHardware(ctx, node)
 		if err != nil {
-			if errors.Is(err, mlnodeapi.ErrNotImplemented) {
+			if errors.Is(err, client.ErrNotImplemented) {
 				logging.Info("GPU endpoint not available for node", types.Nodes, "node_id", node.Id)
 			} else {
 				logging.Warn("Failed to fetch GPU info for node", types.Nodes, "node_id", node.Id, "error", err.Error())
@@ -300,12 +300,12 @@ func (m *MLNodeBackgroundManager) fetchNodeGPUHardware(ctx context.Context, node
 	version := m.configManager.GetCurrentNodeVersion()
 	pocUrl := getPoCUrlWithVersion(*node, version)
 	inferenceUrl := getInferenceUrlWithVersion(*node, version)
-	client := mlnodeapi.New(mlnodeapi.Endpoint{ControlURL: pocUrl, ServingURL: inferenceUrl}, m.transports)
+	api := client.New(client.Endpoint{ControlURL: pocUrl, ServingURL: inferenceUrl}, m.transports)
 
 	timeoutCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
-	resp, err := client.GetGPUDevices(timeoutCtx)
+	resp, err := api.GetGPUDevices(timeoutCtx)
 	if err != nil {
 		return nil, err
 	}
@@ -314,7 +314,7 @@ func (m *MLNodeBackgroundManager) fetchNodeGPUHardware(ctx context.Context, node
 }
 
 // transformGPUDevicesToHardware groups GPUs by type and memory, returns Hardware list
-func transformGPUDevicesToHardware(devices []mlnodeapi.GPUDevice) []apiconfig.Hardware {
+func transformGPUDevicesToHardware(devices []client.GPUDevice) []apiconfig.Hardware {
 	groupCounts := make(map[string]uint32)
 
 	for _, device := range devices {

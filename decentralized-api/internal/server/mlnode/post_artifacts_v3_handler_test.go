@@ -1,7 +1,7 @@
 package mlnode
 
 import (
-	"decentralized-api/mlnodelink/mlnodeapi"
+	"decentralized-api/mlnode/client"
 	"github.com/stretchr/testify/require"
 	"testing"
 )
@@ -19,7 +19,7 @@ func TestDecodeArtifactVector(t *testing.T) {
 		{"overflow", []int{0, 16, 2}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			vector, err := decodeArtifactVector(mlnodeapi.ArtifactV2{KPointsSteps: tc.points}, 2)
+			vector, err := decodeArtifactVector(client.ArtifactV2{KPointsSteps: tc.points}, 2)
 			if tc.valid {
 				require.NoError(t, err)
 				require.Equal(t, []byte{0, 15, 1}, vector)

@@ -5,7 +5,7 @@ import (
 	"decentralized-api/broker"
 	cosmos_client "decentralized-api/cosmosclient"
 	"decentralized-api/internal/server/middleware"
-	"decentralized-api/mlnodelink/mlnodeapi"
+	"decentralized-api/mlnode/client"
 	"decentralized-api/observability"
 	"decentralized-api/poc/artifacts"
 	"net/http"
@@ -25,7 +25,7 @@ type Server struct {
 
 // verdictRecorder releases the validation job a verdict callback answers.
 type verdictRecorder interface {
-	RecordVerdict(model string, verdict mlnodeapi.ValidatedResultV2)
+	RecordVerdict(model string, verdict client.ValidatedResultV2)
 }
 
 // ServerOption configures optional Server dependencies.

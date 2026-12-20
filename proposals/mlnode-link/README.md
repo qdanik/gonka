@@ -1,6 +1,6 @@
 # dapi to ML node link
 
-Package `decentralized-api/mlnodelink` owns every exchange between dapi and its ML nodes: the HTTP client, probing, a per-node health verdict, actuation (stop, inference up, PoC start, stop, restart), the validation ledger, and the admission rule routing asks before it sends inference to a node. This document is the design the package follows. The package is added in steps; steps 1 and 2 (the client and the core) are not yet wired into the broker.
+Package `decentralized-api/mlnode` owns every exchange between dapi and its ML nodes: the HTTP client, probing, a per-node health verdict, actuation (stop, inference up, PoC start, stop, restart), the validation ledger, and the admission rule routing asks before it sends inference to a node. This document is the design the package follows. The package is added in steps; steps 1 and 2 (the client and the core) are not yet wired into the broker.
 
 ## Why
 
@@ -22,7 +22,7 @@ A control probe reads `poc_status` and `inference_healthy` from `/api/v1/state`.
 
 A node that is OK and had a real request succeed within `ProbeInterval` skips its serving probe while vLLM should serve, because the outcomes are the evidence. A serving probe still runs at least once per error window, because a request can succeed while `/health` fails. Every other health keeps probing, and probing resumes once the traffic stops.
 
-Pure files hold no state and start no goroutines: `errorwindow.go` and `verdict.go` take `now time.Time` as an argument, `admission.go` and `planner.go` need no time. `restarts.go` and `validation.go` are mutex-guarded trackers that take the time as an argument and read no clock. `node.go` runs two probe loops per node, control and serving, so a hung `/health` never delays the control probe. Four entry points of a node, all under its mutex, are probe and traffic evidence, a refresh, a new spec and an action result; each updates the verdict, publishes the status and plans the next action. `mlnodeapi` is the HTTP client, `mlnodetest` an in-memory fake ML node.
+Pure files hold no state and start no goroutines: `errorwindow.go` and `verdict.go` take `now time.Time` as an argument, `admission.go` and `planner.go` need no time. `restarts.go` and `validation.go` are mutex-guarded trackers that take the time as an argument and read no clock. `node.go` runs two probe loops per node, control and serving, so a hung `/health` never delays the control probe. Four entry points of a node, all under its mutex, are probe and traffic evidence, a refresh, a new spec and an action result; each updates the verdict, publishes the status and plans the next action. `client` is the HTTP client, `mlnodetest` an in-memory fake ML node.
 
 ## Node health verdict
 
@@ -132,11 +132,11 @@ Keys of the `mlnode_link` section of the dapi config (`apiconfig`), also read fr
 
 ## Migration steps
 
-1. HTTP client: `mlnodelink/mlnodeapi` and `mlnodelink/mlnodetest`. Pure addition.
+1. HTTP client: `mlnode/client` and `mlnode/mlnodetest`. Pure addition.
 2. Core: verdict, error window, admission, planner, restarts, ledger, node loop, facade. Not wired into the broker.
 3. Health and control switch: wire the broker, routing, inference outcomes and version handling to the link, and delete the old polling, reconciler and client.
 4. Validation with concurrent inference: dispatch and verdicts through the link, the admission cap, executor selection, capability freshness.
-5. Event stream: an ML node endpoint, `mlnodeapi.Events`, a stream reader. Old images keep polling.
+5. Event stream: an ML node endpoint, `client.Events`, a stream reader. Old images keep polling.
 
 There is no runtime switch back to the old code.
 
