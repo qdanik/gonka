@@ -26,6 +26,9 @@ import (
 	"devshard/types"
 )
 
+// retryAfterOverflowingInt64Nanos is a Retry-After in seconds whose nanosecond product wraps int64.
+const retryAfterOverflowingInt64Nanos = "20211507185753197"
+
 func TestFetchSignedPayloads_RPCWhenOptedIn(t *testing.T) {
 	httpguard.SetAllowPrivate(true)
 	var httpHit, rpcHit atomic.Bool
@@ -252,6 +255,7 @@ func TestPayloadRateLimitWait(t *testing.T) {
 	require.Equal(t, 30*time.Second, payloadRateLimitWait(withRetryAfter("1")))
 	require.Equal(t, 45*time.Second, payloadRateLimitWait(withRetryAfter("45")))
 	require.Equal(t, 60*time.Second, payloadRateLimitWait(withRetryAfter("600")))
+	require.Equal(t, 60*time.Second, payloadRateLimitWait(withRetryAfter(retryAfterOverflowingInt64Nanos)))
 
 	lookup := connect.NewError(connect.CodeResourceExhausted, errors.New("too many escrow lookups"))
 	lookup.Meta().Set(transport.HeaderDevshardError, transport.DevshardErrorEscrowLookupLimited)

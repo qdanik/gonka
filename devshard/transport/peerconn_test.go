@@ -673,6 +673,9 @@ func TestRPCRetry_RetryAfterFitsBudget(t *testing.T) {
 	require.GreaterOrEqual(t, time.Since(start), time.Second)
 }
 
+// hugeRetryAfterSeconds is a Retry-After whose nanosecond product wraps int64.
+const hugeRetryAfterSeconds = "20211507185753197"
+
 func TestConnectRetryAfter(t *testing.T) {
 	require.Zero(t, connectRetryAfter(errors.New("plain")))
 	ce := connect.NewError(connect.CodeResourceExhausted, errors.New("rate limit exceeded"))
@@ -683,6 +686,23 @@ func TestConnectRetryAfter(t *testing.T) {
 	ce.Meta().Set("Retry-After", when.Format(http.TimeFormat))
 	got := connectRetryAfter(ce)
 	require.InDelta(t, float64(30*time.Second), float64(got), float64(2*time.Second))
+	ce.Meta().Set("Retry-After", hugeRetryAfterSeconds)
+	require.GreaterOrEqual(t, connectRetryAfter(ce), time.Hour, "a huge delta-seconds value must not wrap")
+}
+
+// Test flow:
+// 1. rpcRetry calls a function that always fails resource_exhausted with a Retry-After of 20211507185753197 seconds.
+// 2. The wait is beyond the retry budget, so rpcRetry returns the error after one call instead of retrying a wrapped short wait.
+func TestRPCRetry_HugeRetryAfterFailsFast(t *testing.T) {
+	var n atomic.Int32
+	err := rpcRetry(context.Background(), func() error {
+		n.Add(1)
+		ce := connect.NewError(connect.CodeResourceExhausted, errors.New("rate limit exceeded"))
+		ce.Meta().Set("Retry-After", hugeRetryAfterSeconds)
+		return ce
+	})
+	require.Error(t, err)
+	require.Equal(t, int32(1), n.Load(), "a Retry-After beyond the budget is returned, not retried")
 }
 
 func TestRPCRetry_MessageTooLargeFailsFast(t *testing.T) {
