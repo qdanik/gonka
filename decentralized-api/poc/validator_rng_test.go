@@ -3,18 +3,15 @@ package poc
 import (
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"sync"
 	"testing"
 	"time"
 
-	"decentralized-api/broker"
 	"decentralized-api/cosmosclient"
+	"decentralized-api/mlnodelink"
 	"decentralized-api/mlnodelink/mlnodeapi"
-	"decentralized-api/mlnodelink/mlnodetest"
 	"decentralized-api/poc/earlyshare"
 
 	"github.com/productscience/inference/x/inference/types"
@@ -67,60 +64,67 @@ func (f *cancellingProofFetcher) FetchAndVerifyProofsByNonce(_ context.Context, 
 	return nil, f.err
 }
 
-// stubNodeBroker implements nodeBrokerFacade for tests.
-type stubNodeBroker struct {
-	client *mlnodeapi.Client
+// stubLink implements validationLink for tests: it lists executors per model and records the dispatched jobs.
+type stubLink struct {
+	executors     map[string][]mlnodelink.NodeID
+	dispatchError error
+
+	mutex           sync.Mutex
+	jobs            []mlnodelink.ValidationJob
+	dispatchedTo    []mlnodelink.NodeID
+	executorQueries int
+	queriedModels   []string
 }
 
-const (
-	testMLNodeControlURL = "http://ml-node.test"
-	testGeneratePath     = "/api/v1/inference/pow/generate"
-)
+const stubExecutor mlnodelink.NodeID = "node-1"
 
-func newFakeMLNodeClient(generateStatus int) (*mlnodeapi.Client, *mlnodetest.Fake) {
-	fake := mlnodetest.New()
-	fake.Script(http.MethodPost, testMLNodeControlURL+testGeneratePath, mlnodetest.Reply{Status: generateStatus, Body: `{"status":"queued"}`})
-	return mlnodeapi.New(mlnodeapi.Endpoint{ControlURL: testMLNodeControlURL, ServingURL: testMLNodeControlURL}, fake.Transports()), fake
+// linkWithExecutors returns a link that lists the given nodes as executors of model.
+func linkWithExecutors(model string, nodes ...mlnodelink.NodeID) *stubLink {
+	return &stubLink{executors: map[string][]mlnodelink.NodeID{model: nodes}}
 }
 
-func okGenerateClient() *mlnodeapi.Client {
-	client, _ := newFakeMLNodeClient(http.StatusOK)
-	return client
+func (s *stubLink) ValidationExecutors(model string) []mlnodelink.NodeID {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+	s.executorQueries++
+	s.queriedModels = append(s.queriedModels, model)
+	return s.executors[model]
 }
 
-func failingGenerateClient() *mlnodeapi.Client {
-	client, _ := newFakeMLNodeClient(http.StatusServiceUnavailable)
-	return client
+func (s *stubLink) DispatchValidation(_ context.Context, node mlnodelink.NodeID, job mlnodelink.ValidationJob) error {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+	if s.dispatchError != nil {
+		return s.dispatchError
+	}
+	s.jobs = append(s.jobs, job)
+	s.dispatchedTo = append(s.dispatchedTo, node)
+	return nil
 }
 
-func (s *stubNodeBroker) NewNodeClient(_ *broker.Node) *mlnodeapi.Client {
-	return s.client
+// failingDispatchLink returns a link with an executor whose dispatch always fails.
+func failingDispatchLink() *stubLink {
+	link := linkWithExecutors("test-model", stubExecutor)
+	link.dispatchError = errors.New("ML node unavailable")
+	return link
 }
 
-func (s *stubNodeBroker) GetNodes() ([]broker.NodeResponse, error) {
-	return nil, nil
+// instantAfter is an injected clock whose delays have already passed.
+func instantAfter(time.Duration) <-chan time.Time {
+	fired := make(chan time.Time, 1)
+	fired <- time.Time{}
+	return fired
 }
 
 // runValidateParticipant is a helper that runs validateParticipant with fixed
 // test fixtures and returns the captured GenerateV2 request.
 func runValidateParticipant(t *testing.T, pocParams *types.PocParams, artifact VerifiedArtifact) *mlnodeapi.PoCGenerateRequestV2 {
 	t.Helper()
-	client, fake := newFakeMLNodeClient(http.StatusOK)
+	link := linkWithExecutors("test-model", stubExecutor)
 
 	v := &OffChainValidator{
-		nodeBroker:  &stubNodeBroker{client: client},
+		link:        link,
 		callbackUrl: "http://callback",
-	}
-
-	testNode := broker.NodeResponse{
-		Node: broker.Node{
-			Host:    "127.0.0.1",
-			PoCPort: 8080,
-			NodeNum: 1,
-			Models: map[string]broker.ModelArgs{
-				"test-model": {},
-			},
-		},
 	}
 
 	// Stub returns one artifact; nonce=1, count=100 -> porosity=0.01, well below threshold.
@@ -140,7 +144,7 @@ func runValidateParticipant(t *testing.T, pocParams *types.PocParams, artifact V
 	result := v.validateParticipant(
 		context.Background(),
 		0, &work, stub,
-		[]broker.NodeResponse{testNode}, &nodeCounter,
+		&nodeCounter,
 		1000, "sampling-hash", "start-hash",
 		pocParams, 1,
 		nil,
@@ -148,14 +152,9 @@ func runValidateParticipant(t *testing.T, pocParams *types.PocParams, artifact V
 
 	require.Equal(t, validateDispatched, result)
 
-	require.Equal(t, 1, fake.Count(http.MethodPost, testMLNodeControlURL+testGeneratePath), "PoC generate should be called once")
-	var req mlnodeapi.PoCGenerateRequestV2
-	for _, recorded := range fake.Requests() {
-		if recorded.Path == testGeneratePath {
-			require.NoError(t, json.Unmarshal([]byte(recorded.Body), &req))
-		}
-	}
-	return &req
+	require.Len(t, link.jobs, 1, "the validation job should be dispatched once")
+	require.Equal(t, mlnodelink.JobKey{Stage: 1000, Model: "test-model", Validatee: "testpubkey"}, link.jobs[0].Key)
+	return &link.jobs[0].Request
 }
 
 // TestValidateParticipant_StrongerRngPropagated asserts that PocStrongerRng from
@@ -243,6 +242,7 @@ func TestWorkerReportsInvalidAfterRetryExhaustion(t *testing.T) {
 
 	v := &OffChainValidator{
 		recorder: recorder,
+		after:    instantAfter,
 		config: ValidationConfig{
 			MaxRetries:   1,
 			RetryBackoff: time.Millisecond,
@@ -255,17 +255,6 @@ func TestWorkerReportsInvalidAfterRetryExhaustion(t *testing.T) {
 		modelId: "test-model",
 		count:   100,
 		url:     "http://participant",
-	}
-
-	testNode := broker.NodeResponse{
-		Node: broker.Node{
-			Host:    "127.0.0.1",
-			PoCPort: 8080,
-			NodeNum: 1,
-			Models: map[string]broker.ModelArgs{
-				"test-model": {},
-			},
-		},
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -283,7 +272,6 @@ func TestWorkerReportsInvalidAfterRetryExhaustion(t *testing.T) {
 		0,
 		workChan,
 		&failingProofFetcher{err: errors.New("participant unavailable")},
-		[]broker.NodeResponse{testNode},
 		1000,
 		"sampling-hash",
 		"start-hash",
@@ -302,19 +290,6 @@ func TestWorkerReportsInvalidAfterRetryExhaustion(t *testing.T) {
 	require.Equal(t, 0, abstainCount)
 	require.Equal(t, 0, pendingCount)
 	recorder.AssertExpectations(t)
-}
-
-func nodeForModel(modelID string) broker.NodeResponse {
-	return broker.NodeResponse{
-		Node: broker.Node{
-			Host:    "127.0.0.1",
-			PoCPort: 8080,
-			NodeNum: 1,
-			Models: map[string]broker.ModelArgs{
-				modelID: {},
-			},
-		},
-	}
 }
 
 func testModelPocParams() *types.PocParams {
@@ -353,7 +328,6 @@ func runAbstainWorker(
 	t *testing.T,
 	v *OffChainValidator,
 	fetcher proofFetcher,
-	nodes []broker.NodeResponse,
 ) (dispatchedCount, failCount, abstainCount, pendingCount int) {
 	t.Helper()
 
@@ -372,7 +346,6 @@ func runAbstainWorker(
 		0,
 		workChan,
 		fetcher,
-		nodes,
 		1000,
 		"sampling-hash",
 		"start-hash",
@@ -389,11 +362,11 @@ func runAbstainWorker(
 	return dispatchedCount, failCount, abstainCount, pendingCount
 }
 
-// TestValidateParticipantAbstainsWithoutModelExecutor covers the case where proofs
-// verify against the commit but this validator has no ML node for the model.
-func TestValidateParticipantAbstainsWithoutModelExecutor(t *testing.T) {
+// TestValidateParticipantRetriesWithoutModelExecutor covers the case where proofs
+// verify against the commit but the link lists no executor for the model yet.
+func TestValidateParticipantRetriesWithoutModelExecutor(t *testing.T) {
 	v := &OffChainValidator{
-		nodeBroker:  &stubNodeBroker{client: okGenerateClient()},
+		link:        &stubLink{},
 		callbackUrl: "http://callback",
 	}
 
@@ -402,13 +375,13 @@ func TestValidateParticipantAbstainsWithoutModelExecutor(t *testing.T) {
 	result := v.validateParticipant(
 		context.Background(),
 		0, &work, validArtifactFetcher(),
-		[]broker.NodeResponse{nodeForModel("other-model")}, &nodeCounter,
+		&nodeCounter,
 		1000, "sampling-hash", "start-hash",
 		testModelPocParams(), 1,
 		nil,
 	)
 
-	require.Equal(t, validateAbstain, result)
+	require.Equal(t, validateAbstainRetry, result)
 	require.True(t, work.checksPassed, "validatee checks passed, so they must be marked done")
 }
 
@@ -417,7 +390,8 @@ func TestWorkerAbstainsWithoutModelExecutor(t *testing.T) {
 
 	v := &OffChainValidator{
 		recorder:    recorder,
-		nodeBroker:  &stubNodeBroker{client: okGenerateClient()},
+		link:        &stubLink{},
+		after:       instantAfter,
 		callbackUrl: "http://callback",
 		config: ValidationConfig{
 			MaxRetries:   3,
@@ -426,7 +400,7 @@ func TestWorkerAbstainsWithoutModelExecutor(t *testing.T) {
 	}
 
 	dispatchedCount, failCount, abstainCount, pendingCount := runAbstainWorker(
-		t, v, validArtifactFetcher(), []broker.NodeResponse{nodeForModel("other-model")},
+		t, v, validArtifactFetcher(),
 	)
 
 	require.Equal(t, 0, dispatchedCount)
@@ -453,7 +427,8 @@ func TestWorkerReportsInvalidWhenProofsFailWithoutModelExecutor(t *testing.T) {
 
 	v := &OffChainValidator{
 		recorder:    recorder,
-		nodeBroker:  &stubNodeBroker{client: okGenerateClient()},
+		link:        &stubLink{},
+		after:       instantAfter,
 		callbackUrl: "http://callback",
 		config: ValidationConfig{
 			MaxRetries:   3,
@@ -464,7 +439,6 @@ func TestWorkerReportsInvalidWhenProofsFailWithoutModelExecutor(t *testing.T) {
 	dispatchedCount, failCount, abstainCount, pendingCount := runAbstainWorker(
 		t, v,
 		&failingProofFetcher{err: ErrProofVerificationFailed},
-		[]broker.NodeResponse{nodeForModel("other-model")},
 	)
 
 	require.Equal(t, 0, dispatchedCount)
@@ -479,7 +453,8 @@ func TestWorkerAbstainsWhenMLNodeRequestFails(t *testing.T) {
 
 	v := &OffChainValidator{
 		recorder:    recorder,
-		nodeBroker:  &stubNodeBroker{client: failingGenerateClient()},
+		link:        failingDispatchLink(),
+		after:       instantAfter,
 		callbackUrl: "http://callback",
 		config: ValidationConfig{
 			MaxRetries:   1,
@@ -488,7 +463,7 @@ func TestWorkerAbstainsWhenMLNodeRequestFails(t *testing.T) {
 	}
 
 	dispatchedCount, failCount, abstainCount, pendingCount := runAbstainWorker(
-		t, v, validArtifactFetcher(), []broker.NodeResponse{nodeForModel("test-model")},
+		t, v, validArtifactFetcher(),
 	)
 
 	require.Equal(t, 0, dispatchedCount)
@@ -503,7 +478,8 @@ func TestWorkerAbstainsWhenMLNodeRequestFails(t *testing.T) {
 // proves they did not.
 func TestValidateParticipantSkipsValidateeChecksOncePassed(t *testing.T) {
 	v := &OffChainValidator{
-		nodeBroker:  &stubNodeBroker{client: failingGenerateClient()},
+		link:        failingDispatchLink(),
+		after:       instantAfter,
 		callbackUrl: "http://callback",
 	}
 
@@ -515,7 +491,7 @@ func TestValidateParticipantSkipsValidateeChecksOncePassed(t *testing.T) {
 	result := v.validateParticipant(
 		context.Background(),
 		0, &work, &failingProofFetcher{err: ErrProofVerificationFailed},
-		[]broker.NodeResponse{nodeForModel("test-model")}, &nodeCounter,
+		&nodeCounter,
 		1000, "sampling-hash", "start-hash",
 		testModelPocParams(), 1,
 		nil,
@@ -531,7 +507,7 @@ func TestWorkerAbstainsOnLocalRequestFailure(t *testing.T) {
 
 	v := &OffChainValidator{
 		recorder:    recorder,
-		nodeBroker:  &stubNodeBroker{client: okGenerateClient()},
+		link:        linkWithExecutors("test-model", stubExecutor),
 		callbackUrl: "http://callback",
 		config: ValidationConfig{
 			MaxRetries:   1,
@@ -543,7 +519,7 @@ func TestWorkerAbstainsOnLocalRequestFailure(t *testing.T) {
 		err: fmt.Errorf("%w: failed to sign request: keyring locked", ErrLocalRequestFailure),
 	}
 	dispatchedCount, failCount, abstainCount, pendingCount := runAbstainWorker(
-		t, v, fetcher, []broker.NodeResponse{nodeForModel("test-model")},
+		t, v, fetcher,
 	)
 
 	require.Equal(t, 0, dispatchedCount)
@@ -561,7 +537,7 @@ func TestWorkerAbstainsWhenWindowCloses(t *testing.T) {
 
 	v := &OffChainValidator{
 		recorder:    recorder,
-		nodeBroker:  &stubNodeBroker{client: okGenerateClient()},
+		link:        linkWithExecutors("test-model", stubExecutor),
 		callbackUrl: "http://callback",
 		config: ValidationConfig{
 			MaxRetries:   1, // no retries left, so the result settles immediately
@@ -584,7 +560,6 @@ func TestWorkerAbstainsWhenWindowCloses(t *testing.T) {
 
 	v.worker(
 		ctx, cancel, 0, workChan, fetcher,
-		[]broker.NodeResponse{nodeForModel("test-model")},
 		1000, "sampling-hash", "start-hash",
 		testModelPocParams(), 1, nil,
 		&statsMu, &dispatchedCount, &failCount, &abstainCount, &pendingCount,
@@ -603,7 +578,8 @@ func TestValidateeChecksRunOnceAcrossDispatchRetries(t *testing.T) {
 
 	v := &OffChainValidator{
 		recorder:    recorder,
-		nodeBroker:  &stubNodeBroker{client: failingGenerateClient()},
+		link:        failingDispatchLink(),
+		after:       instantAfter,
 		callbackUrl: "http://callback",
 		config: ValidationConfig{
 			MaxRetries:   4,
@@ -613,7 +589,7 @@ func TestValidateeChecksRunOnceAcrossDispatchRetries(t *testing.T) {
 
 	fetcher := validArtifactFetcher()
 	_, failCount, abstainCount, pendingCount := runAbstainWorker(
-		t, v, fetcher, []broker.NodeResponse{nodeForModel("test-model")},
+		t, v, fetcher,
 	)
 
 	require.Equal(t, 1, fetcher.calls, "proofs must be fetched once, not once per dispatch attempt")
@@ -677,7 +653,7 @@ func TestWorkerAbstainsOnEarlyGuardLocalFailure(t *testing.T) {
 
 	v := &OffChainValidator{
 		recorder:    recorder,
-		nodeBroker:  &stubNodeBroker{client: okGenerateClient()},
+		link:        linkWithExecutors("test-model", stubExecutor),
 		callbackUrl: "http://callback",
 		pubKey:      "pub",
 		config: ValidationConfig{
@@ -698,7 +674,6 @@ func TestWorkerAbstainsOnEarlyGuardLocalFailure(t *testing.T) {
 
 	v.worker(
 		ctx, cancel, 0, workChan, fetcher,
-		[]broker.NodeResponse{nodeForModel("test-model")},
 		1000, "sampling-hash", "start-hash",
 		testModelPocParams(), 1, gr,
 		&statsMu, &dispatchedCount, &failCount, &abstainCount, &pendingCount,

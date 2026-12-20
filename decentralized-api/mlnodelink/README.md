@@ -9,7 +9,8 @@ See [proposals/mlnode-link/README.md](../../proposals/mlnode-link/README.md) for
 - The HTTP client (`mlnodeapi`) and an in-memory fake ML node for tests (`mlnodetest`).
 - One verdict per node: Unknown, OK, Suspect, Failing, Restarting, Down. Counted errors restart vLLM once the latest serving probe has failed too, subject to a per-node backoff and a fleet cap; the thresholds are in [Constants and configuration](../../proposals/mlnode-link/README.md#constants-and-configuration).
 - The planner and the actions that converge a node on its desired mode.
-- The validation ledger: jobs dispatched to a node and not yet answered. While a node has outstanding jobs, `Admission` caps the inference it takes; the cap is gone on the call after the last verdict, or once every outstanding job has expired.
+- The validation ledger: jobs dispatched to a node and not yet answered. While a node has outstanding jobs, `Admission` caps the inference it takes and ranks it `RankValidating`; the cap is gone on the call after the last verdict, once every outstanding job has expired, or when the node's desired mode leaves validation. Outstanding jobs also hold a restart (`HoldValidation`) and keep the planner from stopping PoC on the node until they are answered or expired. Each node's count is the gauge `mlnodelink_validation_outstanding{node_id}`, deleted with the node.
+- `ValidationExecutors(model)`: the nodes whose desired mode is validation, that are healthy and whose stop of the stage's PoC is done. `DispatchValidation` stamps the request with the node's `NodeNum` and enters the job in the ledger before the request leaves, so a verdict that overtakes the response still finds it; a failed request takes the job out again. The validated callback hands its verdict to `RecordVerdict` before any phase check, so a callback the vote path drops still releases its job.
 
 ## Does not own
 

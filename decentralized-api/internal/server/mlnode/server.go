@@ -5,6 +5,7 @@ import (
 	"decentralized-api/broker"
 	cosmos_client "decentralized-api/cosmosclient"
 	"decentralized-api/internal/server/middleware"
+	"decentralized-api/mlnodelink/mlnodeapi"
 	"decentralized-api/observability"
 	"decentralized-api/poc/artifacts"
 	"net/http"
@@ -19,6 +20,12 @@ type Server struct {
 	broker        *broker.Broker
 	artifactStore *artifacts.ManagedArtifactStore
 	configManager *apiconfig.ConfigManager
+	verdicts      verdictRecorder
+}
+
+// verdictRecorder releases the validation job a verdict callback answers.
+type verdictRecorder interface {
+	RecordVerdict(model string, verdict mlnodeapi.ValidatedResultV2)
 }
 
 // ServerOption configures optional Server dependencies.
@@ -35,6 +42,13 @@ func WithArtifactStore(store *artifacts.ManagedArtifactStore) ServerOption {
 func WithConfigManager(cm *apiconfig.ConfigManager) ServerOption {
 	return func(s *Server) {
 		s.configManager = cm
+	}
+}
+
+// WithVerdictRecorder makes every validated-artifact callback release its validation job first.
+func WithVerdictRecorder(recorder verdictRecorder) ServerOption {
+	return func(s *Server) {
+		s.verdicts = recorder
 	}
 }
 

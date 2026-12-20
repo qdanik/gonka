@@ -39,12 +39,6 @@ func (v *OffChainValidator) ValidateOpenChallenges() {
 		return
 	}
 
-	nodes, err := v.getNodesWithRetry(0)
-	if err != nil || len(nodes) == 0 {
-		logging.Error("OffChainValidator: no nodes available for challenge validation", types.PoC, "error", err)
-		return
-	}
-
 	for _, ch := range OpenChallenges.Punishable() {
 		if ch == nil {
 			continue
@@ -72,7 +66,10 @@ func (v *OffChainValidator) ValidateOpenChallenges() {
 		}
 		logging.Info("OffChainValidator: validating open PoC challenge", types.PoC,
 			"target", ch.Target(), "start_height", ch.StartHeight(), "work_items", len(workItems))
-		v.executeValidation(ch.StartHeight(), samplingBlockHash, seedHex, challengeParams, sampleSize, nodes, workItems, nil, true)
+		if !v.waitForExecutors(modelIDsOf(challengeParams), ch.StartHeight()) {
+			continue
+		}
+		v.executeValidation(ch.StartHeight(), samplingBlockHash, seedHex, challengeParams, sampleSize, workItems, nil, true)
 	}
 }
 

@@ -43,7 +43,6 @@ type StatusFunc func() (*coretypes.ResultStatus, error)
 type SetHeightFunc func(blockHeight int64) error
 
 type pocValidator interface {
-	PrepareValidationNodes()
 	ValidateAll(pocStageStartBlockHeight int64, pocStartBlockHash string)
 	ValidateOpenChallenges()
 	// MaybeCaptureEarlyShare is invoked once per synced block to let the
@@ -485,18 +484,15 @@ func (d *OnNewBlockDispatcher) handlePhaseTransitions(ctx context.Context, epoch
 		logging.Info("DapiStage:IsStartOfPoCValidationStage", types.Stages, "blockHeight", blockHeight, "blockHash", blockHash, "pocStartBlockHeight", epochContext.PocStartBlockHeight)
 		pocStartBlockHeight := epochContext.PocStartBlockHeight
 		go func() {
-			d.offChainValidator.PrepareValidationNodes()
-			go func() {
-				pocStartBlockHash, err := d.nodeBroker.GetChainBridge().GetBlockHash(pocStartBlockHeight)
-				if err != nil {
-					logging.Error("Failed to get PoC start block hash", types.PoC,
-						"pocStartBlockHeight", pocStartBlockHeight, "error", err)
-					return
-				}
-				d.offChainValidator.ValidateAll(pocStartBlockHeight, pocStartBlockHash)
-			}()
-			go d.offChainValidator.ValidateOpenChallenges()
+			pocStartBlockHash, err := d.nodeBroker.GetChainBridge().GetBlockHash(pocStartBlockHeight)
+			if err != nil {
+				logging.Error("Failed to get PoC start block hash", types.PoC,
+					"pocStartBlockHeight", pocStartBlockHeight, "error", err)
+				return
+			}
+			d.offChainValidator.ValidateAll(pocStartBlockHeight, pocStartBlockHash)
 		}()
+		go d.offChainValidator.ValidateOpenChallenges()
 	}
 
 	if epochContext.IsEndOfPoCValidationStage(blockHeight) {
@@ -592,11 +588,8 @@ func (d *OnNewBlockDispatcher) handlePhaseTransitions(ctx context.Context, epoch
 				"trigger_height", event.TriggerHeight,
 				"poc_seed_block_hash", event.PocSeedBlockHash)
 
-			go func() {
-				d.offChainValidator.PrepareValidationNodes()
-				go d.offChainValidator.ValidateAll(event.TriggerHeight, event.PocSeedBlockHash)
-				go d.offChainValidator.ValidateOpenChallenges()
-			}()
+			go d.offChainValidator.ValidateAll(event.TriggerHeight, event.PocSeedBlockHash)
+			go d.offChainValidator.ValidateOpenChallenges()
 		}
 
 		// End of event - return to inference

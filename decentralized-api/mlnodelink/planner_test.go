@@ -178,3 +178,24 @@ func TestPlanDoesNotRestartANodeThatShouldBeStopped(t *testing.T) {
 		}
 	}
 }
+
+// Test flow:
+// 1. planAction validation for a node that has not stopped PoC this stage, with outstanding jobs, then with none while its PoC is VALIDATING, MIXED or GENERATING.
+// 2. Assert no stop while jobs are outstanding and a stop otherwise, so a VALIDATING status left by an earlier process cannot keep the node out of the executors.
+func TestPlanPoCValidateNeverStopsOutstandingJobs(t *testing.T) {
+	desired := Desired{Mode: ModePoCValidate, Stage: 300, Deployment: Deployment{LoadModel: "model-a"}}
+
+	outstanding := healthyStatus(ModeInference)
+	outstanding.PoCStatus = pocStatusValidating
+	outstanding.ValidationOutstanding = 2
+	if got := planAction(desired, outstanding, nodeProgress{}); got != ActionNone {
+		t.Fatalf("outstanding jobs: %v, want none", got)
+	}
+	for _, pocStatus := range []string{pocStatusValidating, pocStatusMixed, pocStatusGenerating} {
+		idle := healthyStatus(ModeInference)
+		idle.PoCStatus = pocStatus
+		if got := planAction(desired, idle, nodeProgress{}); got != ActionPoCStop {
+			t.Fatalf("%s without jobs: %v, want poc stop", pocStatus, got)
+		}
+	}
+}

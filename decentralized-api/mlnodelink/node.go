@@ -9,6 +9,7 @@ import (
 
 	"common/logging"
 	"decentralized-api/mlnodelink/mlnodeapi"
+	"decentralized-api/observability"
 	"github.com/productscience/inference/x/inference/types"
 )
 
@@ -128,7 +129,11 @@ func (n *node) setSpec(spec Spec) {
 	desiredChanged := !spec.Desired.equal(n.spec.Desired)
 	// A running restart redeploys this deployment, so it stays valid while vLLM stays wanted.
 	keepsRestart := n.acting == ActionRestart && !endpointChanged && spec.Desired.Mode.runsVLLM() && sameDeployment(spec.Desired.Deployment, n.spec.Desired.Deployment)
+	losesJobs := n.spec.Desired.Mode == ModePoCValidate && (spec.Desired.Mode != ModePoCValidate || endpointChanged)
 	n.spec = spec
+	if losesJobs {
+		n.dropValidationJobsLocked()
+	}
 	if endpointChanged {
 		n.client = mlnodeapi.New(spec.Endpoint, n.deps.transport)
 		n.setVerdictLocked(verdict{})
@@ -157,6 +162,19 @@ func (n *node) setSpec(spec Spec) {
 	n.kickServingLocked(wasServing)
 	n.publishLocked(now)
 	n.maybeActLocked(now)
+}
+
+// validating reports whether the node is meant to validate.
+func (n *node) validating() bool {
+	n.mutex.Lock()
+	defer n.mutex.Unlock()
+	return n.spec.Desired.Mode == ModePoCValidate
+}
+
+// dropValidationJobsLocked forgets the jobs of a node that stopped validating or moved to another endpoint; their verdicts no longer matter and must not cap it or hold its restarts.
+func (n *node) dropValidationJobsLocked() {
+	n.deps.ledger.DropJobs(n.spec.Node)
+	observability.SetMLNodeValidationOutstanding(string(n.spec.Node), 0)
 }
 
 func (n *node) probeLoop(ctx context.Context, plane plane) {

@@ -54,8 +54,6 @@ var defaultReconciliationConfig = MlNodeReconciliationConfig{
 // Mock implementations using minimal interfaces
 type MockOffChainValidator struct{}
 
-func (m *MockOffChainValidator) PrepareValidationNodes() {}
-
 func (m *MockOffChainValidator) ValidateAll(pocStartBlockHeight int64, pocStartBlockHash string) {}
 
 func (m *MockOffChainValidator) ValidateOpenChallenges() {}

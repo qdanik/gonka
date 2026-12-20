@@ -250,7 +250,7 @@ func main() {
 
 	offChainValidator := poc.NewOffChainValidator(
 		recorder,
-		nodeBroker,
+		nodeLink,
 		chainPhaseTracker,
 		configManager.GetApiConfig().PoCCallbackUrl,
 		participantInfo.GetPubKey(),
@@ -368,7 +368,7 @@ func main() {
 
 	addr = fmt.Sprintf(":%v", configManager.GetApiConfig().MLServerPort)
 	logging.Info("start ml server on addr", types.Server, "addr", addr)
-	mlServer := mlserver.NewServer(recorder, nodeBroker, mlserver.WithArtifactStore(artifactStore), mlserver.WithConfigManager(configManager))
+	mlServer := mlserver.NewServer(recorder, nodeBroker, mlserver.WithArtifactStore(artifactStore), mlserver.WithConfigManager(configManager), mlserver.WithVerdictRecorder(nodeLink))
 	mlServer.Start(addr)
 
 	addr = fmt.Sprintf(":%v", configManager.GetApiConfig().AdminServerPort)

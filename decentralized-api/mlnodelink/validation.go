@@ -71,24 +71,11 @@ func (l *validationLedger) Expire(now time.Time) []NodeID {
 	return changed
 }
 
-// Forget drops every job of a stage and returns the nodes whose count changed.
-func (l *validationLedger) Forget(stage int64) []NodeID {
+// DropJobs forgets the jobs a node holds and keeps the node, for a node that stops validating.
+func (l *validationLedger) DropJobs(node NodeID) {
 	l.mutex.Lock()
 	defer l.mutex.Unlock()
-	var changed []NodeID
-	for node, jobs := range l.jobs {
-		touched := false
-		for key := range jobs {
-			if key.Stage == stage {
-				delete(jobs, key)
-				touched = true
-			}
-		}
-		if touched {
-			changed = append(changed, node)
-		}
-	}
-	return changed
+	delete(l.jobs, node)
 }
 
 // DropNode forgets everything held by a node that was removed.

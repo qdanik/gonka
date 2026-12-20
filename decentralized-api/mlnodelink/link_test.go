@@ -373,10 +373,10 @@ func TestSnapshotStatusAndSubscribeReflectTheVerdict(t *testing.T) {
 }
 
 // Test flow:
-// 1. Start a capable validating node, dispatch a job and see the cap apply.
-// 2. Forget the stage at the end of validation.
-// 3. Assert the node has no outstanding job and the cap is gone.
-func TestForgetValidationStageReleasesTheCap(t *testing.T) {
+// 1. Start a capable validating node, dispatch a job and see the cap apply and the gauge read one.
+// 2. Move the node to inference, which ends its validation.
+// 3. Assert the job is dropped without any verdict: no outstanding job, the cap is gone and the gauge reads zero.
+func TestLeavingValidationDropsTheJobsAndLiftsTheCap(t *testing.T) {
 	withRig(t, func(r *rig) {
 		r.scriptHealthy("a", true)
 		r.link.Upsert(specFor("a", 1, ModePoCValidate))
@@ -384,14 +384,15 @@ func TestForgetValidationStageReleasesTheCap(t *testing.T) {
 		if err := r.dispatch("a"); err != nil {
 			t.Fatalf("dispatch: %v", err)
 		}
-		if got := r.link.Admission("a", ModePoCValidate); got.MaxConcurrent != 2 {
-			t.Fatalf("while outstanding: %+v", got)
+		if got := r.link.Admission("a", ModePoCValidate); got.MaxConcurrent != 2 || outstandingGauge(t, "a") != 1 {
+			t.Fatalf("while outstanding: %+v, gauge %v", got, outstandingGauge(t, "a"))
 		}
 
-		r.link.ForgetValidationStage(100)
+		r.link.Upsert(specFor("a", 1, ModeInference))
+		synctest.Wait()
 
-		if got := r.link.Admission("a", ModePoCValidate); got.MaxConcurrent != 8 || r.status("a").ValidationOutstanding != 0 {
-			t.Fatalf("after forget: %+v", got)
+		if got := r.link.Admission("a", ModeInference); got.MaxConcurrent != 8 || r.status("a").ValidationOutstanding != 0 || outstandingGauge(t, "a") != 0 {
+			t.Fatalf("after leaving validation: %+v, outstanding %d, gauge %v", got, r.status("a").ValidationOutstanding, outstandingGauge(t, "a"))
 		}
 	})
 }

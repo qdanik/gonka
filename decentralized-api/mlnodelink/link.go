@@ -32,8 +32,6 @@ type Link interface {
 	ReportOutcome(node NodeID, o Outcome)
 	DispatchValidation(ctx context.Context, node NodeID, job ValidationJob) error
 	RecordVerdict(model string, verdict mlnodeapi.ValidatedResultV2)
-	// ForgetValidationStage drops the jobs of a stage at the end of its validation phase.
-	ForgetValidationStage(stage int64)
 	ValidationExecutors(model string) []NodeID
 }
 
@@ -163,6 +161,7 @@ func (s *Service) Remove(id NodeID) {
 	go s.release(removed)
 	s.deps.restarts.Forget(id)
 	s.ledger.DropNode(id)
+	observability.DeleteMLNodeValidationOutstanding(string(id))
 }
 
 // release drops a removed node from the retired set once its loops and actions have ended.
@@ -246,7 +245,7 @@ func (s *Service) expireLoop(ctx context.Context) {
 			return
 		case <-ticker.C:
 			for _, id := range s.ledger.Expire(time.Now()) {
-				s.notifyLedgerChange(id)
+				s.ledgerChanged(id)
 			}
 		}
 	}

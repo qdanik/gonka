@@ -14,9 +14,9 @@ import (
 	"time"
 
 	"common/logging"
-	"decentralized-api/broker"
 	"decentralized-api/chainphase"
 	"decentralized-api/cosmosclient"
+	"decentralized-api/mlnodelink"
 	"decentralized-api/mlnodelink/mlnodeapi"
 	"decentralized-api/poc/artifacts"
 
@@ -28,8 +28,8 @@ const (
 	POC_VALIDATE_GET_NODES_RETRIES     = 30
 	POC_VALIDATE_GET_NODES_RETRY_DELAY = 5 * time.Second
 	maxRetryBackoff                    = 45 * time.Second
-	// mlNodeCallTimeout bounds one PoC call to an ML node, which has no client-side timeout of its own.
-	mlNodeCallTimeout = 15 * time.Minute
+	// retryRequeueDelay is how long a worker waits before it looks at the queue again when the next item is not ready.
+	retryRequeueDelay = 100 * time.Millisecond
 )
 
 // proofFetcher abstracts proof retrieval so it can be stubbed in tests.
@@ -38,16 +38,16 @@ type proofFetcher interface {
 	FetchAndVerifyProofsByNonce(ctx context.Context, participantUrl string, req ProofByNonceRequest) ([]VerifiedArtifact, error)
 }
 
-// nodeBrokerFacade is the subset of broker.Broker used by OffChainValidator.
-type nodeBrokerFacade interface {
-	NewNodeClient(node *broker.Node) *mlnodeapi.Client
-	GetNodes() ([]broker.NodeResponse, error)
+// validationLink is the part of the ML node link that OffChainValidator uses.
+type validationLink interface {
+	ValidationExecutors(model string) []mlnodelink.NodeID
+	DispatchValidation(ctx context.Context, node mlnodelink.NodeID, job mlnodelink.ValidationJob) error
 }
 
 // OffChainValidator handles off-chain PoC validation using SMST proofs.
 type OffChainValidator struct {
 	recorder         cosmosclient.CosmosMessageClient
-	nodeBroker       nodeBrokerFacade
+	link             validationLink
 	phaseTracker     *chainphase.ChainPhaseTracker
 	callbackUrl      string
 	pubKey           string
@@ -55,6 +55,8 @@ type OffChainValidator struct {
 	chainNodeUrl     string
 
 	config ValidationConfig
+	// after returns a channel that fires once the delay has passed; tests inject it.
+	after func(time.Duration) <-chan time.Time
 	// guard is the optional DAPI-only early-share guard. A nil guard is a no-op.
 	guard         *EarlyShareGuard
 	artifactStore *artifacts.ManagedArtifactStore
@@ -167,7 +169,7 @@ func isPorosityTooHigh(artifacts []VerifiedArtifact, totalCount uint32) (maxNonc
 // NewOffChainValidator creates a new off-chain validator.
 func NewOffChainValidator(
 	recorder cosmosclient.CosmosMessageClient,
-	nodeBroker nodeBrokerFacade,
+	link validationLink,
 	phaseTracker *chainphase.ChainPhaseTracker,
 	callbackUrl string,
 	pubKey string,
@@ -179,7 +181,8 @@ func NewOffChainValidator(
 ) *OffChainValidator {
 	return &OffChainValidator{
 		recorder:         recorder,
-		nodeBroker:       nodeBroker,
+		link:             link,
+		after:            time.After,
 		phaseTracker:     phaseTracker,
 		callbackUrl:      callbackUrl,
 		pubKey:           pubKey,
@@ -316,18 +319,9 @@ func (v *OffChainValidator) ValidateAll(pocStageStartBlockHeight int64, pocStart
 		sampleSize = 200
 	}
 
-	nodes, err := v.getNodesWithRetry(pocStageStartBlockHeight)
-	if err != nil {
-		logging.Error("OffChainValidator: failed to get nodes for validation", types.PoC,
-			"pocStageStartBlockHeight", pocStageStartBlockHeight, "error", err)
+	if !v.waitForExecutors(modelIDsOf(pocParams), pocStageStartBlockHeight) {
 		return
 	}
-	if len(nodes) == 0 {
-		logging.Error("OffChainValidator: no nodes available", types.PoC)
-		return
-	}
-
-	v.stopGenerationOnAllNodes(nodes)
 
 	commitsResp, err := queryClient.AllPoCV2StoreCommitsForStage(context.Background(),
 		&types.QueryAllPoCV2StoreCommitsForStageRequest{
@@ -514,7 +508,7 @@ func (v *OffChainValidator) ValidateAll(pocStageStartBlockHeight int64, pocStart
 		}
 	}
 
-	v.executeValidation(pocStageStartBlockHeight, samplingBlockHash, pocStartBlockHash, pocParams, sampleSize, nodes, workItems, gr, false)
+	v.executeValidation(pocStageStartBlockHeight, samplingBlockHash, pocStartBlockHash, pocParams, sampleSize, workItems, gr, false)
 }
 
 func filterChallengedConfirmationCommits(
@@ -545,7 +539,6 @@ func (v *OffChainValidator) executeValidation(
 	pocStartBlockHash string,
 	pocParams *types.PocParams,
 	sampleSize int,
-	nodes []broker.NodeResponse,
 	workItems []participantWork,
 	gr *guardRuntime,
 	challenge bool,
@@ -585,7 +578,6 @@ func (v *OffChainValidator) executeValidation(
 				workerID,
 				workChan,
 				proofClient,
-				nodes,
 				pocStageStartBlockHeight,
 				samplingBlockHash,
 				pocStartBlockHash,
@@ -704,7 +696,6 @@ func (v *OffChainValidator) worker(
 	workerID int,
 	workChan chan participantWork,
 	proofClient proofFetcher,
-	nodes []broker.NodeResponse,
 	pocHeight int64,
 	samplingBlockHash string,
 	pocStartBlockHash string,
@@ -737,7 +728,7 @@ func (v *OffChainValidator) worker(
 				}
 
 				select {
-				case <-time.After(100 * time.Millisecond):
+				case <-v.after(retryRequeueDelay):
 				case <-ctx.Done():
 					return
 				}
@@ -749,7 +740,6 @@ func (v *OffChainValidator) worker(
 				workerID,
 				&work,
 				proofClient,
-				nodes,
 				&nodeCounter,
 				pocHeight,
 				samplingBlockHash,
@@ -839,7 +829,6 @@ func (v *OffChainValidator) validateParticipant(
 	workerID int,
 	work *participantWork,
 	proofClient proofFetcher,
-	nodes []broker.NodeResponse,
 	nodeCounter *int,
 	pocHeight int64,
 	samplingBlockHash string,
@@ -858,7 +847,7 @@ func (v *OffChainValidator) validateParticipant(
 		}
 	}
 
-	return v.dispatchToMLNode(ctx, work, nodes, nodeCounter, pocHeight, pocStartBlockHash, pocParams)
+	return v.dispatchToMLNode(ctx, work, nodeCounter, pocHeight, pocStartBlockHash, pocParams)
 }
 
 // checkValidateeProofs checks proofs against the committed root, duplicate nonces,
@@ -967,7 +956,6 @@ func (v *OffChainValidator) checkValidateeProofs(
 func (v *OffChainValidator) dispatchToMLNode(
 	ctx context.Context,
 	work *participantWork,
-	nodes []broker.NodeResponse,
 	nodeCounter *int,
 	pocHeight int64,
 	pocStartBlockHash string,
@@ -1015,19 +1003,19 @@ func (v *OffChainValidator) dispatchToMLNode(
 		}
 	}
 
-	// nodes is a snapshot taken once per stage, so retrying cannot make an executor appear.
-	modelNodes := filterValidationNodesForModel(nodes, work.modelId)
-	if len(modelNodes) == 0 {
-		logging.Info("OffChainValidator: abstaining, no validation executors for model", types.PoC,
+	// An executor can appear or recover between attempts, so a missing one is retried.
+	executors := v.link.ValidationExecutors(work.modelId)
+	if len(executors) == 0 {
+		logging.Info("OffChainValidator: no validation executors for model, will retry", types.PoC,
 			"participant", work.address, "modelId", work.modelId)
-		return validateAbstain
+		return validateAbstainRetry
 	}
 
 	validationReq := mlnodeapi.PoCGenerateRequestV2{
 		BlockHash:   pocStartBlockHash, // Must match the hash used during generation
 		BlockHeight: pocHeight,
 		PublicKey:   work.pubKey,
-		NodeCount:   len(modelNodes),
+		NodeCount:   len(executors),
 		Nonces:      nonces,
 		Params:      mlnodeapi.PoCParamsForScheme(modelConfig.ModelId, seqLen, decodeSteps, scheme),
 		URL:         validationCallbackUrl,
@@ -1039,23 +1027,22 @@ func (v *OffChainValidator) dispatchToMLNode(
 	}
 
 	// Try sending to ML node (single attempt per call - retries handled by queue)
-	node := modelNodes[*nodeCounter%len(modelNodes)]
+	node := executors[*nodeCounter%len(executors)]
 	*nodeCounter++
 
-	validationReq.NodeId = int(node.Node.NodeNum)
-
-	nodeClient := v.nodeBroker.NewNodeClient(&node.Node)
-	callCtx, cancelCall := context.WithTimeout(ctx, mlNodeCallTimeout)
-	defer cancelCall()
-	_, err := nodeClient.PoCGenerate(callCtx, validationReq)
+	job := mlnodelink.ValidationJob{
+		Key:     mlnodelink.JobKey{Stage: pocHeight, Model: work.modelId, Validatee: work.pubKey},
+		Request: validationReq,
+	}
+	err := v.link.DispatchValidation(ctx, node, job)
 	if err == nil {
 		logging.Debug("OffChainValidator: sent to ML node", types.PoC,
-			"participant", work.address, "node", node.Node.Host)
+			"participant", work.address, "node", node)
 		return validateDispatched
 	}
 
 	logging.Warn("OffChainValidator: ML node request failed", types.PoC,
-		"participant", work.address, "node", node.Node.Host, "attempt", work.attempt, "error", err)
+		"participant", work.address, "node", node, "attempt", work.attempt, "error", err)
 	return validateAbstainRetry
 }
 
@@ -1172,176 +1159,33 @@ func (v *OffChainValidator) getSamplingBlockHash(epochState *chainphase.EpochSta
 	return res.Header.Hash().String()
 }
 
-func (v *OffChainValidator) PrepareValidationNodes() {
-	nodes, err := v.getNodesWithRetry(0)
-	if err != nil || len(nodes) == 0 {
-		logging.Warn("OffChainValidator: no nodes available to stop before validation", types.PoC, "error", err)
-		return
-	}
-	v.stopGenerationOnAllNodes(nodes)
-}
-
-func (v *OffChainValidator) stopGenerationOnAllNodes(nodes []broker.NodeResponse) {
-	logging.Info("OffChainValidator: stopping generation on all nodes", types.PoC,
-		"numNodes", len(nodes))
-
-	ctx := context.Background()
-	successCount := 0
-	failCount := 0
-
-	for _, node := range nodes {
-		nodeClient := v.nodeBroker.NewNodeClient(&node.Node)
-		callCtx, cancelCall := context.WithTimeout(ctx, mlNodeCallTimeout)
-		_, err := nodeClient.PoCStop(callCtx)
-		cancelCall()
-		if err != nil {
-			logging.Warn("OffChainValidator: PoC stop failed", types.PoC,
-				"node", node.Node.Host, "error", err)
-			failCount++
-		} else {
-			successCount++
-		}
-	}
-
-	logging.Info("OffChainValidator: stop generation complete", types.PoC,
-		"success", successCount, "failed", failCount)
-}
-
-// getNodesWithRetry waits for nodes to become available for PoC validation,
-// retrying up to POC_VALIDATE_GET_NODES_RETRIES times.
-func (v *OffChainValidator) getNodesWithRetry(pocStageStartBlockHeight int64) ([]broker.NodeResponse, error) {
-	return v.getNodesWithRetryConfig(
-		pocStageStartBlockHeight,
-		POC_VALIDATE_GET_NODES_RETRIES,
-		POC_VALIDATE_GET_NODES_RETRY_DELAY,
-	)
-}
-
-// getNodesWithRetryConfig allows tests to supply custom retry settings.
-func (v *OffChainValidator) getNodesWithRetryConfig(
-	pocStageStartBlockHeight int64,
-	retries int,
-	delay time.Duration,
-) ([]broker.NodeResponse, error) {
-	if retries <= 0 {
-		retries = 1
-	}
-
-	for attempt := 0; attempt < retries; attempt++ {
-		nodes, err := v.nodeBroker.GetNodes()
-		if err != nil {
-			logging.Error("OffChainValidator: failed to get nodes", types.PoC,
-				"pocStageStartBlockHeight", pocStageStartBlockHeight,
-				"error", err,
-				"attempt", attempt)
-			return nil, err
-		}
-
-		logging.Info("OffChainValidator: got nodes", types.PoC,
-			"pocStageStartBlockHeight", pocStageStartBlockHeight,
-			"numNodes", len(nodes),
-			"attempt", attempt)
-
-		epochState := v.phaseTracker.GetCurrentEpochState()
-		if epochState == nil {
-			logging.Error("OffChainValidator: epoch state is nil during node filtering", types.PoC,
-				"pocStageStartBlockHeight", pocStageStartBlockHeight,
-				"attempt", attempt)
-			return nil, errors.New("epoch state is nil during node filtering")
-		}
-
-		nodes = filterNodesForValidation(nodes, epochState.LatestEpoch.EpochIndex, epochState.CurrentPhase, OpenChallenges.UnderChallenge() != nil)
-		logging.Info("OffChainValidator: filtered nodes for validation", types.PoC,
-			"numNodes", len(nodes),
-			"attempt", attempt)
-
-		if len(nodes) != 0 {
-			logging.Info("OffChainValidator: returning filtered nodes", types.PoC,
-				"numNodes", len(nodes),
-				"attempt", attempt)
-			return nodes, nil
-		}
-
-		if attempt == retries-1 {
-			break
-		}
-		time.Sleep(delay)
-	}
-
-	logging.Error("OffChainValidator: failed to get nodes after all retry attempts", types.PoC,
-		"pocStageStartBlockHeight", pocStageStartBlockHeight,
-		"numAttempts", retries)
-	return nil, errors.New("no nodes available for PoC validation after retries")
-}
-
-// filterNodesForValidation returns nodes available for PoC validation.
-// Under challenge, nothing is preserved.
-func filterNodesForValidation(nodes []broker.NodeResponse, latestEpoch uint64, currentPhase types.EpochPhase, underChallenge bool) []broker.NodeResponse {
-	filtered := make([]broker.NodeResponse, 0, len(nodes))
-	for _, node := range nodes {
-		// Exclude failed nodes
-		if node.State.HardwareStatus() == types.HardwareNodeStatus_FAILED {
-			logging.Debug("filterNodesForValidation: Skipping FAILED node", types.PoC, "node_id", node.Node.Id)
-			continue
-		}
-
-		// Exclude unknown status nodes
-		if node.State.HardwareStatus() == types.HardwareNodeStatus_UNKNOWN {
-			logging.Debug("filterNodesForValidation: Skipping UNKNOWN node", types.PoC, "node_id", node.Node.Id)
-			continue
-		}
-
-		// Exclude nodes that are not operational for the current epoch/phase.
-		if !node.State.ShouldBeOperational(latestEpoch, currentPhase) {
-			logging.Debug("filterNodesForValidation: Skipping non-operational node", types.PoC,
-				"node_id", node.Node.Id,
-				"latest_epoch", latestEpoch,
-				"current_phase", currentPhase,
-				"admin_state", node.State.AdminState)
-			continue
-		}
-
-		// Exclude nodes preserved for inference (POC_SLOT allocation)
-		if node.State.ShouldContinueInference() && !underChallenge {
-			logging.Debug("filterNodesForValidation: Skipping node preserved for inference", types.PoC, "node_id", node.Node.Id)
-			continue
-		}
-
-		// Accept nodes in POC status (any sub-status)
-		if node.State.HardwareStatus() == types.HardwareNodeStatus_POC {
-			filtered = append(filtered, node)
-			continue
-		}
-
-		// Accept nodes in INFERENCE status
-		if node.State.HardwareStatus() == types.HardwareNodeStatus_INFERENCE {
-			filtered = append(filtered, node)
-			continue
-		}
-
-		logging.Debug("filterNodesForValidation: Skipping node with status", types.PoC,
-			"node_id", node.Node.Id, "status", node.State.HardwareStatus().String())
-	}
-	return filtered
-}
-
-func filterValidationNodesForModel(nodes []broker.NodeResponse, modelID string) []broker.NodeResponse {
-	filtered := make([]broker.NodeResponse, 0, len(nodes))
-	for _, node := range nodes {
-		if len(node.State.EpochMLNodes) > 0 {
-			if _, ok := node.State.EpochMLNodes[modelID]; ok {
-				filtered = append(filtered, node)
+// waitForExecutors waits until the link lists a validation executor for one of models and reports whether it found one.
+// It gives up after [POC_VALIDATE_GET_NODES_RETRIES] checks, [POC_VALIDATE_GET_NODES_RETRY_DELAY] apart.
+func (v *OffChainValidator) waitForExecutors(models []string, pocStageStartBlockHeight int64) bool {
+	for attempt := 0; attempt < POC_VALIDATE_GET_NODES_RETRIES; attempt++ {
+		for _, model := range models {
+			if len(v.link.ValidationExecutors(model)) > 0 {
+				return true
 			}
-			continue
 		}
-		// No epoch assignment yet (first epoch or node just joined).
-		// Fall back to first node-supported model.
-		nodeModelID, ok := broker.ResolveNodeModelID(node.State.EpochMLNodes, node.Node.Models)
-		if ok && nodeModelID == modelID {
-			filtered = append(filtered, node)
+		if attempt < POC_VALIDATE_GET_NODES_RETRIES-1 {
+			<-v.after(POC_VALIDATE_GET_NODES_RETRY_DELAY)
 		}
 	}
-	return filtered
+	logging.Error("OffChainValidator: no validation executors after all retry attempts", types.PoC,
+		"pocStageStartBlockHeight", pocStageStartBlockHeight,
+		"numAttempts", POC_VALIDATE_GET_NODES_RETRIES)
+	return false
+}
+
+// modelIDsOf lists the models a PoC stage has a configuration for.
+func modelIDsOf(pocParams *types.PocParams) []string {
+	configs := pocParams.GetModelConfigs()
+	models := make([]string, 0, len(configs))
+	for _, config := range configs {
+		models = append(models, config.ModelId)
+	}
+	return models
 }
 
 // reportInvalidParticipant votes ValidatedWeight=-1 on chain. Reserved for failures

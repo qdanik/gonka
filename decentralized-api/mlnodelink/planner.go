@@ -33,6 +33,10 @@ func planAction(desired Desired, s Status, progress nodeProgress) ActionKind {
 	if kind == ActionInferenceUp && (s.Health == HealthFailing || s.Health == HealthRestarting) {
 		return ActionNone
 	}
+	// A PoC stop would end the validation jobs the node still holds, so it waits until they are answered or expired.
+	if kind == ActionPoCStop && desired.Mode == ModePoCValidate && s.ValidationOutstanding > 0 {
+		return ActionNone
+	}
 	return kind
 }
 

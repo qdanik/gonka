@@ -111,18 +111,18 @@ func TestLedgerOutstandingIgnoresJobsOlderThanTheLimit(t *testing.T) {
 }
 
 // Test flow:
-// 1. Dispatch jobs of two stages to a node.
-// 2. Forget the first stage.
-// 3. Assert only the first stage's jobs are gone and the node is reported as changed.
-func TestLedgerForgetClearsOneStage(t *testing.T) {
+// 1. Dispatch jobs to two nodes.
+// 2. Drop the jobs of one node.
+// 3. Assert that node holds nothing and the other node keeps its job.
+func TestLedgerDropJobsClearsOneNode(t *testing.T) {
 	ledger := newLedger()
-	ledger.Dispatched(JobKey{Stage: 1, Model: "m", Validatee: "a"}, "n1", at(0))
-	ledger.Dispatched(JobKey{Stage: 2, Model: "m", Validatee: "a"}, "n1", at(0))
+	ledger.Dispatched(jobA, "n1", at(0))
+	ledger.Dispatched(jobA, "n2", at(0))
 
-	changed := ledger.Forget(1)
+	ledger.DropJobs("n1")
 
-	if len(changed) != 1 || changed[0] != "n1" || ledger.Outstanding("n1", at(0)) != 1 {
-		t.Fatalf("changed = %v, outstanding = %d; want [n1], 1", changed, ledger.Outstanding("n1", at(0)))
+	if ledger.Outstanding("n1", at(0)) != 0 || ledger.Outstanding("n2", at(0)) != 1 {
+		t.Fatalf("outstanding n1 = %d, n2 = %d; want 0, 1", ledger.Outstanding("n1", at(0)), ledger.Outstanding("n2", at(0)))
 	}
 }
 

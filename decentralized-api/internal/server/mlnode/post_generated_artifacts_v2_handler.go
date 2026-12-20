@@ -198,6 +198,11 @@ func (s *Server) postValidatedArtifacts(ctx echo.Context, scheme types.PocScheme
 		return err
 	}
 
+	// The ML node has answered whatever the phase says, so the job leaves the ledger before any check below can drop the callback.
+	if s.verdicts != nil {
+		s.verdicts.RecordVerdict(modelID, body)
+	}
+
 	epochState := s.broker.GetPhaseTracker().GetCurrentEpochState()
 	if !poc.ShouldAcceptValidatedArtifacts(epochState) {
 		logging.Warn("ValidatedArtifactsV2-callback. Rejected - not in PoC validate phase", types.PoC,

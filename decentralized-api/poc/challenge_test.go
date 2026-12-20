@@ -5,9 +5,7 @@ import (
 	"encoding/hex"
 	"testing"
 
-	"decentralized-api/broker"
 	"decentralized-api/chainphase"
-	"decentralized-api/mlnodelink"
 
 	"github.com/productscience/inference/x/inference/types"
 	"github.com/stretchr/testify/require"
@@ -236,35 +234,4 @@ func listedTargets(list []*types.OpenPoCChallenge) []string {
 func TestSeedHex(t *testing.T) {
 	require.Equal(t, "0102", SeedHex([]byte{1, 2}))
 	require.Equal(t, "", SeedHex(nil))
-}
-
-func TestFilterNodesForValidation_UnderChallengeNothingPreserved(t *testing.T) {
-	t.Cleanup(OpenChallenges.Reset)
-	self := "gonka1self"
-	OpenChallenges.Replace(self, []*types.OpenPoCChallenge{openCh(self, 10, 400, true)}, 0)
-
-	nodes := []broker.NodeResponse{{
-		Node: broker.Node{Id: "n1"},
-		State: broker.NodeState{
-			Link:            &mlnodelink.Status{Health: mlnodelink.HealthOK, Desired: mlnodelink.ModePoCGenerate},
-			PreservedModels: map[string]bool{"m": true},
-			AdminState:      broker.AdminState{Enabled: true, Epoch: 0},
-		},
-	}}
-	filtered := filterNodesForValidation(nodes, 1, types.InferencePhase, true)
-	require.Len(t, filtered, 1)
-}
-
-func TestFilterNodesForValidation_NotUnderChallengeKeepsPreserved(t *testing.T) {
-	t.Cleanup(OpenChallenges.Reset)
-	nodes := []broker.NodeResponse{{
-		Node: broker.Node{Id: "n1"},
-		State: broker.NodeState{
-			Link:            &mlnodelink.Status{Health: mlnodelink.HealthOK, Desired: mlnodelink.ModePoCGenerate},
-			PreservedModels: map[string]bool{"m": true},
-			AdminState:      broker.AdminState{Enabled: true, Epoch: 0},
-		},
-	}}
-	filtered := filterNodesForValidation(nodes, 1, types.PoCValidatePhase, false)
-	require.Len(t, filtered, 0)
 }
