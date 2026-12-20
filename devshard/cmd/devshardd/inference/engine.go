@@ -30,6 +30,9 @@ const acquireTimeout = 2 * time.Second
 // after an epoch phase transition.
 const maxAcquireAttempts = 10
 
+// releaseAfterDeadlineTimeout bounds a release sent after the request context ended.
+const releaseAfterDeadlineTimeout = 5 * time.Second
+
 // fallbackSlotWait is how long fallback waits when every known node is at its
 // local capacity bound before retrying PickNode.
 const fallbackSlotWait = 100 * time.Millisecond
@@ -238,8 +241,11 @@ func (e *Engine) doWithLockedNode(
 		observability.ObserveMLNodeCall(path, acq.NodeId, observability.MetricPhaseTotal, started)
 
 		switch lastReason {
-		case observability.ReasonTransportErr, observability.ReasonTimeout:
+		case observability.ReasonTransportErr:
 			outcome = mlnodegen.ReleaseOutcome_TRANSPORT_ERROR
+			lastErr = httpErr
+		case observability.ReasonTimeout:
+			outcome = mlnodegen.ReleaseOutcome_TIMEOUT
 			lastErr = httpErr
 		case observability.ReasonHTTP5xx:
 			if resp != nil {
@@ -309,6 +315,12 @@ func (e *Engine) releaseNode(
 	acq *mlnodegen.AcquireMLNodeResponse,
 	outcome mlnodegen.ReleaseOutcome,
 ) (err error) {
+	if ctx.Err() != nil {
+		// The request context ended, but the release must still reach dapi with its outcome.
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), releaseAfterDeadlineTimeout)
+		defer cancel()
+	}
 	spanCtx, op := observability.Request.StartMLNodeRelease(ctx, acq.NodeId, acq.LockId, outcome.String())
 	defer op.FinishErr(&err)
 	return e.mlClient.Release(spanCtx, acq.LockId, outcome)

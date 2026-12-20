@@ -2,6 +2,7 @@ package inference
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -574,4 +575,57 @@ func TestFallback_UnknownNodeBounded(t *testing.T) {
 		require.NoError(t, err)
 	}
 	assert.Equal(t, int32(1), maxInFlight.Load(), "capacity-unknown node must be bounded, not unbounded")
+}
+
+// Test flow:
+// 1. Serve one ML node that answers with each failure the engine classifies: a 5xx, a refused connection and a request whose context ends.
+// 2. Run doWithLockedNode once per failure against a mock node manager that records the release outcome.
+// 3. Assert the 5xx and the refused connection release TRANSPORT_ERROR, and the cancelled request releases TIMEOUT although its context is done.
+func TestDoWithLockedNode_ReleaseOutcomePerFailure(t *testing.T) {
+	cases := []struct {
+		name string
+		call func(cancel context.CancelFunc) func(endpoint string) (*http.Response, error)
+		want nmgen.ReleaseOutcome
+	}{
+		{"5xx", func(context.CancelFunc) func(string) (*http.Response, error) {
+			return func(string) (*http.Response, error) {
+				return &http.Response{StatusCode: http.StatusBadGateway, Body: http.NoBody}, nil
+			}
+		}, nmgen.ReleaseOutcome_TRANSPORT_ERROR},
+		{"transport error", func(context.CancelFunc) func(string) (*http.Response, error) {
+			return func(string) (*http.Response, error) { return nil, errors.New("connection refused") }
+		}, nmgen.ReleaseOutcome_TRANSPORT_ERROR},
+		{"cancelled request", func(cancel context.CancelFunc) func(string) (*http.Response, error) {
+			return func(string) (*http.Response, error) {
+				cancel()
+				return nil, context.Canceled
+			}
+		}, nmgen.ReleaseOutcome_TIMEOUT},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			released := make(chan nmgen.ReleaseOutcome, maxAcquireAttempts)
+			ml := startEngineMLClient(t, &engineMockNM{
+				acquireFunc: func(context.Context, *nmgen.AcquireMLNodeRequest) (*nmgen.AcquireMLNodeResponse, error) {
+					return &nmgen.AcquireMLNodeResponse{LockId: "lock-1", Endpoint: "http://node.test", NodeId: "node-1"}, nil
+				},
+				releaseFunc: func(_ context.Context, req *nmgen.ReleaseMLNodeRequest) (*nmgen.ReleaseMLNodeResponse, error) {
+					released <- req.Outcome
+					return &nmgen.ReleaseMLNodeResponse{}, nil
+				},
+			})
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			eng := newTestEngine(ml, nil, nil)
+
+			_, _ = eng.doWithLockedNode(ctx, observability.PathExecute, "model-a", "42", tc.call(cancel))
+
+			select {
+			case got := <-released:
+				require.Equal(t, tc.want, got)
+			default:
+				t.Fatal("doWithLockedNode returned without releasing the lock")
+			}
+		})
+	}
 }
