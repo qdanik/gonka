@@ -170,13 +170,19 @@ func pocInitRequest(start *PoCStart) client.PoCInitGenerateRequestV2 {
 	}
 }
 
-// stopPoC stops PoC work. A wind-down needs every backend stopped; validation accepts a partial stop.
+// stopPoC stops PoC work. A wind-down needs every backend stopped; validation accepts a partial stop. Validation first reads the PoC status: a node already VALIDATING or IDLE is left alone, because a stop would abort validation that is running on the ML node after an endpoint change or a restart of this link, and the stage is recorded as stopped without a call.
 func stopPoC(ctx context.Context, api *client.Client, desired Desired, progress nodeProgress) (nodeProgress, error) {
 	callCtx, cancel := context.WithTimeout(ctx, pocCommandTimeout)
 	defer cancel()
 	stop := stopSomeBackends
 	if desired.Mode == ModePoCGenerate {
 		stop = stopEveryBackend
+	}
+	if desired.Mode == ModePoCValidate {
+		if status, err := api.PoCStatus(callCtx); err == nil && (status.Status == pocStatusValidating || status.Status == pocStatusIdle) {
+			progress.PoCStoppedStage = desired.Stage
+			return progress, nil
+		}
 	}
 	if err := stop(callCtx, api); err != nil {
 		return progress, err

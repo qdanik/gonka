@@ -1,6 +1,7 @@
 package mlnode
 
 import (
+	"fmt"
 	"net/http"
 	"slices"
 	"testing"
@@ -58,6 +59,64 @@ func TestNodeIsNoExecutorUntilItsStageStopIsDone(t *testing.T) {
 
 		if got := r.link.ValidationExecutors(testModel); !slices.Equal(got, []NodeID{"a"}) {
 			t.Fatalf("executors after the stop: %v, want [a]", got)
+		}
+	})
+}
+
+func scriptHealthyAt(r *rig, control, serving, pocStatus string) {
+	r.script(http.MethodGet, control+"/api/v1/state", mlnodetest.Reply{Body: fmt.Sprintf(`{"state":"INFERENCE","version":"v1","poc_validation_inference":true,"loaded_model":%q,"poc_status":%q}`, testModel, pocStatus)})
+	r.script(http.MethodGet, control+"/api/v1/inference/pow/status", mlnodetest.Reply{Body: fmt.Sprintf(`{"status":%q}`, pocStatus)})
+	r.script(http.MethodGet, serving+"/health", mlnodetest.Reply{})
+	r.script(http.MethodPost, control+"/api/v1/inference/pow/stop", mlnodetest.Reply{Body: `{"status":"stopped"}`})
+	r.script(http.MethodPost, control+"/api/v1/inference/pow/generate", mlnodetest.Reply{Body: `{"status":"queued"}`})
+}
+
+// Test flow:
+// 1. Start a validating node, dispatch a job and move the node to a new endpoint whose ML node reports VALIDATING.
+// 2. Let the link settle on the new endpoint.
+// 3. Assert the new endpoint received no PoC stop, so the validation still running there is not aborted.
+// 4. Assert the node is an executor.
+func TestEndpointChangeDuringValidationSendsNoPoCStop(t *testing.T) {
+	withRig(t, func(r *rig) {
+		r.scriptHealthy("a", true)
+		r.link.Upsert(specFor("a", 1, ModePoCValidate))
+		r.start()
+		r.advance(time.Second)
+		if err := r.dispatch("a"); err != nil {
+			t.Fatalf("dispatch: %v", err)
+		}
+		newControl, newServing := controlURL("a")+"/v2", servingURL("a")+"/v2"
+		scriptHealthyAt(r, newControl, newServing, "VALIDATING")
+		spec := specFor("a", 1, ModePoCValidate)
+		spec.Endpoint = Endpoint{ControlURL: newControl, ServingURL: newServing}
+		r.link.Upsert(spec)
+		r.advance(10 * time.Second)
+
+		if got := r.requests(http.MethodPost, newControl+"/api/v1/inference/pow/stop"); got != 0 {
+			t.Fatalf("PoC stops on the new endpoint: %d, want 0", got)
+		}
+		if got := r.link.ValidationExecutors(testModel); !slices.Equal(got, []NodeID{"a"}) {
+			t.Fatalf("executors: %v, want [a]", got)
+		}
+	})
+}
+
+// Test flow:
+// 1. Start a link on a validating node whose ML node already reports VALIDATING.
+// 2. Let the link settle.
+// 3. Assert no PoC stop was sent and the node is an executor.
+func TestFreshLinkOnValidatingNodeSendsNoPoCStop(t *testing.T) {
+	withRig(t, func(r *rig) {
+		scriptHealthyAt(r, controlURL("a"), servingURL("a"), "VALIDATING")
+		r.link.Upsert(specFor("a", 1, ModePoCValidate))
+		r.start()
+		r.advance(10 * time.Second)
+
+		if got := r.requests(http.MethodPost, controlURL("a")+"/api/v1/inference/pow/stop"); got != 0 {
+			t.Fatalf("PoC stops: %d, want 0", got)
+		}
+		if got := r.link.ValidationExecutors(testModel); !slices.Equal(got, []NodeID{"a"}) {
+			t.Fatalf("executors: %v, want [a]", got)
 		}
 	})
 }
