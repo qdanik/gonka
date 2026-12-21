@@ -182,3 +182,19 @@ def test_reflection_hooks_reflect_block_outputs():
     assert torch.equal(a, b) and not torch.allclose(a, plain) and torch.equal(net(h), plain)
     assert torch.allclose(a.norm(dim=-1), (r_norm := a.norm(dim=-1)))          # finite, same shape
     assert a.shape == plain.shape and bool(torch.isfinite(r_norm).all())
+
+
+def test_tape_replays_the_sampler_within_the_rounding():
+    """The request noise and the 8-bit tape give back every latent of the sampler, with no model call."""
+    diffusers = pytest.importorskip("diffusers")
+    from videoval import tape
+    sched = diffusers.FlowMatchEulerDiscreteScheduler(shift=3.0)
+    s = tape.fresh(sched, 10, "cpu")
+    gen = torch.Generator().manual_seed(0)
+    noise = torch.randn(1, 4, 2, 8, 8, generator=gen)
+    x, rep = noise.clone(), tape.Replay(sched, 10, noise)
+    for t in s.timesteps:
+        m = torch.tanh(x.roll(1, -1)) + 0.5 * torch.randn(x.shape, generator=gen)
+        x = s.step(m, t, x, return_dict=False)[0]
+        rep.advance(tape.encode(m[0], 8))
+        assert float((rep.x - x).norm() / x.norm()) < 0.01
