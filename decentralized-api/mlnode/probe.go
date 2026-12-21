@@ -90,7 +90,8 @@ func (n *node) probeOnce(ctx context.Context, plane plane) {
 	n.mutex.Lock()
 	api := n.client
 	now := time.Now()
-	shouldProbeServing := n.conditionsLocked(now).ServesVLLM && !n.trafficProvesServingLocked(now)
+	// While a restart runs the verdict discards serving answers, so a probe would only load the ML node that is busy restarting.
+	shouldProbeServing := n.acting != ActionRestart && n.conditionsLocked(now).ServesVLLM && !n.trafficProvesServingLocked(now)
 	if shouldProbeServing {
 		n.lastServingProbe = now
 	}

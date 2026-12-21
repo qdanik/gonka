@@ -184,6 +184,37 @@ func TestRestartsThatKeepMeetingAnUnavailableMLNodeStillBackOff(t *testing.T) {
 }
 
 // Test flow:
+// 1. Start an inference node, trigger a restart and hold its inference up so vLLM stays down.
+// 2. Run 30 s and assert no serving probe was sent, because the verdict discards their answers while the restart runs.
+// 3. Let the inference up finish and assert a serving probe follows within one probe interval and the node returns to OK.
+func TestNoServingProbesAreSentWhileARestartRuns(t *testing.T) {
+	withRig(t, func(r *rig) {
+		health := servingURL("a") + "/health"
+		gate := r.holdFirstAction("/inference/up")
+		r.scriptHealthy("a", false)
+		r.link.Upsert(specFor("a", 1, ModeInference))
+		r.start()
+		r.triggerRestart("a")
+		<-gate.entered
+		sent := r.requests(http.MethodGet, health)
+
+		r.advance(30 * time.Second)
+
+		if during := r.requests(http.MethodGet, health) - sent; during != 0 {
+			t.Errorf("%d serving probes during a running restart, want none", during)
+		}
+		gate.open()
+		r.advance(suspectProbeInterval)
+		if after := r.requests(http.MethodGet, health) - sent; after == 0 {
+			t.Error("no serving probe after the restart finished")
+		}
+		if got := r.status("a").Health; got != HealthOK {
+			t.Errorf("after the restart: health %v, want ok", got)
+		}
+	})
+}
+
+// Test flow:
 // 1. Fail the restart of node a, then start a restart of node b whose inference up hangs, in a fleet of two where one restart may run.
 // 2. Run past the backoff of a.
 // 3. Assert a is held by the fleet cap and did not stop or start vLLM again while b's restart held the slot.
