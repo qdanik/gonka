@@ -34,6 +34,7 @@ type linkSnapshot struct {
 	poc                 PocStatus
 	version             string
 	validationInference bool
+	eventStream         bool
 }
 
 // linkView derives the admin API fields from the link status; a node the link does not know is UNKNOWN and IDLE.
@@ -45,6 +46,7 @@ func linkView(status *mlnode.Status) linkSnapshot {
 	view.hardware = status.HardwareStatus()
 	view.version = status.Version
 	view.validationInference = status.ValidationInference == mlnode.CapabilityYes
+	view.eventStream = status.EventStream
 	if status.Converged {
 		switch status.Desired {
 		case mlnode.ModePoCGenerate:

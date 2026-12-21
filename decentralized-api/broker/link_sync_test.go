@@ -91,7 +91,7 @@ func TestSpecForKeepsTheLastDeploymentWhenModelResolutionFails(t *testing.T) {
 
 // Test flow:
 // 1. Build the admin JSON of node states with a link status each: serving, PoC generating, failed action and unknown to the link.
-// 2. Decode the four derived fields.
+// 2. Decode the five derived fields.
 // 3. Assert their names and values, which the admin API keeps stable.
 func TestNodeStateJSONIsDerivedFromTheLinkStatus(t *testing.T) {
 	cases := []struct {
@@ -101,13 +101,14 @@ func TestNodeStateJSONIsDerivedFromTheLinkStatus(t *testing.T) {
 		wantPoC    PocStatus
 		wantVer    string
 		wantVal    bool
+		wantStream bool
 	}{
-		{"serving", &mlnode.Status{Health: mlnode.HealthOK, Desired: mlnode.ModeInference, Converged: true, Version: "v3.0.8", ValidationInference: mlnode.CapabilityYes}, "INFERENCE", PocStatusIdle, "v3.0.8", true},
-		{"generating", &mlnode.Status{Health: mlnode.HealthOK, Desired: mlnode.ModePoCGenerate, Converged: true}, "POC", PocStatusGenerating, "", false},
-		{"validating", &mlnode.Status{Health: mlnode.HealthOK, Desired: mlnode.ModePoCValidate, Converged: true}, "POC", PocStatusValidating, "", false},
-		{"last action failed", &mlnode.Status{Health: mlnode.HealthOK, Desired: mlnode.ModeInference, ActionFailed: true}, "FAILED", PocStatusIdle, "", false},
-		{"failing", &mlnode.Status{Health: mlnode.HealthFailing, Desired: mlnode.ModeInference}, "FAILED", PocStatusIdle, "", false},
-		{"unknown to the link", nil, "UNKNOWN", PocStatusIdle, "", false},
+		{"serving", &mlnode.Status{Health: mlnode.HealthOK, Desired: mlnode.ModeInference, Converged: true, Version: "v3.0.8", ValidationInference: mlnode.CapabilityYes, EventStream: true}, "INFERENCE", PocStatusIdle, "v3.0.8", true, true},
+		{"generating", &mlnode.Status{Health: mlnode.HealthOK, Desired: mlnode.ModePoCGenerate, Converged: true}, "POC", PocStatusGenerating, "", false, false},
+		{"validating", &mlnode.Status{Health: mlnode.HealthOK, Desired: mlnode.ModePoCValidate, Converged: true}, "POC", PocStatusValidating, "", false, false},
+		{"last action failed", &mlnode.Status{Health: mlnode.HealthOK, Desired: mlnode.ModeInference, ActionFailed: true}, "FAILED", PocStatusIdle, "", false, false},
+		{"failing", &mlnode.Status{Health: mlnode.HealthFailing, Desired: mlnode.ModeInference}, "FAILED", PocStatusIdle, "", false, false},
+		{"unknown to the link", nil, "UNKNOWN", PocStatusIdle, "", false, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -118,12 +119,14 @@ func TestNodeStateJSONIsDerivedFromTheLinkStatus(t *testing.T) {
 				PocCurrentStatus       PocStatus `json:"poc_current_status"`
 				MlNodeVersion          string    `json:"ml_node_version"`
 				PoCValidationInference bool      `json:"poc_validation_inference"`
+				EventStream            bool      `json:"event_stream"`
 			}
 			require.NoError(t, json.Unmarshal(raw, &got))
 			require.Equal(t, tc.wantStatus, got.CurrentStatus)
 			require.Equal(t, tc.wantPoC, got.PocCurrentStatus)
 			require.Equal(t, tc.wantVer, got.MlNodeVersion)
 			require.Equal(t, tc.wantVal, got.PoCValidationInference)
+			require.Equal(t, tc.wantStream, got.EventStream)
 		})
 	}
 }

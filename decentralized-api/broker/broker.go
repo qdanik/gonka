@@ -259,7 +259,7 @@ type NodeState struct {
 	PreservedModels map[string]bool             `json:"preserved_models"`
 }
 
-// MarshalJSON derives current_status, poc_current_status, ml_node_version and poc_validation_inference from the link status.
+// MarshalJSON derives current_status, poc_current_status, ml_node_version, poc_validation_inference and event_stream from the link status.
 func (s NodeState) MarshalJSON() ([]byte, error) {
 	type Alias NodeState
 	view := linkView(s.Link)
@@ -269,6 +269,7 @@ func (s NodeState) MarshalJSON() ([]byte, error) {
 		PocCurrentStatus       PocStatus `json:"poc_current_status"`
 		MlNodeVersion          string    `json:"ml_node_version"`
 		PoCValidationInference bool      `json:"poc_validation_inference"`
+		EventStream            bool      `json:"event_stream"`
 		Alias
 	}{
 		IntendedStatus:         s.IntendedStatus.String(),
@@ -276,6 +277,7 @@ func (s NodeState) MarshalJSON() ([]byte, error) {
 		PocCurrentStatus:       view.poc,
 		MlNodeVersion:          view.version,
 		PoCValidationInference: view.validationInference,
+		EventStream:            view.eventStream,
 		Alias:                  (Alias)(s),
 	})
 }

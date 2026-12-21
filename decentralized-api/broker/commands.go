@@ -102,7 +102,6 @@ func (c GetNodesCommand) Execute(b *Broker) {
 type InferenceResult interface {
 	IsSuccess() bool
 	GetMessage() string
-	// Kind classifies the outcome for the link's health evidence.
 	Kind() mlnode.OutcomeKind
 }
 

@@ -1,6 +1,6 @@
 # mlnode
 
-Everything dapi says to an ML node and everything it concludes about one lives here: probing, a per-node health verdict, actuation (stop, inference up, PoC start and stop, restart), the validation ledger, and the admission rule routing asks before it sends inference to a node. The broker states each node's intent with `Upsert`, reads health with `Status` and routing with `Admission`, and reports inference outcomes with `ReportOutcome`; the admin API fields `current_status`, `poc_current_status`, `ml_node_version` and `poc_validation_inference` are derived from `Status`.
+Everything dapi says to an ML node and everything it concludes about one lives here: probing, a per-node health verdict, actuation (stop, inference up, PoC start and stop, restart), the validation ledger, and the admission rule routing asks before it sends inference to a node. The broker states each node's intent with `Upsert`, reads health with `Status` and routing with `Admission`, and reports inference outcomes with `ReportOutcome`; the admin API fields `current_status`, `poc_current_status`, `ml_node_version`, `poc_validation_inference` and `event_stream` are derived from `Status`.
 
 See [proposals/mlnode-link/README.md](../../proposals/mlnode-link/README.md) for the design.
 
