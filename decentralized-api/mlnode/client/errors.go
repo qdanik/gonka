@@ -1,10 +1,13 @@
 package client
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -57,4 +60,21 @@ func (e *StatusError) Is(target error) bool {
 // Error reports the status code and the answer body.
 func (e *StatusError) Error() string {
 	return fmt.Sprintf("HTTP %d: %s", e.Code, strings.TrimSpace(e.Body))
+}
+
+// Unavailable reports whether err says the ML node was not answering, not that it refused the call: 502 or 503 from its proxy, a refused connection, or a connection cut off.
+// An ML node that restarts its own app answers this way. A call that ran into its deadline or was canceled is not unavailable.
+func Unavailable(err error) bool {
+	if err == nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return false
+	}
+	var status *StatusError
+	if errors.As(err, &status) {
+		return status.Code == http.StatusBadGateway || status.Code == http.StatusServiceUnavailable
+	}
+	var phase *PhaseError
+	if errors.As(err, &phase) && phase.Phase == PhaseConnect {
+		return true
+	}
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET)
 }

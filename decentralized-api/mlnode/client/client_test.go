@@ -3,11 +3,13 @@ package client_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"testing/synctest"
 
@@ -288,5 +290,40 @@ func TestHealthAndReadyUseTheirOwnPlane(t *testing.T) {
 	got := fake.Requests()
 	if len(got) != 2 || got[0].Host != "serving.test" || got[1].Host != "control.test" {
 		t.Fatalf("requests = %+v, want serving then control", got)
+	}
+}
+
+// Test flow:
+// 1. Build the errors a call to an ML node can fail with: 502, 503, 500 and 504 answers, a refused connection, a cut-off connection, a deadline and a cancel, bare and wrapped.
+// 2. Classify each with Unavailable.
+// 3. Assert only 502, 503, a refused connection and a cut-off connection without a deadline or cancel are unavailable.
+func TestUnavailableMeansTheMLNodeWasNotAnswering(t *testing.T) {
+	phase := func(phase client.Phase, cause error) error {
+		return &client.PhaseError{Op: "stop", Phase: phase, Err: cause}
+	}
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"nil", nil, false},
+		{"502", &client.StatusError{Code: http.StatusBadGateway}, true},
+		{"503", &client.StatusError{Code: http.StatusServiceUnavailable}, true},
+		{"500", &client.StatusError{Code: http.StatusInternalServerError}, false},
+		{"504", &client.StatusError{Code: http.StatusGatewayTimeout}, false},
+		{"502 wrapped", fmt.Errorf("inference up: %w", phase(client.PhaseStatus, &client.StatusError{Code: http.StatusBadGateway})), true},
+		{"refused", phase(client.PhaseConnect, mlnodetest.ErrRefused), true},
+		{"eof", phase(client.PhaseFirstByte, io.EOF), true},
+		{"unexpected eof", phase(client.PhaseBody, io.ErrUnexpectedEOF), true},
+		{"reset", phase(client.PhaseBody, syscall.ECONNRESET), true},
+		{"dial deadline", phase(client.PhaseConnect, context.DeadlineExceeded), false},
+		{"first byte deadline", phase(client.PhaseFirstByte, context.DeadlineExceeded), false},
+		{"canceled", phase(client.PhaseConnect, context.Canceled), false},
+		{"malformed body", phase(client.PhaseBody, errors.New("invalid character")), false},
+	}
+	for _, tc := range cases {
+		if got := client.Unavailable(tc.err); got != tc.want {
+			t.Errorf("%s: Unavailable = %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }

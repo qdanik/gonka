@@ -182,3 +182,32 @@ func TestRestartsRefuseASecondClaimWhileOneIsInFlight(t *testing.T) {
 		t.Fatal("a second claim for a node with a restart in flight was granted")
 	}
 }
+
+// Test flow:
+// 1. Begin and interrupt a restart, then begin and interrupt a second and a third.
+// 2. Assert the first is retried at once, the second waits one minute and the third two.
+// 3. Assert each interruption freed the slot, so a restart of another node is not held by the fleet cap.
+func TestInterruptedRestartsBackOffOneStepLate(t *testing.T) {
+	restarts := newRestartTracker()
+	const fleet = 4
+	waits := []time.Duration{0, time.Minute, 2 * time.Minute}
+	now := at(0)
+	for i, wait := range waits {
+		if hold := restarts.Begin("a", now, fleet); hold != HoldNone {
+			t.Fatalf("restart %d held: %v", i+1, hold)
+		}
+		restarts.Interrupted("a", now)
+		if hold := restarts.Hold("b", now, 1); hold != HoldNone {
+			t.Fatalf("slot of restart %d not released: %v", i+1, hold)
+		}
+		if wait > 0 {
+			if hold := restarts.Hold("a", now.Add(wait-time.Second), fleet); hold != HoldBackoff {
+				t.Fatalf("hold %s after interrupted restart %d = %v, want backoff", wait-time.Second, i+1, hold)
+			}
+		}
+		now = now.Add(wait)
+		if hold := restarts.Hold("a", now, fleet); hold != HoldNone {
+			t.Fatalf("hold after the wait of interrupted restart %d = %v, want none", i+1, hold)
+		}
+	}
+}

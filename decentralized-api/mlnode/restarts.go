@@ -72,6 +72,19 @@ func (r *restartTracker) Finish(node NodeID, now time.Time) {
 	record.nextAllowed = now.Add(backoffAfter(record.consecutive))
 }
 
+// Interrupted releases the slot of a restart that an unavailable ML node cut short.
+// The attempt counts, but it starts the backoff of the attempt before it, so the first one is retried at once and a run of them still backs off.
+func (r *restartTracker) Interrupted(node NodeID, now time.Time) {
+	r.mutex.Lock()
+	defer r.mutex.Unlock()
+	record, found := r.nodes[node]
+	if !found {
+		return
+	}
+	record.inFlight = false
+	record.nextAllowed = now.Add(backoffAfter(record.consecutive - 1))
+}
+
 // Abandon releases the slot of a restart that never started, without a backoff.
 func (r *restartTracker) Abandon(node NodeID) {
 	r.mutex.Lock()

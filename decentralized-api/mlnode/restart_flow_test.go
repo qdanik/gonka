@@ -2,9 +2,12 @@ package mlnode
 
 import (
 	"net/http"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"decentralized-api/mlnode/client"
 	"decentralized-api/mlnode/mlnodetest"
 )
 
@@ -67,6 +70,115 @@ func TestFailedRestartStaysFailingUnderBackoffAndRetriesThroughIt(t *testing.T) 
 		r.advance(40 * time.Second)
 		if stops := r.requests(http.MethodPost, stop); stops != 3 {
 			t.Fatalf("after two minutes: stops %d, want the third restart", stops)
+		}
+	})
+}
+
+// failFirstAction rebuilds the link so that the first POST to path of node a gets reply from a broken ML node, which it returns; every other request goes to the rig's fake.
+func (r *rig) failFirstAction(path string, reply mlnodetest.Reply) *mlnodetest.Fake {
+	broken := mlnodetest.New()
+	broken.Script(http.MethodPost, controlURL("a")+path, reply)
+	base := r.fake.Transports()
+	failing := &failFirst{inner: base.Action.Transport, broken: broken, suffix: path}
+	link, err := New(DefaultConfig(), Deps{Transports: &client.Transports{Probe: base.Probe, Action: &http.Client{Transport: failing}, Stream: base.Stream}})
+	if err != nil {
+		r.t.Fatalf("New: %v", err)
+	}
+	r.link = link
+	return broken
+}
+
+type failFirst struct {
+	inner  http.RoundTripper
+	broken http.RoundTripper
+	suffix string
+	failed atomic.Bool
+}
+
+func (f *failFirst) RoundTrip(req *http.Request) (*http.Response, error) {
+	if strings.HasSuffix(req.URL.Path, f.suffix) && f.failed.CompareAndSwap(false, true) {
+		return f.broken.RoundTrip(req)
+	}
+	return f.inner.RoundTrip(req)
+}
+
+// Test flow:
+// 1. Start an inference node, trigger a restart and answer its first inference up with 502 as the ML node's proxy does while the ML node restarts the app itself.
+// 2. Let the ML node answer the next inference up, and run 10 s.
+// 3. Assert the node was restarted a second time at once, without waiting a backoff.
+func TestRestartThatMeetsTheMLNodesOwnRestartIsRetriedWithoutBackoff(t *testing.T) {
+	withRig(t, func(r *rig) {
+		stop, up := controlURL("a")+"/api/v1/stop", controlURL("a")+"/api/v1/inference/up"
+		r.scriptHealthy("a", false)
+		broken := r.failFirstAction("/api/v1/inference/up", mlnodetest.Reply{Status: http.StatusBadGateway})
+		r.link.Upsert(specFor("a", 1, ModeInference))
+		r.start()
+		r.triggerRestart("a")
+		r.script(http.MethodGet, controlURL("a")+"/api/v1/state", mlnodetest.Reply{Body: stateStopped})
+
+		r.advance(10 * time.Second)
+
+		if stops, ups := r.requests(http.MethodPost, stop), r.requests(http.MethodPost, up)+broken.Count(http.MethodPost, up); stops != 2 || ups != 2 {
+			t.Errorf("10 s after a 502 from inference up: stops %d ups %d, want the second restart already run (2 and 2)", stops, ups)
+		}
+	})
+}
+
+// Test flow:
+// 1. Start an inference node, trigger a restart and refuse the connection of its first stop as the ML node does while its container restarts.
+// 2. Let the ML node answer the next stop, and run 10 s.
+// 3. Assert the node was restarted a second time at once, without waiting a backoff.
+func TestRestartThatFindsTheMLNodeDownIsRetriedWithoutBackoff(t *testing.T) {
+	withRig(t, func(r *rig) {
+		stop, up := controlURL("a")+"/api/v1/stop", controlURL("a")+"/api/v1/inference/up"
+		r.scriptHealthy("a", false)
+		broken := r.failFirstAction("/api/v1/stop", mlnodetest.Reply{Refuse: true})
+		r.link.Upsert(specFor("a", 1, ModeInference))
+		r.start()
+		r.triggerRestart("a")
+		r.script(http.MethodGet, controlURL("a")+"/api/v1/state", mlnodetest.Reply{Body: stateStopped})
+
+		r.advance(10 * time.Second)
+
+		if stops, ups := r.requests(http.MethodPost, stop)+broken.Count(http.MethodPost, stop), r.requests(http.MethodPost, up); stops != 2 || ups != 1 {
+			t.Errorf("10 s after a refused stop: stops %d ups %d, want the second restart already run (2 and 1)", stops, ups)
+		}
+	})
+}
+
+// Test flow:
+// 1. Start an inference node whose ML node refuses every inference up, as one whose app dies each time, and trigger a restart.
+// 2. Assert the second restart runs at once, the third not inside one minute and the fourth not inside two more.
+// 3. Run past each wait and assert the next restart then runs.
+func TestRestartsThatKeepMeetingAnUnavailableMLNodeStillBackOff(t *testing.T) {
+	withRig(t, func(r *rig) {
+		stop := controlURL("a") + "/api/v1/stop"
+		r.scriptHealthy("a", false)
+		r.script(http.MethodPost, controlURL("a")+"/api/v1/inference/up", mlnodetest.Reply{Refuse: true})
+		r.link.Upsert(specFor("a", 1, ModeInference))
+		r.start()
+		r.triggerRestart("a")
+		r.script(http.MethodGet, controlURL("a")+"/api/v1/state", mlnodetest.Reply{Body: stateStopped})
+
+		r.advance(10 * time.Second)
+		if stops := r.requests(http.MethodPost, stop); stops != 2 {
+			t.Fatalf("second restart: stops %d, want 2 right after the first", stops)
+		}
+		r.advance(45 * time.Second)
+		if stops := r.requests(http.MethodPost, stop); stops != 2 {
+			t.Fatalf("third restart inside the one minute backoff: stops %d", stops)
+		}
+		r.advance(15 * time.Second)
+		if stops := r.requests(http.MethodPost, stop); stops != 3 {
+			t.Fatalf("after one minute: stops %d, want the third restart", stops)
+		}
+		r.advance(100 * time.Second)
+		if stops := r.requests(http.MethodPost, stop); stops != 3 {
+			t.Fatalf("fourth restart inside the two minute backoff: stops %d", stops)
+		}
+		r.advance(25 * time.Second)
+		if stops := r.requests(http.MethodPost, stop); stops != 4 {
+			t.Fatalf("after two more minutes: stops %d, want the fourth restart", stops)
 		}
 	})
 }
