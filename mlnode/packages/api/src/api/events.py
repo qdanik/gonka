@@ -129,15 +129,18 @@ def format_sse(event_id: str, event_type: str, data: dict) -> str:
 
 async def stream_events(
     bus: EventBus,
-    subscriber: Subscriber,
     last_event_id: Optional[str],
     snapshot: Callable[[], Awaitable[dict]],
     heartbeat_interval: float = HEARTBEAT_INTERVAL,
 ) -> AsyncIterator[str]:
     """Yields SSE frames: a replay of what the client missed, or a hello with the snapshot, then live events and a heartbeat after each quiet heartbeat_interval.
 
-    The subscriber is taken before the call, so nothing published during the replay or the snapshot is lost; queued events already covered by it are skipped.
+    The subscriber is taken when the first frame is requested and before the replay, so nothing published during the replay or the snapshot is lost, and a stream that is never iterated holds no subscriber. Queued events already covered by the replay are skipped. A bus at its cap ends the stream without a frame.
     """
+    try:
+        subscriber = bus.subscribe()
+    except TooManySubscribers:
+        return
     try:
         replay = bus.replay_after(last_event_id)
         if replay is None:
@@ -153,7 +156,7 @@ async def stream_events(
             try:
                 event = await asyncio.wait_for(subscriber.queue.get(), heartbeat_interval)
             except asyncio.TimeoutError:
-                yield format_sse(bus.event_id(bus.seq), EVENT_HEARTBEAT, {})
+                yield format_sse(bus.event_id(sent_seq), EVENT_HEARTBEAT, {})
                 continue
             if event is None:
                 return

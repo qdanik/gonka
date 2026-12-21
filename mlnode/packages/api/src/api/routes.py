@@ -10,7 +10,6 @@ from api.events import (
     SSE_HEADERS,
     SSE_MEDIA_TYPE,
     EventBus,
-    TooManySubscribers,
     stream_events,
 )
 from api.service_management import (
@@ -42,7 +41,7 @@ class StateResponse(VersionedResponse):
     inference_healthy: Optional[bool] = None  # True when ≥1 vLLM backend is up
     loaded_model: Optional[str] = None        # Model the current vLLM process was started with
     poc_validation_inference: bool = False
-    event_stream: int = EVENT_STREAM_VERSION  # Version of GET /events; absent on images without the stream
+    event_stream: int = EVENT_STREAM_VERSION
 
 
 class VersionsResponse(VersionedResponse):
@@ -143,16 +142,14 @@ async def state(request: Request) -> StateResponse:
 @router.get("/events")
 async def events(request: Request) -> StreamingResponse:
     bus: EventBus = request.app.state.event_bus
-    try:
-        subscriber = bus.subscribe()
-    except TooManySubscribers:
+    if bus.is_full():
         raise HTTPException(status_code=503, detail="Too many event streams")
 
     async def snapshot() -> dict:
         return (await build_state(request.app, current_service_state(request.app))).model_dump(mode="json")
 
     return StreamingResponse(
-        stream_events(bus, subscriber, request.headers.get(LAST_EVENT_ID_HEADER), snapshot),
+        stream_events(bus, request.headers.get(LAST_EVENT_ID_HEADER), snapshot),
         media_type=SSE_MEDIA_TYPE,
         headers=SSE_HEADERS,
     )

@@ -670,8 +670,53 @@
       },
       "StateResponse": {
         "properties": {
+          "version": {
+            "type": "string",
+            "title": "Version"
+          },
           "state": {
             "$ref": "#/components/schemas/ServiceState"
+          },
+          "poc_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Poc Status",
+            "default": null
+          },
+          "inference_healthy": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Inference Healthy",
+            "default": null
+          },
+          "loaded_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Loaded Model",
+            "default": null
+          },
+          "poc_validation_inference": {
+            "type": "boolean",
+            "title": "Poc Validation Inference",
+            "default": false
           },
           "event_stream": {
             "type": "integer",

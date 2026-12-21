@@ -112,7 +112,7 @@ async def test_subscribing_beyond_the_limit_is_refused():
 async def test_new_client_gets_hello_with_boot_id_snapshot_and_current_seq():
     bus = EventBus()
     bus.publish(EVENT_STATE, {})
-    stream = stream_events(bus, bus.subscribe(), None, snapshot)
+    stream = stream_events(bus, None, snapshot)
 
     hello = parse_frame(await anext(stream))
     bus.close()
@@ -131,7 +131,7 @@ async def test_reconnect_with_the_same_boot_replays_without_hello():
     bus.publish(EVENT_POW, {"n": 3})
     bus.close()
 
-    frames = [parse_frame(frame) async for frame in stream_events(bus, bus.subscribe(), bus.event_id(1), snapshot)]
+    frames = [parse_frame(frame) async for frame in stream_events(bus, bus.event_id(1), snapshot)]
 
     assert [(frame["id"], frame["event"]) for frame in frames] == [
         (f"{bus.boot_id}:2", EVENT_BACKEND),
@@ -145,28 +145,55 @@ async def test_reconnect_with_a_foreign_boot_gets_a_fresh_hello():
     bus.publish(EVENT_STATE, {})
     bus.close()
 
-    frames = [parse_frame(frame) async for frame in stream_events(bus, bus.subscribe(), "old-boot:5", snapshot)]
+    frames = [parse_frame(frame) async for frame in stream_events(bus, "old-boot:5", snapshot)]
 
     assert [frame["event"] for frame in frames] == [EVENT_HELLO]
     assert frames[0]["data"]["boot_id"] == bus.boot_id
 
 
 @pytest.mark.asyncio
-async def test_a_quiet_stream_sends_a_heartbeat_with_the_current_seq():
+async def test_a_quiet_stream_sends_a_heartbeat_with_the_last_sent_seq():
     bus = EventBus()
     bus.publish(EVENT_STATE, {})
-    stream = stream_events(bus, bus.subscribe(), bus.event_id(1), snapshot, heartbeat_interval=NO_WAIT)
+    bus.publish(EVENT_STATE, {})
+    stream = stream_events(bus, bus.event_id(1), snapshot, heartbeat_interval=NO_WAIT)
+    replayed = parse_frame(await anext(stream))
 
+    bus._subscribers.clear()
+    bus.publish(EVENT_STATE, {})
     heartbeat = parse_frame(await anext(stream))
 
-    assert (heartbeat["event"], heartbeat["id"]) == (EVENT_HEARTBEAT, f"{bus.boot_id}:1")
+    assert replayed["id"] == f"{bus.boot_id}:2"
+    assert (heartbeat["event"], heartbeat["id"]) == (EVENT_HEARTBEAT, f"{bus.boot_id}:2")
     await stream.aclose()
+
+
+@pytest.mark.asyncio
+async def test_a_stream_that_is_never_started_holds_no_subscriber():
+    bus = EventBus()
+    stream = stream_events(bus, None, snapshot)
+
+    await stream.aclose()
+
+    assert not bus._subscribers
+
+
+@pytest.mark.asyncio
+async def test_a_stream_on_a_full_bus_ends_without_a_frame():
+    bus = EventBus()
+    for _ in range(MAX_SUBSCRIBERS):
+        bus.subscribe()
+
+    frames = [frame async for frame in stream_events(bus, None, snapshot)]
+
+    assert frames == []
+    assert len(bus._subscribers) == MAX_SUBSCRIBERS
 
 
 @pytest.mark.asyncio
 async def test_live_events_follow_the_hello_and_closing_the_stream_unsubscribes():
     bus = EventBus()
-    stream = stream_events(bus, bus.subscribe(), None, snapshot)
+    stream = stream_events(bus, None, snapshot)
     await anext(stream)
 
     bus.publish(EVENT_BACKEND, {"port": 8001, "healthy": True})
@@ -186,7 +213,7 @@ async def test_an_event_published_while_the_hello_snapshot_was_built_is_not_lost
         bus.publish(EVENT_BACKEND, {"port": 8001, "healthy": False})
         return {"state": "INFERENCE"}
 
-    stream = stream_events(bus, bus.subscribe(), None, slow_snapshot)
+    stream = stream_events(bus, None, slow_snapshot)
 
     hello = parse_frame(await anext(stream))
     after = parse_frame(await anext(stream))
@@ -200,7 +227,7 @@ async def test_an_event_published_while_the_hello_snapshot_was_built_is_not_lost
 async def test_a_queued_event_already_in_the_replay_is_not_sent_twice():
     bus = EventBus()
     bus.publish(EVENT_STATE, {"n": 1})
-    stream = stream_events(bus, bus.subscribe(), bus.event_id(0), snapshot, heartbeat_interval=NO_WAIT)
+    stream = stream_events(bus, bus.event_id(0), snapshot, heartbeat_interval=NO_WAIT)
 
     first = parse_frame(await anext(stream))
     heartbeat = parse_frame(await anext(stream))
