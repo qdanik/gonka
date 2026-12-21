@@ -55,6 +55,7 @@ func probeServing(ctx context.Context, api *client.Client, timeout time.Duration
 	if err := api.ServingHealth(callCtx); err != nil {
 		obs := failedObservation(planeServing, err, started)
 		obs.CountsAsError = true
+		obs.Unavailable = client.Unavailable(err)
 		return obs
 	}
 	return observation{At: time.Now(), Started: started, plane: planeServing, OK: true, source: sourceProbe}

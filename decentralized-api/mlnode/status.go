@@ -14,7 +14,7 @@ const (
 	HealthUnknown Health = iota
 	// HealthOK means no counted error in the last [errorWindowSpan].
 	HealthOK
-	// HealthSuspect means a counted error in the window, a control miss or a failed serving probe: routable, ranked last.
+	// HealthSuspect means a counted error in the window, a control miss or a failed serving probe: routable, ranked last, unless the last serving probe got no answer at all.
 	HealthSuspect
 	// HealthFailing means the restart rule is met but the restart is held, a restart failed and waits to be tried again, or the node waits for the control plane or for a serving probe: not routable.
 	HealthFailing
@@ -90,9 +90,10 @@ type Status struct {
 	ActionFailed bool
 	Acting       ActionKind
 	// Reason is the error of the last failed action, else why the node is in its health.
-	Reason       string
-	HealthSince  time.Time
-	RecentErrors int
+	Reason            string
+	HealthSince       time.Time
+	RecentErrors      int
+	ServingUnanswered bool
 	// LastControlOK and LastServingOK are the times of the last successful probe of each plane.
 	LastControlOK time.Time
 	LastServingOK time.Time

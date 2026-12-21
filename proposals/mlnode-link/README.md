@@ -25,7 +25,7 @@ The failures that matter, with the code before this package (`decentralized-api/
 
 1. Inference stays available on a node during PoC validation, and validation has priority over inference. Nodes whose image lacks the capability fall back to the older behaviour, per node.
 2. Automatic vLLM restart is on, with no switch.
-3. A Suspect node keeps receiving traffic. A restart is triggered by three counted errors in less than 15 s when the latest serving probe has also failed, so request errors alone, such as cancels an older devshardd reports as transport errors, never restart a node whose `/health` answers. A quarter of the fleet at most restarts in parallel, and restarts of the same node back off.
+3. A Suspect node keeps receiving traffic, unless its last serving probe got no answer at all (connection refused or reset, 502 or 503); a counted request error starts that probe at once. A restart is triggered by three counted errors in less than 15 s when the latest serving probe has also failed, so request errors alone, such as cancels an older devshardd reports as transport errors, never restart a node whose `/health` answers. A quarter of the fleet at most restarts in parallel, and restarts of the same node back off.
 4. The ML node event stream is an extra signal source on images that serve it, switched by `DAPI_MLNODE_LINK__EVENT_STREAM_ENABLED`. Polling stays for older images and never stops.
 5. There is no runtime fallback to the old code. A switch exists only where it gates new behaviour, and is named `..._ENABLED`.
 
@@ -77,7 +77,7 @@ Only evidence that the node's serving or control plane is broken counts toward t
 
 A restart is owed from a failed restart or restart timeout until a healthy serving probe answers while vLLM is expected and serving, or until the desired mode stops running vLLM. A control-plane outage in between does not clear it, so the backoff still applies when the node comes back.
 
-A Suspect node keeps receiving traffic, ranked last. `HardwareStatus` keeps the chain vocabulary: OK and Suspect map to INFERENCE in inference mode and to POC in PoC modes, stopped maps to STOPPED, Failing, Restarting and Down map to FAILED, Unknown maps to UNKNOWN. A node whose last action failed and that is not yet what Desired asks for (`Status.ActionFailed`, for example an inference up that keeps failing) maps to FAILED whatever its health, as `broker` does for every failed command.
+A Suspect node keeps receiving traffic, ranked last, unless its last serving probe got no answer at all (`Status.ServingUnanswered`); it is routable again after a serving probe succeeds. `HardwareStatus` keeps the chain vocabulary: OK and Suspect map to INFERENCE in inference mode and to POC in PoC modes, stopped maps to STOPPED, Failing, Restarting and Down map to FAILED, Unknown maps to UNKNOWN. A node whose last action failed and that is not yet what Desired asks for (`Status.ActionFailed`, for example an inference up that keeps failing) maps to FAILED whatever its health, as `broker` does for every failed command.
 
 ## Planner
 
@@ -112,6 +112,7 @@ A non-preserved node in the validation phase has desired mode PoC validate; vLLM
 | PoC validate | yes (fresh) | Suspect | routable, cap if outstanding > 0, suspect rank |
 | PoC validate | no or unknown | any | not routable |
 | any | any | Unknown, Failing, Restarting, Down | not routable |
+| any | any | Suspect, last serving probe got no answer | not routable |
 | PoC generate, stopped | any | any | not routable |
 
 Validation stays first in two layers. Inside the ML node, vLLM's priority scheduling serves PoC requests ahead of inference where the image has it. In dapi, the cap `max(1, floor(configured * ValidationInferenceShare))` applies while the node has outstanding validation jobs; requests already running are not interrupted. A validating node ranks after an equally loaded non-validating node.

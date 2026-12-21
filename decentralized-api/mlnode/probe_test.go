@@ -191,7 +191,7 @@ func TestSuccessfulTrafficSuppressesTheServingProbeUntilItStops(t *testing.T) {
 
 // Test flow:
 // 1. Run a healthy inference node and report a success, then a server error before the next probe tick.
-// 2. Assert the next tick still probes /health: a failed request makes the node Suspect, which ends the suppression.
+// 2. Assert /health is probed right after the failed request: a counted error wakes the serving probe and ends the suppression.
 // 3. Make /health fail, report two more server errors and assert the node restarts vLLM, so detection under traffic is not delayed.
 func TestFailedTrafficEndsTheSuppressionAndStillDrivesARestart(t *testing.T) {
 	withRig(t, func(r *rig) {
@@ -205,10 +205,11 @@ func TestFailedTrafficEndsTheSuppressionAndStillDrivesARestart(t *testing.T) {
 		r.outcome("a", OutcomeSuccess)
 		r.advance(time.Second)
 		r.outcome("a", OutcomeServerError)
-		r.advance(DefaultConfig().ProbeInterval - 2*time.Second)
+		r.advance(time.Millisecond)
 		if probes := r.requests(http.MethodGet, health); probes != baseline+1 {
-			t.Fatalf("serving probes after a failed request: %d, want %d", probes, baseline+1)
+			t.Fatalf("serving probes right after a failed request: %d, want %d", probes, baseline+1)
 		}
+		r.advance(DefaultConfig().ProbeInterval - 2*time.Second)
 
 		r.script(http.MethodGet, health, mlnodetest.Reply{Status: http.StatusServiceUnavailable})
 		r.advance(3 * time.Second)
@@ -307,6 +308,115 @@ func TestFailingHealthUnderSuccessfulTrafficStillRestartsTheNode(t *testing.T) {
 
 		if stops := r.stops("a"); stops != 1 {
 			t.Fatalf("vLLM stopped %d times, want 1 restart; health %v", stops, r.status("a").Health)
+		}
+	})
+}
+
+// Test flow:
+// 1. Run a healthy inference node with traffic, then make /health refuse the connection or answer 502 (vLLM gone, nginx up) and report one server error.
+// 2. Advance 100 ms and assert the node is not routable at the link and in admission, stays Suspect, reports INFERENCE to the chain, and nothing restarted it.
+// 3. Bring /health back, advance two seconds and assert the node is routable again.
+func TestUnansweredServingProbeTakesASuspectNodeOutOfRoutingAtOnce(t *testing.T) {
+	cases := []struct {
+		name  string
+		reply mlnodetest.Reply
+	}{
+		{"connection refused", mlnodetest.Reply{Refuse: true}},
+		{"bad gateway", mlnodetest.Reply{Status: http.StatusBadGateway}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			withRig(t, func(r *rig) {
+				r.scriptHealthy("a", false)
+				r.link.Upsert(specFor("a", 1, ModeInference))
+				r.start()
+				health := servingURL("a") + "/health"
+				r.advance(time.Second)
+				r.outcome("a", OutcomeSuccess)
+				r.script(http.MethodGet, health, tc.reply)
+
+				r.outcome("a", OutcomeServerError)
+				r.advance(100 * time.Millisecond)
+
+				status := r.status("a")
+				if status.Routable() || r.link.Admission("a", ModeInference).Routable {
+					t.Fatalf("node routable 100 ms after a request error and an unanswered /health: %+v", status)
+				}
+				if status.Health != HealthSuspect || status.HardwareStatus().String() != "INFERENCE" {
+					t.Fatalf("health %v, chain status %s; want Suspect and INFERENCE", status.Health, status.HardwareStatus())
+				}
+				if stops := r.stops("a"); stops != 0 {
+					t.Fatalf("vLLM stopped %d times by one request error, want 0", stops)
+				}
+
+				r.script(http.MethodGet, health, mlnodetest.Reply{})
+				r.advance(2 * time.Second)
+				if !r.status("a").Routable() {
+					t.Fatalf("node not routable after /health answered again: %+v", r.status("a"))
+				}
+			})
+		})
+	}
+}
+
+// Test flow:
+// 1. Run a healthy inference node whose /health answers, then report request errors that say nothing about the node: transport, server and timeout outcomes.
+// 2. Repeat with /health answering 500 and with /health hanging past the serving timeout.
+// 3. Assert the node stays Suspect or OK, stays routable and is never stopped, so decision 3 holds: only a /health with no answer pulls a node.
+func TestRequestErrorsWithAnAnsweringHealthKeepTheNodeRoutable(t *testing.T) {
+	cases := []struct {
+		name  string
+		reply mlnodetest.Reply
+		kinds []OutcomeKind
+	}{
+		{"health ok", mlnodetest.Reply{}, []OutcomeKind{OutcomeTransportError, OutcomeServerError, OutcomeTimeout}},
+		{"health answers 500", mlnodetest.Reply{Status: http.StatusInternalServerError}, []OutcomeKind{OutcomeTransportError}},
+		{"health hangs", mlnodetest.Reply{Hang: true}, []OutcomeKind{OutcomeTransportError}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			withRig(t, func(r *rig) {
+				r.scriptHealthy("a", false)
+				r.link.Upsert(specFor("a", 1, ModeInference))
+				r.start()
+				r.script(http.MethodGet, servingURL("a")+"/health", tc.reply)
+
+				for _, kind := range tc.kinds {
+					r.outcome("a", kind)
+					r.advance(3 * time.Second)
+					status := r.status("a")
+					if !status.Routable() || (status.Health != HealthOK && status.Health != HealthSuspect) {
+						t.Fatalf("after outcome %v: health %v, routable %v; want a routable OK or Suspect node", kind, status.Health, status.Routable())
+					}
+				}
+
+				if stops := r.stops("a"); stops != 0 {
+					t.Fatalf("vLLM stopped %d times, want 0", stops)
+				}
+			})
+		})
+	}
+}
+
+// Test flow:
+// 1. Run a healthy inference node and note how many /health probes ran.
+// 2. Report ten server errors within 900 ms.
+// 3. Assert exactly one extra /health probe ran: errors inside one coalescing second wake the probe once.
+func TestRequestErrorsInOneSecondWakeTheServingProbeOnce(t *testing.T) {
+	withRig(t, func(r *rig) {
+		r.scriptHealthy("a", false)
+		r.link.Upsert(specFor("a", 1, ModeInference))
+		r.start()
+		health := servingURL("a") + "/health"
+		baseline := r.requests(http.MethodGet, health)
+
+		for range 10 {
+			r.outcome("a", OutcomeServerError)
+			r.advance(90 * time.Millisecond)
+		}
+
+		if probes := r.requests(http.MethodGet, health); probes != baseline+1 {
+			t.Fatalf("serving probes after ten errors in 900 ms: %d, want %d", probes, baseline+1)
 		}
 	})
 }

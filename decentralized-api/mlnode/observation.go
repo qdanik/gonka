@@ -33,6 +33,7 @@ type observation struct {
 	source  source
 	// CountsAsError is false for failures that are not evidence about the node, such as a request timeout or a 4xx.
 	CountsAsError bool
+	Unavailable   bool
 	Reason        string
 	// State and PoC are set on a successful control probe.
 	State *client.State

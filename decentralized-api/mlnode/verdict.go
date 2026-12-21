@@ -9,17 +9,18 @@ type verdict struct {
 	Since  time.Time
 	Reason string
 
-	window           errorWindow
-	controlMisses    int
-	controlSuccesses int
-	controlOK        bool
-	servingSeen      bool
-	servingProbeOK   bool
-	restartDone      bool
-	restartOwed      bool
-	restartDoneAt    time.Time
-	lastControlOK    time.Time
-	lastServingOK    time.Time
+	window            errorWindow
+	controlMisses     int
+	controlSuccesses  int
+	controlOK         bool
+	servingSeen       bool
+	servingProbeOK    bool
+	servingUnanswered bool
+	restartDone       bool
+	restartOwed       bool
+	restartDoneAt     time.Time
+	lastControlOK     time.Time
+	lastServingOK     time.Time
 }
 
 // conditions is what the health state machine needs to know besides the evidence.
@@ -143,10 +144,17 @@ func (v verdict) withServing(obs observation) verdict {
 		v.Reason = obs.Reason
 	}
 	if obs.source == sourceProbe {
+		v.servingUnanswered = obs.Unavailable || v.ServingUnanswered()
 		v.servingSeen = true
 		v.servingProbeOK = false
 	}
 	return v
+}
+
+// ServingUnanswered reports whether the current run of failed serving probes includes one the ML node did not answer at all.
+// Only routing reads it; the restart rule does not.
+func (v verdict) ServingUnanswered() bool {
+	return v.servingUnanswered && v.servingSeen && !v.servingProbeOK
 }
 
 func (v verdict) settle(now time.Time, cond conditions) verdict {

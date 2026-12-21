@@ -22,8 +22,11 @@ func (r *rig) stops(name string) int {
 
 func (r *rig) triggerRestart(name string) {
 	health := servingURL(name) + "/health"
-	r.script(http.MethodGet, health, mlnodetest.Reply{Status: http.StatusServiceUnavailable})
+	r.script(http.MethodGet, health, mlnodetest.Reply{})
 	for i := 0; i < errorsToRestart; i++ {
+		if i == errorsToRestart-1 {
+			r.script(http.MethodGet, health, mlnodetest.Reply{Status: http.StatusServiceUnavailable})
+		}
 		r.outcome(name, OutcomeServerError)
 		r.advance(3 * time.Second)
 	}
@@ -381,8 +384,8 @@ func TestFailedRestartThenControlPlaneOutageGetsNoUpInsideBackoff(t *testing.T) 
 		r.script(http.MethodPost, up, mlnodetest.Reply{Status: http.StatusInternalServerError})
 		r.link.Upsert(specFor("a", 1, ModeInference))
 		r.start()
-		r.script(http.MethodGet, servingURL("a")+"/health", mlnodetest.Reply{Status: http.StatusServiceUnavailable})
 		r.triggerRestart("a")
+		r.script(http.MethodGet, servingURL("a")+"/health", mlnodetest.Reply{Status: http.StatusServiceUnavailable})
 		r.script(http.MethodGet, state, mlnodetest.Reply{Body: stateStopped})
 		r.advance(3 * time.Second)
 		r.script(http.MethodGet, state, mlnodetest.Reply{Refuse: true})

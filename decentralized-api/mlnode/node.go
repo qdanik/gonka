@@ -232,7 +232,12 @@ func (n *node) reportOutcome(o Outcome) {
 	if obs.OK {
 		n.lastTrafficOK = o.At
 	}
+	before := n.verdict.window.count(o.At)
 	n.applyLocked(obs)
+	// A counted error wakes the serving probe, which tells a node that does not answer from a request that failed on its own.
+	if n.verdict.window.count(o.At) > before {
+		signal(n.kick)
+	}
 }
 
 // refresh re-evaluates the node without new evidence: a hold may have ended or a count changed.
@@ -470,6 +475,7 @@ func (n *node) statusLocked(now time.Time) Status {
 		Reason:                n.reasonLocked(),
 		HealthSince:           n.verdict.Since,
 		RecentErrors:          n.verdict.RecentErrors(now),
+		ServingUnanswered:     n.verdict.ServingUnanswered(),
 		LastControlOK:         n.verdict.lastControlOK,
 		LastServingOK:         n.verdict.lastServingOK,
 		Version:               n.version,

@@ -3,6 +3,8 @@ package mlnode
 import (
 	"testing"
 	"time"
+
+	"decentralized-api/mlnode/client"
 )
 
 var servingEnv = conditions{VLLMExpected: true, ServesVLLM: true}
@@ -455,5 +457,55 @@ func TestLostVLLMOwesARestartUntilAFreshServingProbe(t *testing.T) {
 		if vllmLost(verdict{Health: health}).restartOwed {
 			t.Errorf("loss owed a restart on a %v verdict", health)
 		}
+	}
+}
+
+func unansweredProbe(offset float64, unavailable bool) observation {
+	obs := servingProbeResult(false, offset)
+	obs.Unavailable = unavailable
+	return obs
+}
+
+// Test flow:
+// 1. Take a healthy node and feed a serving probe that got no answer, then a state answer reporting the vLLM backends unhealthy.
+// 2. Assert the flag survives the second failed observation and a successful probe clears it.
+// 3. Feed a failed probe that did answer and assert it does not set the flag.
+func TestUnansweredServingProbeFlagLastsUntilAProbeSucceeds(t *testing.T) {
+	v := feed(healthyVerdict(), servingEnv, unansweredProbe(1, true))
+	if !v.ServingUnanswered() {
+		t.Fatalf("flag not set after a probe with no answer")
+	}
+
+	unhealthy, _ := inferenceUnhealthyObservation(observation{At: at(seconds(2)), State: &client.State{InferenceHealthy: new(bool)}})
+	v = feed(v, servingEnv, unhealthy)
+	if !v.ServingUnanswered() {
+		t.Fatalf("flag cleared by a failed observation that is not a probe with no answer")
+	}
+
+	v = feed(v, servingEnv, servingProbeResult(true, 4))
+	if v.ServingUnanswered() {
+		t.Fatalf("flag still set after a successful serving probe")
+	}
+	if v = feed(v, servingEnv, unansweredProbe(20, false)); v.ServingUnanswered() {
+		t.Fatalf("a failed probe that did answer set the flag")
+	}
+}
+
+// Test flow:
+// 1. Feed the same observations to two healthy verdicts, one whose failed serving probes got no answer and one whose probes answered with a failure.
+// 2. Assert health, counted errors and the restart debt are equal at every step, so the flag never changes the restart rule.
+func TestUnansweredFlagDoesNotChangeTheRestartRule(t *testing.T) {
+	unanswered, answered := healthyVerdict(), healthyVerdict()
+	for _, offset := range []float64{1, 5, 9} {
+		unanswered = feed(unanswered, servingEnv, controlProbe(true, offset), unansweredProbe(offset, true))
+		answered = feed(answered, servingEnv, controlProbe(true, offset), unansweredProbe(offset, false))
+
+		now := at(seconds(offset))
+		if unanswered.Health != answered.Health || unanswered.RecentErrors(now) != answered.RecentErrors(now) || unanswered.restartOwed != answered.restartOwed {
+			t.Fatalf("at %v s: health %v/%v, errors %d/%d, owed %v/%v; want equal", offset, unanswered.Health, answered.Health, unanswered.RecentErrors(now), answered.RecentErrors(now), unanswered.restartOwed, answered.restartOwed)
+		}
+	}
+	if unanswered.Health != HealthRestarting {
+		t.Fatalf("health %v after three failed probes, want restarting", unanswered.Health)
 	}
 }

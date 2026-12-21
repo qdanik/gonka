@@ -1,8 +1,11 @@
 package mlnode
 
 import (
+	"net/http"
 	"testing"
 	"time"
+
+	"decentralized-api/mlnode/mlnodetest"
 )
 
 // Test flow:
@@ -58,6 +61,35 @@ func TestDispatchRacingRemoveLeavesNoOrphanJob(t *testing.T) {
 		}
 		if got := r.link.Admission("a", ModePoCValidate); got.MaxConcurrent != 8 || r.status("a").ValidationOutstanding != 0 {
 			t.Fatalf("re-added node inherits the removed node's job: admission %+v outstanding %d", got, r.status("a").ValidationOutstanding)
+		}
+	})
+}
+
+// Test flow:
+// 1. Start a capable validating node and assert it is a validation executor.
+// 2. Make /health refuse the connection and report a server error from a real request.
+// 3. Assert the node is no longer an executor while its health is Suspect, and is one again once /health answers.
+func TestValidationIsNotDispatchedToANodeThatDoesNotAnswer(t *testing.T) {
+	withRig(t, func(r *rig) {
+		r.scriptHealthy("a", true)
+		r.link.Upsert(specFor("a", 1, ModePoCValidate))
+		r.start()
+		r.advance(time.Second)
+		if got := r.link.ValidationExecutors(testModel); len(got) != 1 {
+			t.Fatalf("setup: executors %v, want the node", got)
+		}
+
+		r.script(http.MethodGet, servingURL("a")+"/health", mlnodetest.Reply{Refuse: true})
+		r.outcome("a", OutcomeServerError)
+		r.advance(100 * time.Millisecond)
+		if got := r.link.ValidationExecutors(testModel); len(got) != 0 || r.status("a").Health != HealthSuspect {
+			t.Fatalf("executors %v, health %v; want none and Suspect", got, r.status("a").Health)
+		}
+
+		r.script(http.MethodGet, servingURL("a")+"/health", mlnodetest.Reply{})
+		r.advance(2 * time.Second)
+		if got := r.link.ValidationExecutors(testModel); len(got) != 1 {
+			t.Fatalf("executors %v after /health answered, want the node", got)
 		}
 	})
 }

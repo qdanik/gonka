@@ -51,6 +51,9 @@ const minimumValidationInferenceCap = 1
 // refusal says why the node cannot take an inference request while the broker wants it in desired, or returns "" when it can.
 func (s Status) refusal(desired Mode) string {
 	if !s.healthRoutable() {
+		if s.Health == HealthSuspect {
+			return "serving plane not answering"
+		}
 		return "health " + s.Health.String()
 	}
 	switch desired {
@@ -71,8 +74,9 @@ func (s Status) refusal(desired Mode) string {
 	return noRefusal
 }
 
+// healthRoutable lets a Suspect node keep traffic unless its last serving probe got no answer at all.
 func (s Status) healthRoutable() bool {
-	return s.Health == HealthOK || s.Health == HealthSuspect
+	return s.Health == HealthOK || (s.Health == HealthSuspect && !s.ServingUnanswered)
 }
 
 func (s Status) servesInference() bool {

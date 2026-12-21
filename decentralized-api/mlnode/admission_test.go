@@ -42,6 +42,8 @@ func TestAdmitFollowsTheAdmissionTable(t *testing.T) {
 		{"inference suspect", servingStatus(HealthSuspect), ModeInference, true, 8, RankSuspect},
 		{"validate capable ok, nothing outstanding", validating(HealthOK, 0), ModePoCValidate, true, 8, RankNormal},
 		{"validate capable ok, outstanding", validating(HealthOK, 3), ModePoCValidate, true, 2, RankValidating},
+		{"inference suspect, serving plane not answering", func() Status { s := servingStatus(HealthSuspect); s.ServingUnanswered = true; return s }(), ModeInference, false, 0, 0},
+		{"validate capable suspect, serving plane not answering", func() Status { s := validating(HealthSuspect, 0); s.ServingUnanswered = true; return s }(), ModePoCValidate, false, 0, 0},
 		{"validate capable suspect, outstanding", validating(HealthSuspect, 3), ModePoCValidate, true, 2, RankSuspect},
 		{"validate capable suspect, nothing outstanding", validating(HealthSuspect, 0), ModePoCValidate, true, 8, RankSuspect},
 		{"validate capability no", func() Status { s := validating(HealthOK, 0); s.ValidationInference = CapabilityNo; return s }(), ModePoCValidate, false, 0, 0},
@@ -90,6 +92,7 @@ func TestNodeWithoutCapabilityIsRoutableOnlyForInference(t *testing.T) {
 // 1. Build statuses with each health value, desired inference or PoC.
 // 2. Map them to the chain status.
 // 3. Assert OK and Suspect follow the desired mode, Failing, Restarting and Down are FAILED and Unknown is UNKNOWN.
+// 4. Assert a Suspect node whose serving plane does not answer still reports its desired mode.
 func TestHardwareStatusMapsEveryHealth(t *testing.T) {
 	cases := []struct {
 		health  Health
@@ -111,6 +114,9 @@ func TestHardwareStatusMapsEveryHealth(t *testing.T) {
 		if got != tc.want {
 			t.Errorf("health %v desired %v: %s, want %s", tc.health, tc.desired, got, tc.want)
 		}
+	}
+	if got := (Status{Health: HealthSuspect, Desired: ModeInference, ServingUnanswered: true}).HardwareStatus().String(); got != "INFERENCE" {
+		t.Errorf("suspect with no serving answer: %s, want INFERENCE", got)
 	}
 }
 
