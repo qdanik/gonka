@@ -109,9 +109,9 @@ type InferenceResult interface {
 type InferenceSuccess struct {
 }
 
+// InferenceError is a failed inference request. OutcomeKind is what failed; the zero value, which is the success kind, is reported as a transport error.
 type InferenceError struct {
-	Message string
-	// OutcomeKind is what failed; the zero value, which is the success kind, is reported as a transport error.
+	Message     string
 	OutcomeKind mlnode.OutcomeKind
 }
 

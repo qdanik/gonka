@@ -236,16 +236,15 @@ type AdminState struct {
 	Epoch   uint64 `json:"epoch"`
 }
 
+// NodeState is the broker's view of a node. Link is the ML node link's status of the node and StatusTimestamp is the link's HealthSince; GetNodes sets both on the copies it returns.
 type NodeState struct {
 	IntendedStatus    types.HardwareNodeStatus `json:"intended_status"`
 	PocIntendedStatus PocStatus                `json:"poc_intended_status"`
 
-	// Link is the ML node link's status of the node; it is set on the copies GetNodes returns.
 	Link *mlnode.Status `json:"-"`
 
-	LockCount     int    `json:"lock_count"`
-	FailureReason string `json:"failure_reason"`
-	// StatusTimestamp is the link's HealthSince; GetNodes sets it on the copies it returns.
+	LockCount       int        `json:"lock_count"`
+	FailureReason   string     `json:"failure_reason"`
 	StatusTimestamp time.Time  `json:"status_timestamp"`
 	AdminState      AdminState `json:"admin_state"`
 	// RegistrationSeq is assigned once at RegisterNode. It does not

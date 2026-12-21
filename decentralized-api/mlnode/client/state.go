@@ -9,17 +9,15 @@ const (
 	StateStopped   = "STOPPED"
 )
 
-// State is the answer of GET /api/v1/state.
+// State is the answer of GET /api/v1/state. PoCStatus is the aggregate PoC status, empty outside the inference mode and on images that do not report it. InferenceHealthy is the ML node's own view of its vLLM backends, nil when not reported. EventStreamVersion is the version of GET /api/v1/events, zero on images without the stream.
 type State struct {
 	State                  string `json:"state"`
 	Version                string `json:"version"`
 	PoCValidationInference bool   `json:"poc_validation_inference"`
 	LoadedModel            string `json:"loaded_model"`
-	// PoCStatus is the aggregate PoC status; empty outside the inference mode and on images that do not report it.
-	PoCStatus string `json:"poc_status,omitempty"`
-	// InferenceHealthy is the ML node's own view of its vLLM backends; nil when not reported.
-	InferenceHealthy   *bool `json:"inference_healthy,omitempty"`
-	EventStreamVersion int   `json:"event_stream,omitempty"`
+	PoCStatus              string `json:"poc_status,omitempty"`
+	InferenceHealthy       *bool  `json:"inference_healthy,omitempty"`
+	EventStreamVersion     int    `json:"event_stream,omitempty"`
 }
 
 // State reads the ML node's mode and self-reported capabilities from the control plane.

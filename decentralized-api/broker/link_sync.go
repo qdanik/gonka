@@ -223,11 +223,10 @@ func (b *Broker) selectInferenceModel(node *NodeWithState) (*types.Model, error)
 	return nil, errNoEpochModel
 }
 
+// noAppliedFingerprint seeds a node whose records say nothing about what it runs, so the link keeps it as it is. redeployFingerprint is a fingerprint no deployment has: seeding it makes the link redeploy a node whose records cannot confirm what it runs.
 const (
-	// noAppliedFingerprint seeds a node whose records say nothing about what it runs, so the link keeps it as it is.
 	noAppliedFingerprint = ""
-	// redeployFingerprint is a fingerprint no deployment has: seeding it makes the link redeploy a node whose records cannot confirm what it runs.
-	redeployFingerprint = "redeploy"
+	redeployFingerprint  = "redeploy"
 )
 
 // appliedFingerprint reads the fingerprint a previous run applied.

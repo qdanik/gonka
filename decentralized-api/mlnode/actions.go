@@ -11,15 +11,14 @@ import (
 	"github.com/productscience/inference/x/inference/types"
 )
 
+// The PoC statuses a node reports; pocStatusUnknown is the status of a node that is not running vLLM or has not reported one, and defaultRevision is the commit of a deployment that loads the model's default revision.
 const (
 	pocStatusGenerating = "GENERATING"
 	pocStatusValidating = "VALIDATING"
 	pocStatusMixed      = "MIXED"
 	pocStatusIdle       = "IDLE"
-	// pocStatusUnknown is the PoC status of a node that is not running vLLM or has not reported one.
-	pocStatusUnknown = ""
-	// defaultRevision is the commit of a deployment that loads the model's default revision.
-	defaultRevision = ""
+	pocStatusUnknown    = ""
+	defaultRevision     = ""
 )
 
 // pocStatusNeedsStop reports whether the ML node's aggregate PoC status means generation or validation work is running.
