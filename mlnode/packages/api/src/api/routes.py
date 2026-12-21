@@ -1,16 +1,15 @@
 from typing import Optional
 
 from fastapi import APIRouter, FastAPI, HTTPException, Request
-from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from api.events import (
     EVENT_STREAM_VERSION,
     LAST_EVENT_ID_HEADER,
-    SSE_HEADERS,
-    SSE_MEDIA_TYPE,
     EventBus,
-    stream_events,
+    EventStreamResponse,
+    TooManySubscribers,
+    open_event_stream,
 )
 from api.service_management import (
     ServiceState,
@@ -140,19 +139,16 @@ async def state(request: Request) -> StateResponse:
 
 
 @router.get("/events")
-async def events(request: Request) -> StreamingResponse:
+async def events(request: Request) -> EventStreamResponse:
     bus: EventBus = request.app.state.event_bus
-    if bus.is_full():
-        raise HTTPException(status_code=503, detail="Too many event streams")
 
     async def snapshot() -> dict:
         return (await build_state(request.app, current_service_state(request.app))).model_dump(mode="json")
 
-    return StreamingResponse(
-        stream_events(bus, request.headers.get(LAST_EVENT_ID_HEADER), snapshot),
-        media_type=SSE_MEDIA_TYPE,
-        headers=SSE_HEADERS,
-    )
+    try:
+        return open_event_stream(bus, request.headers.get(LAST_EVENT_ID_HEADER), snapshot)
+    except TooManySubscribers:
+        raise HTTPException(status_code=503, detail="Too many event streams")
 
 
 @router.get("/versions")

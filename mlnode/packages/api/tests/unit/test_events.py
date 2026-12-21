@@ -1,5 +1,6 @@
 """Tests for the event bus behind GET /api/v1/events: ring, replay, framing and the stream generator."""
 
+import asyncio
 import json
 
 import pytest
@@ -17,6 +18,7 @@ from api.events import (
     EventBus,
     TooManySubscribers,
     format_sse,
+    open_event_stream,
     state_event_type,
     stream_events,
 )
@@ -112,7 +114,7 @@ async def test_subscribing_beyond_the_limit_is_refused():
 async def test_new_client_gets_hello_with_boot_id_snapshot_and_current_seq():
     bus = EventBus()
     bus.publish(EVENT_STATE, {})
-    stream = stream_events(bus, None, snapshot)
+    stream = stream_events(bus, bus.subscribe(), None, snapshot)
 
     hello = parse_frame(await anext(stream))
     bus.close()
@@ -131,7 +133,7 @@ async def test_reconnect_with_the_same_boot_replays_without_hello():
     bus.publish(EVENT_POW, {"n": 3})
     bus.close()
 
-    frames = [parse_frame(frame) async for frame in stream_events(bus, bus.event_id(1), snapshot)]
+    frames = [parse_frame(frame) async for frame in stream_events(bus, bus.subscribe(), bus.event_id(1), snapshot)]
 
     assert [(frame["id"], frame["event"]) for frame in frames] == [
         (f"{bus.boot_id}:2", EVENT_BACKEND),
@@ -145,7 +147,7 @@ async def test_reconnect_with_a_foreign_boot_gets_a_fresh_hello():
     bus.publish(EVENT_STATE, {})
     bus.close()
 
-    frames = [parse_frame(frame) async for frame in stream_events(bus, "old-boot:5", snapshot)]
+    frames = [parse_frame(frame) async for frame in stream_events(bus, bus.subscribe(), "old-boot:5", snapshot)]
 
     assert [frame["event"] for frame in frames] == [EVENT_HELLO]
     assert frames[0]["data"]["boot_id"] == bus.boot_id
@@ -156,7 +158,7 @@ async def test_a_quiet_stream_sends_a_heartbeat_with_the_last_sent_seq():
     bus = EventBus()
     bus.publish(EVENT_STATE, {})
     bus.publish(EVENT_STATE, {})
-    stream = stream_events(bus, bus.event_id(1), snapshot, heartbeat_interval=NO_WAIT)
+    stream = stream_events(bus, bus.subscribe(), bus.event_id(1), snapshot, heartbeat_interval=NO_WAIT)
     replayed = parse_frame(await anext(stream))
 
     bus._subscribers.clear()
@@ -168,32 +170,79 @@ async def test_a_quiet_stream_sends_a_heartbeat_with_the_last_sent_seq():
     await stream.aclose()
 
 
+# Test flow:
+# 1. Open MAX_SUBSCRIBERS + 1 streams on one bus at once.
+# 2. Collect what each open returned.
+# 3. Assert exactly one open was refused with TooManySubscribers and the bus holds exactly MAX_SUBSCRIBERS subscribers.
 @pytest.mark.asyncio
-async def test_a_stream_that_is_never_started_holds_no_subscriber():
+async def test_concurrent_opens_over_the_cap_refuse_exactly_the_surplus():
     bus = EventBus()
-    stream = stream_events(bus, None, snapshot)
 
-    await stream.aclose()
+    async def open_one():
+        await asyncio.sleep(NO_WAIT)
+        return open_event_stream(bus, None, snapshot)
+
+    results = await asyncio.gather(*(open_one() for _ in range(MAX_SUBSCRIBERS + 1)), return_exceptions=True)
+
+    refused = [result for result in results if isinstance(result, TooManySubscribers)]
+    assert len(refused) == 1
+    assert len(bus._subscribers) == MAX_SUBSCRIBERS
+
+
+# Test flow:
+# 1. Open a stream response and call it with a send that fails before the first byte, as a client that left does.
+# 2. Let the failure propagate.
+# 3. Assert the subscriber is released although the generator never started.
+@pytest.mark.asyncio
+async def test_a_response_whose_send_fails_before_the_start_releases_its_subscriber():
+    bus = EventBus()
+    response = open_event_stream(bus, None, snapshot)
+    assert len(bus._subscribers) == 1
+
+    async def receive():
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        raise RuntimeError("client gone")
+
+    with pytest.raises(RuntimeError):
+        await response({"type": "http", "asgi": {"spec_version": "2.4"}}, receive, send)
 
     assert not bus._subscribers
 
 
+# Test flow:
+# 1. Open a stream response on a closed bus and run it to its end.
+# 2. Collect the frames sent.
+# 3. Assert the hello was sent and the subscriber was released.
 @pytest.mark.asyncio
-async def test_a_stream_on_a_full_bus_ends_without_a_frame():
+async def test_a_response_that_runs_to_its_end_sends_the_hello_and_releases_its_subscriber():
     bus = EventBus()
-    for _ in range(MAX_SUBSCRIBERS):
-        bus.subscribe()
+    response = open_event_stream(bus, None, snapshot)
+    bus.close()
+    sent = []
 
-    frames = [frame async for frame in stream_events(bus, None, snapshot)]
+    async def receive():
+        await asyncio.Event().wait()
 
-    assert frames == []
-    assert len(bus._subscribers) == MAX_SUBSCRIBERS
+    async def send(message):
+        sent.append(message)
+
+    await response({"type": "http", "asgi": {"spec_version": "2.4"}}, receive, send)
+
+    body = b"".join(message.get("body", b"") for message in sent)
+    assert parse_frame(body.decode())["event"] == EVENT_HELLO
+    assert not bus._subscribers
 
 
+# Test flow:
+# 1. Start a stream, read its hello, then publish an event and read it as a live frame.
+# 2. Read the next frame on a quiet stream.
+# 3. Assert the live frame follows the hello and the stream keeps its subscriber until the response releases it.
 @pytest.mark.asyncio
-async def test_live_events_follow_the_hello_and_closing_the_stream_unsubscribes():
+async def test_live_events_follow_the_hello():
     bus = EventBus()
-    stream = stream_events(bus, None, snapshot)
+    stream = stream_events(bus, bus.subscribe(), None, snapshot)
     await anext(stream)
 
     bus.publish(EVENT_BACKEND, {"port": 8001, "healthy": True})
@@ -202,7 +251,6 @@ async def test_live_events_follow_the_hello_and_closing_the_stream_unsubscribes(
     assert (live["event"], live["id"]) == (EVENT_BACKEND, f"{bus.boot_id}:1")
     assert len(bus._subscribers) == 1
     await stream.aclose()
-    assert not bus._subscribers
 
 
 @pytest.mark.asyncio
@@ -213,7 +261,7 @@ async def test_an_event_published_while_the_hello_snapshot_was_built_is_not_lost
         bus.publish(EVENT_BACKEND, {"port": 8001, "healthy": False})
         return {"state": "INFERENCE"}
 
-    stream = stream_events(bus, None, slow_snapshot)
+    stream = stream_events(bus, bus.subscribe(), None, slow_snapshot)
 
     hello = parse_frame(await anext(stream))
     after = parse_frame(await anext(stream))
@@ -227,7 +275,7 @@ async def test_an_event_published_while_the_hello_snapshot_was_built_is_not_lost
 async def test_a_queued_event_already_in_the_replay_is_not_sent_twice():
     bus = EventBus()
     bus.publish(EVENT_STATE, {"n": 1})
-    stream = stream_events(bus, bus.event_id(0), snapshot, heartbeat_interval=NO_WAIT)
+    stream = stream_events(bus, bus.subscribe(), bus.event_id(0), snapshot, heartbeat_interval=NO_WAIT)
 
     first = parse_frame(await anext(stream))
     heartbeat = parse_frame(await anext(stream))

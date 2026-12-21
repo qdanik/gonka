@@ -9,6 +9,8 @@ from collections import deque
 from dataclasses import dataclass
 from typing import AsyncIterator, Awaitable, Callable, Deque, Optional, Set
 
+from fastapi.responses import StreamingResponse
+
 from common.logger import create_logger
 
 logger = create_logger(__name__)
@@ -129,39 +131,59 @@ def format_sse(event_id: str, event_type: str, data: dict) -> str:
 
 async def stream_events(
     bus: EventBus,
+    subscriber: Subscriber,
     last_event_id: Optional[str],
     snapshot: Callable[[], Awaitable[dict]],
     heartbeat_interval: float = HEARTBEAT_INTERVAL,
 ) -> AsyncIterator[str]:
     """Yields SSE frames: a replay of what the client missed, or a hello with the snapshot, then live events and a heartbeat after each quiet heartbeat_interval.
 
-    The subscriber is taken when the first frame is requested and before the replay, so nothing published during the replay or the snapshot is lost, and a stream that is never iterated holds no subscriber. Queued events already covered by the replay are skipped. A bus at its cap ends the stream without a frame.
+    The subscriber was taken before the replay, so nothing published during the replay or the snapshot is lost; queued events already covered by the replay are skipped. Releasing the subscriber is the job of [EventStreamResponse].
     """
-    try:
-        subscriber = bus.subscribe()
-    except TooManySubscribers:
-        return
-    try:
-        replay = bus.replay_after(last_event_id)
-        if replay is None:
-            sent_seq = bus.seq
-            hello = {"boot_id": bus.boot_id, "state": await snapshot()}
-            yield format_sse(bus.event_id(sent_seq), EVENT_HELLO, hello)
-        else:
-            sent_seq = int(last_event_id.partition(ID_SEPARATOR)[2])
-            for event in replay:
-                sent_seq = event.seq
-                yield format_sse(bus.event_id(event.seq), event.type, event.data)
-        while True:
-            try:
-                event = await asyncio.wait_for(subscriber.queue.get(), heartbeat_interval)
-            except asyncio.TimeoutError:
-                yield format_sse(bus.event_id(sent_seq), EVENT_HEARTBEAT, {})
-                continue
-            if event is None:
-                return
-            if event.seq > sent_seq:
-                sent_seq = event.seq
-                yield format_sse(bus.event_id(event.seq), event.type, event.data)
-    finally:
-        bus.unsubscribe(subscriber)
+    replay = bus.replay_after(last_event_id)
+    if replay is None:
+        sent_seq = bus.seq
+        hello = {"boot_id": bus.boot_id, "state": await snapshot()}
+        yield format_sse(bus.event_id(sent_seq), EVENT_HELLO, hello)
+    else:
+        sent_seq = int(last_event_id.partition(ID_SEPARATOR)[2])
+        for event in replay:
+            sent_seq = event.seq
+            yield format_sse(bus.event_id(event.seq), event.type, event.data)
+    while True:
+        try:
+            event = await asyncio.wait_for(subscriber.queue.get(), heartbeat_interval)
+        except asyncio.TimeoutError:
+            yield format_sse(bus.event_id(sent_seq), EVENT_HEARTBEAT, {})
+            continue
+        if event is None:
+            return
+        if event.seq > sent_seq:
+            sent_seq = event.seq
+            yield format_sse(bus.event_id(event.seq), event.type, event.data)
+
+
+class EventStreamResponse(StreamingResponse):
+    """Owns the subscriber of one stream and releases it when the response ends, however it ends, including before the first byte was sent, which an unstarted generator cannot do itself."""
+
+    def __init__(self, bus: EventBus, subscriber: Subscriber, content: AsyncIterator[str]) -> None:
+        super().__init__(content, media_type=SSE_MEDIA_TYPE, headers=SSE_HEADERS)
+        self._bus = bus
+        self._subscriber = subscriber
+
+    async def __call__(self, scope, receive, send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self._bus.unsubscribe(self._subscriber)
+
+
+def open_event_stream(
+    bus: EventBus,
+    last_event_id: Optional[str],
+    snapshot: Callable[[], Awaitable[dict]],
+    heartbeat_interval: float = HEARTBEAT_INTERVAL,
+) -> EventStreamResponse:
+    """Takes the subscriber and builds the response in one step, so the cap check and the subscribe cannot be split by another request. Raises [TooManySubscribers] at the cap."""
+    subscriber = bus.subscribe()
+    return EventStreamResponse(bus, subscriber, stream_events(bus, subscriber, last_event_id, snapshot, heartbeat_interval))
