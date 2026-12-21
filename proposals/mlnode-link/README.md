@@ -1,10 +1,25 @@
 # dapi to ML node link
 
-Package `decentralized-api/mlnode` owns every exchange between dapi and its ML nodes: the HTTP client, probing, a per-node health verdict, actuation (stop, inference up, PoC start, stop, restart), the validation ledger, and the admission rule routing asks before it sends inference to a node. This document is the design the package follows. The package is added in steps; steps 1 and 2 (the client and the core) are not yet wired into the broker.
+Package `decentralized-api/mlnode` owns every exchange between dapi and its ML nodes: the HTTP client, probing, a per-node health verdict, actuation (stop, inference up, PoC start, stop, restart), the validation ledger, and the admission rule routing asks before it sends inference to a node. This document is the design the package follows. Steps 1 to 5 of the migration are in place. The broker states each node's desired mode with `Upsert`, routes through `Admission` and reports inference outcomes with `ReportOutcome`, the validator picks executors with `ValidationExecutors` and sends jobs with `DispatchValidation`, and the validated callback hands verdicts to `RecordVerdict`. The old status scan, node workers and `mlnodeclient` package are deleted. Step 5 adds the ML node event stream as an extra signal source.
 
-## Why
+## Problem
 
-dapi learns about its ML nodes by polling. Every 60 s a status scan reads `/api/v1/state` on the control port and, for a node in INFERENCE, `/health` on the serving port. A single missed `/health` marks the node FAILED and takes it out of routing at once. The reconciler re-checks within 30 s and restarts vLLM if the re-check also fails. During PoC validation, nodes whose vLLM build reports `poc_validation_inference` already take inference, but dapi then ignores their health, bounds how much inference they take only by the static `MaxConcurrent`, and does not know when their validation work is done.
+Before this package, dapi learned about its ML nodes from one fleet-wide status scan. `nodeStatusQueryWorker` ran every 60 s, or on a trigger after a failed request, and for each node read `/api/v1/state` on the control port and, for a node in INFERENCE, `/health` on the serving port, each with a 5 s timeout. The result became the node's `CurrentStatus`, which routing reads and which is copied to the chain. A reconciler loop compared that status with the intended one every 30 s and ran stop, inference up and PoC commands on per-node workers. PoC validation dispatch lived in `poc/validator.go` and called the ML node through clients the broker built per call. Health, actuation and validation each held part of the picture, actions had no deadline of their own, and every timer was a real one.
+
+The failures that matter, with the code before this package (`decentralized-api/broker`, `decentralized-api/mlnodeclient`, `decentralized-api/poc/validator.go`):
+
+| Failure | Old behaviour | What this design does instead |
+|---|---|---|
+| False FAILED on one missed `/health` | `queryNodeStatus` sets FAILED when one `/health` gets no answer within 5 s, and the node leaves routing at once. `InferenceUpNodeCommand` re-checks once and, if that also fails, stops and redeploys vLLM, with no per-node backoff and no fleet-wide cap. | A failed probe makes the node Suspect, still routed and ranked last. A restart needs three counted errors within 15 s and a failed last serving probe, and is subject to a per-node backoff (1 min, doubling up to 15 min) and a cap of a quarter of the fleet. |
+| Sick capable node ignored during validation | `nodeAvailable` skips the `CurrentStatus` check when `ServesInferenceDuringValidation` holds, so a capable node the scan marked FAILED stays routable until the validation phase ends. | `Admission` applies the health verdict in every mode; a Failing, Restarting or Down node is not routable during validation either. |
+| Inference crowds out validation | The only bound on inference to a validating capable node is `LockCount >= MaxConcurrent` in `nodeAvailable`, the same as in the inference phase. | While the node has outstanding validation jobs, admission caps it at a 0.25 share of `MaxConcurrent` (at least 1) and ranks it after non-validating nodes; the cap is gone on the next routing call after its last verdict. |
+| Slow detection of a dead node | A node without traffic is queried once per 60 s scan. A triggered scan is debounced by 2 s and skips any node whose status was set in the last 60 s (`StatusTimestamp`). | Each node has its own control and serving probe loops, every 5 s and every 2 s while Suspect, with a 2 s control timeout; three consecutive control misses make it Down and unroutable. |
+| Hung actions with no deadline | `reconcile` runs each command under a context with no deadline, so every call is bounded only by the 15 min `Timeout` set in `mlnodeclient.NewNodeClient`. While the command runs, `ReconcileInfo` keeps the node out of routing. | Each action has its own deadline (stop 2 min, inference up 15 min, PoC commands 30 s, validation dispatch 20 s, dial 2 s), and a new desired state cancels the action in flight. |
+| Flapping status produces chain transactions | `convertInferenceNodeToHardwareNode` copies `CurrentStatus` into the hardware node, and `syncNodes` submits a hardware diff every 60 s when `areHardwareNodesEqual` sees a changed status. Each INFERENCE and FAILED flip from the rows above becomes a transaction. | Suspect maps to INFERENCE (or POC in PoC modes); only Failing, Restarting and Down map to FAILED, so one missed probe or one failed request leaves the chain status unchanged. |
+| Lost verdict callbacks | `dispatchToMLNode` treats a job as done once the ML node queues it, and the validated callback handler does not track which node answered. A callback that never arrives leaves no trace. | The ledger holds each job against its node until the verdict or a 5 min expiry and exports the count as `mlnode_validation_outstanding`. A lost verdict is still not re-dispatched; it holds the cap and a restart for at most the expiry. |
+| Capability flag lost on one miss | `queryNodeStatus` resets `PoCValidationInference` to false when `/api/v1/state` fails, so one control miss takes a capable node out of validation-time routing until the next good scan. | The last value is kept with its read time; a failed read does not reset it, and it becomes unknown (fails closed) after 15 s. |
+| Timeouts counted as node faults | devshardd's `ClassifyMLNodeHTTP` calls any failure with an ended caller context a timeout, `doWithLockedNode` reports timeouts as `TRANSPORT_ERROR`, and `ReleaseMLNode` answers with a fleet-wide status scan. A user who disconnects triggers a scan. | A timeout or cancellation is `OutcomeTimeout` and never counts toward the restart rule. devshardd reports it as `TIMEOUT`, and a transport error from an older devshardd cannot restart a node whose `/health` answers. |
+| Real sleeps | `getNodesWithRetryConfig` waits 5 s between retries with `time.Sleep`, and the scan and reconciler run on real tickers. | The validator waits through an injected `after`; the package's tests run the probe loops in `synctest` bubbles, and its pure files take `now` as an argument. |
 
 ## Decisions
 
@@ -100,7 +115,7 @@ A non-preserved node in the validation phase has desired mode PoC validate; vLLM
 
 Validation stays first in two layers. Inside the ML node, vLLM's priority scheduling serves PoC requests ahead of inference where the image has it. In dapi, the cap `max(1, floor(configured * ValidationInferenceShare))` applies while the node has outstanding validation jobs; requests already running are not interrupted. A validating node ranks after an equally loaded non-validating node.
 
-The cap is lifted by the ledger. A dispatched job enters the ledger only after the ML node accepted it. A verdict removes it, attributed by `node_id` when the callback carries a non-zero value (node numbers start at 1), otherwise to the only node holding an outstanding job with that key. An ambiguous key is ignored; the job leaves through expiry. Duplicate verdicts count once. `Admission` reads the outstanding count on every call, so the cap is gone on the next request after the last verdict. A lost callback holds the cap and any restart for at most the job expiry; a job older than that is not counted, and its drained event can come up to one probe interval later. The stage is cleared at the end-of-validation block.
+The cap is lifted by the ledger. A dispatched job enters the ledger before the request leaves, so a verdict that overtakes the response still finds it; a failed request takes it out again. A verdict removes it, attributed by `node_id` when the callback carries a non-zero value (node numbers start at 1), otherwise to the only node holding an outstanding job with that key. An ambiguous key is ignored; the job leaves through expiry. Duplicate verdicts count once. `Admission` reads the outstanding count on every call, so the cap is gone on the next request after the last verdict. A lost callback holds the cap and any restart for at most the job expiry; a job older than that is not counted, and its drained event can come up to one probe interval later. The stage is cleared at the end-of-validation block.
 
 A node with outstanding validation jobs that meets the restart rule goes to Failing with a validation hold: it leaves inference routing at once, and the restart waits until the jobs are answered or expire, because a restart discards queued jobs.
 
@@ -164,10 +179,39 @@ While the stream is live and the node is OK with no action waiting for its state
 
 Keys of the `mlnode_link` section of the dapi config (`apiconfig`), also read from the environment, validated so that the control timeout is at most half the probe interval and three failed serving probes, spaced one serving timeout plus the suspect probe interval apart, span less than the error window (with the defaults a serving timeout of 5.5 s or more is rejected): `DAPI_MLNODE_LINK__PROBE_INTERVAL`, `DAPI_MLNODE_LINK__CONTROL_TIMEOUT`, `DAPI_MLNODE_LINK__SERVING_TIMEOUT`, `DAPI_MLNODE_LINK__VALIDATION_INFERENCE_SHARE`. `DAPI_MLNODE_LINK__EVENT_STREAM_ENABLED` (default `true`, `false` turns the stream off) gates only the stream; polling is unaffected.
 
+## Alternatives considered
+
+Two choices were made separately: how node state reaches dapi, and how validation is kept ahead of inference on a node that serves both. Each architecture option replaces the old code with one package.
+
+Polling with a per-node state machine. Each node is probed on a short cadence and a pure state machine applies the error rule; real traffic does not feed in, and no ML node change is needed. Not chosen because it has no signal for "this node's validation work is done", so an inference cap during validation would have to be held for the whole phase, and it ignores the request outcomes dapi already sees.
+
+The ML node pushes events to dapi through a webhook. It needs a push client, a callback URL and inbound authentication on the ML node. Not chosen because older images push nothing, so polling has to be built anyway, and a dead node cannot push, so detection still rests on a heartbeat timeout.
+
+A long-lived stream from the ML node with heartbeats, alone or with a level-triggered reconciler behind it. A connection reset reveals a dead node at once and state changes arrive as events. It needs a new ML node endpoint and an nginx change, and older images have no stream. Not chosen as the base because it helps only new images, and validation completion would be visible only if the vLLM PoC plugin exposed a queue depth, which it does not. It was added as step 5, an extra signal source on top of the chosen design.
+
+For validation priority, a bounded wait queue in dapi would hold requests over the cap for a short time instead of refusing them. Not chosen because it adds latency and waiting logic to the broker's lock path and holds requests another node or miner could serve at once.
+
+Ranking validating nodes last without a cap never refuses a request. Not chosen because under load every node fills to `MaxConcurrent` anyway, so it bounds nothing exactly when validation needs protection.
+
+Relying only on vLLM's priority scheduling orders work inside the engine, but dapi still admits up to `MaxConcurrent` inference requests, whose KV cache use and preemptions slow validation. Older images and nodes where the operator overrides `--scheduling-policy` have no engine priority at all. It stays as the inner layer where the image has it.
+
+
+## Why this design
+
+The chosen design combines signals dapi already receives (inference outcomes, verdict callbacks, chain phase changes) with a per-node level-triggered reconciler, and caps inference on a node only while it has outstanding validation jobs. The decisive reason is the validation ledger: it is built from verdict callbacks that every PoC v2 image already sends, so of all the options only this one tells dapi when a node's validation work is done on the images deployed today. Its effects, compared with the old code and with the alternatives:
+
+- A dead ML node is probed every 5 s and every 2 s once Suspect, and leaves routing after three consecutive control misses, instead of waiting for a 60 s scan ([Constants and configuration](#constants-and-configuration)).
+- A restart needs three counted errors within 15 s with a failed last serving probe, under backoff, the fleet cap and the validation hold, where one missed `/health` followed by one failed re-check used to be enough; timeouts, cancellations, 4xx answers and control misses never count ([Node health verdict](#node-health-verdict)).
+- A capable node keeps serving during validation with health applied, and its inference is bounded by the validation cap only while it has outstanding jobs; a lost callback holds the cap for at most 5 min ([Validation with concurrent inference](#validation-with-concurrent-inference)).
+- Every probe and action has its own deadline, so a silent ML node holds a stop for at most 2 min and a PoC command for at most 30 s instead of up to 15 min ([Constants and configuration](#constants-and-configuration)).
+- The chain sees FAILED only for Failing, Restarting and Down, so transient errors no longer produce hardware diffs.
+- All dapi to ML node traffic goes through one package with pure files for the verdict, error window, admission and planner, injected time, and behaviour tests on fake time, replacing logic spread across the broker, its node workers, the validator and the old client.
+- Nothing in steps 1 to 4 needs a new ML node image, and there is no switch back to the old code; the only configuration tunes thresholds.
+
 ## Migration steps
 
 1. HTTP client: `mlnode/client` and `mlnode/mlnodetest`. Pure addition.
-2. Core: verdict, error window, admission, planner, restarts, ledger, node loop, facade. Not wired into the broker.
+2. Core: verdict, error window, admission, planner, restarts, ledger, node loop, facade. Wired by step 3.
 3. Health and control switch: wire the broker, routing, inference outcomes and version handling to the link, and delete the old polling, reconciler and client.
 4. Validation with concurrent inference: dispatch and verdicts through the link, the admission cap, executor selection, capability freshness.
 5. Event stream: an ML node endpoint, `client.Events`, a stream reader in the link, an nginx location. Old images keep polling; dapi works with both.
