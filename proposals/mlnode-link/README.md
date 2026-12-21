@@ -115,7 +115,7 @@ A non-preserved node in the validation phase has desired mode PoC validate; vLLM
 
 Validation stays first in two layers. Inside the ML node, vLLM's priority scheduling serves PoC requests ahead of inference where the image has it. In dapi, the cap `max(1, floor(configured * ValidationInferenceShare))` applies while the node has outstanding validation jobs; requests already running are not interrupted. A validating node ranks after an equally loaded non-validating node.
 
-The cap is lifted by the ledger. A dispatched job enters the ledger before the request leaves, so a verdict that overtakes the response still finds it; a failed request takes it out again. A verdict removes it, attributed by `node_id` when the callback carries a non-zero value (node numbers start at 1), otherwise to the only node holding an outstanding job with that key. An ambiguous key is ignored; the job leaves through expiry. Duplicate verdicts count once. `Admission` reads the outstanding count on every call, so the cap is gone on the next request after the last verdict. A lost callback holds the cap and any restart for at most the job expiry; a job older than that is not counted, and its drained event can come up to one probe interval later. The stage is cleared at the end-of-validation block.
+The cap is lifted by the ledger. A dispatched job enters the ledger before the request leaves, so a verdict that overtakes the response still finds it; a failed request takes it out again. A verdict removes it, attributed by `node_id` when the callback carries a non-zero value (node numbers start at 1), otherwise to the only node holding an outstanding job with that key. An ambiguous key is ignored; the job leaves through expiry. Duplicate verdicts count once. `Admission` reads the outstanding count on every call, so the cap is gone on the next request after the last verdict. A lost callback holds the cap and any restart for at most the job expiry; a job older than that is not counted, and its drained event can come up to one probe interval later. A node's jobs leave the ledger when its desired mode leaves PoC validate, when its endpoint changes, when the node is removed, or when they expire.
 
 A node with outstanding validation jobs that meets the restart rule goes to Failing with a validation hold: it leaves inference routing at once, and the restart waits until the jobs are answered or expire, because a restart discards queued jobs.
 
@@ -149,7 +149,7 @@ The link treats the first event of a connection as proof that the stream is live
 
 While the stream is live and the node is OK with no action waiting for its state, control probes relax from `ProbeInterval` to 30 s. Serving probes and every other health are unchanged. The control loop takes the longer wait when it next schedules a probe, so the probe already scheduled still runs.
 
-`deploy/join/nginx.conf` serves `/api/v1/events` and `/v3.0.8/api/v1/events` on port 8080 with `proxy_buffering off` and a 30 s read timeout; the `X-Accel-Buffering: no` header of the ML node asks the same of any other proxy.
+`deploy/join/nginx.conf` serves `/api/v1/events` and `/v3.0.8/api/v1/events` on port 8080 with `proxy_buffering off` and a 30 s read timeout; the `X-Accel-Buffering: no` header of the ML node asks the same of any nginx in front of it, and other proxies are caught by the 5 s hello timeout.
 
 ## Constants and configuration
 

@@ -24,12 +24,12 @@ import (
 	"github.com/productscience/inference/x/inference/types"
 )
 
+// retryRequeueDelay is how long a worker waits before it looks at the queue again when the next item is not ready.
 const (
-	POC_VALIDATE_GET_NODES_RETRIES     = 30
-	POC_VALIDATE_GET_NODES_RETRY_DELAY = 5 * time.Second
-	maxRetryBackoff                    = 45 * time.Second
-	// retryRequeueDelay is how long a worker waits before it looks at the queue again when the next item is not ready.
-	retryRequeueDelay = 100 * time.Millisecond
+	validationExecutorWaitAttempts = 30
+	validationExecutorWaitInterval = 5 * time.Second
+	maxRetryBackoff                = 45 * time.Second
+	retryRequeueDelay              = 100 * time.Millisecond
 )
 
 // proofFetcher abstracts proof retrieval so it can be stubbed in tests.
@@ -44,7 +44,7 @@ type validationLink interface {
 	DispatchValidation(ctx context.Context, node mlnode.NodeID, job mlnode.ValidationJob) error
 }
 
-// OffChainValidator handles off-chain PoC validation using SMST proofs.
+// OffChainValidator handles off-chain PoC validation using SMST proofs. Its after func returns a channel that fires once the delay has passed; tests inject it.
 type OffChainValidator struct {
 	recorder         cosmosclient.CosmosMessageClient
 	link             validationLink
@@ -55,8 +55,7 @@ type OffChainValidator struct {
 	chainNodeUrl     string
 
 	config ValidationConfig
-	// after returns a channel that fires once the delay has passed; tests inject it.
-	after func(time.Duration) <-chan time.Time
+	after  func(time.Duration) <-chan time.Time
 	// guard is the optional DAPI-only early-share guard. A nil guard is a no-op.
 	guard         *EarlyShareGuard
 	artifactStore *artifacts.ManagedArtifactStore
@@ -1160,21 +1159,21 @@ func (v *OffChainValidator) getSamplingBlockHash(epochState *chainphase.EpochSta
 }
 
 // waitForExecutors waits until the link lists a validation executor for one of models and reports whether it found one.
-// It gives up after [POC_VALIDATE_GET_NODES_RETRIES] checks, [POC_VALIDATE_GET_NODES_RETRY_DELAY] apart.
+// It gives up after [validationExecutorWaitAttempts] checks, [validationExecutorWaitInterval] apart.
 func (v *OffChainValidator) waitForExecutors(models []string, pocStageStartBlockHeight int64) bool {
-	for attempt := 0; attempt < POC_VALIDATE_GET_NODES_RETRIES; attempt++ {
+	for attempt := 0; attempt < validationExecutorWaitAttempts; attempt++ {
 		for _, model := range models {
 			if len(v.link.ValidationExecutors(model)) > 0 {
 				return true
 			}
 		}
-		if attempt < POC_VALIDATE_GET_NODES_RETRIES-1 {
-			<-v.after(POC_VALIDATE_GET_NODES_RETRY_DELAY)
+		if attempt < validationExecutorWaitAttempts-1 {
+			<-v.after(validationExecutorWaitInterval)
 		}
 	}
 	logging.Error("OffChainValidator: no validation executors after all retry attempts", types.PoC,
 		"pocStageStartBlockHeight", pocStageStartBlockHeight,
-		"numAttempts", POC_VALIDATE_GET_NODES_RETRIES)
+		"numAttempts", validationExecutorWaitAttempts)
 	return false
 }
 

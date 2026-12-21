@@ -480,11 +480,6 @@ func (b *Broker) commandQueue(command Command) (chan Command, error) {
 	}
 }
 
-// NewNodeClient returns a client for the node at the ML node version in use.
-func (b *Broker) NewNodeClient(node *Node) *client.Client {
-	return client.New(endpointFor(node, b.configManager.GetCurrentNodeVersion()), b.transports)
-}
-
 func (b *Broker) lockAvailableNode(command LockAvailableNode) {
 	leastBusyNode := b.getLeastBusyNode(command)
 

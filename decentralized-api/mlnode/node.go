@@ -278,7 +278,7 @@ func (n *node) recordStateLocked(obs observation) {
 	if obs.source == sourceProbe && !obs.Started.Before(n.actionEndedAt) {
 		n.awaitingState = false
 	}
-	n.eventStream = obs.State.EventStream
+	n.eventStream = obs.State.EventStreamVersion
 	if n.eventStream >= supportedStreamVersion {
 		signal(n.streamWake)
 	}

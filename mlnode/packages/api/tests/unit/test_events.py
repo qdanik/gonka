@@ -13,7 +13,7 @@ from api.events import (
     EVENT_STATE,
     MAX_SUBSCRIBERS,
     RING_SIZE,
-    SUBSCRIBER_QUEUE,
+    SUBSCRIBER_QUEUE_SIZE,
     EventBus,
     TooManySubscribers,
     format_sse,
@@ -87,7 +87,7 @@ async def test_a_subscriber_that_does_not_read_is_dropped():
     bus = EventBus()
     slow = bus.subscribe()
 
-    for index in range(SUBSCRIBER_QUEUE + 1):
+    for index in range(SUBSCRIBER_QUEUE_SIZE + 1):
         bus.publish(EVENT_STATE, {"n": index})
 
     assert slow.queue.qsize() == 1

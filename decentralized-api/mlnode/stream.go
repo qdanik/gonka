@@ -3,12 +3,13 @@ package mlnode
 import (
 	"context"
 	"fmt"
-	"log/slog"
 	"math/rand/v2"
 	"sync/atomic"
 	"time"
 
+	"common/logging"
 	"decentralized-api/mlnode/client"
+	"github.com/productscience/inference/x/inference/types"
 )
 
 // supportedStreamVersion is the lowest event_stream version in a state answer that makes the link open the stream.
@@ -112,7 +113,7 @@ func (n *node) runStream(ctx context.Context, api *client.Client, lastEventID st
 
 	reader, err := api.Events(connCtx, lastEventID)
 	if err != nil {
-		slog.Debug("ML node event stream not opened", "node", n.nodeID(), "error", err)
+		logging.Debug("ML node event stream not opened", types.Nodes, "node_id", n.nodeID(), "error", err)
 		return false
 	}
 	defer func() { _ = reader.Close() }()
@@ -196,7 +197,7 @@ func (n *node) handleEvent(api *client.Client, event client.Event) {
 
 func (n *node) decodeLocked(event client.Event, into any) bool {
 	if err := event.Decode(into); err != nil {
-		slog.Warn("ML node event stream: undecodable event", "node", n.spec.Node, "type", event.Type, "error", err)
+		logging.Warn("ML node event stream: undecodable event", types.Nodes, "node_id", n.spec.Node, "type", event.Type, "error", err)
 		return false
 	}
 	return true

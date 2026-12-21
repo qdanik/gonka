@@ -24,7 +24,6 @@ func streamingStateJSON(capable bool, pocStatus string) string {
 	return fmt.Sprintf(stateFormat, capable, pocStatus)
 }
 
-// scriptStreaming scripts a healthy node whose state advertises the event stream and returns its stream.
 func (r *rig) scriptStreaming(name string, capable bool) *mlnodetest.Stream {
 	r.scriptHealthy(name, capable)
 	r.script(http.MethodGet, controlURL(name)+"/api/v1/state", mlnodetest.Reply{Body: streamingStateJSON(capable, pocStatusIdle)})

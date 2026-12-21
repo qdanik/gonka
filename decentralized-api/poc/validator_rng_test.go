@@ -64,7 +64,6 @@ func (f *cancellingProofFetcher) FetchAndVerifyProofsByNonce(_ context.Context, 
 	return nil, f.err
 }
 
-// stubLink implements validationLink for tests: it lists executors per model and records the dispatched jobs.
 type stubLink struct {
 	executors     map[string][]mlnode.NodeID
 	dispatchError error
@@ -78,7 +77,6 @@ type stubLink struct {
 
 const stubExecutor mlnode.NodeID = "node-1"
 
-// linkWithExecutors returns a link that lists the given nodes as executors of model.
 func linkWithExecutors(model string, nodes ...mlnode.NodeID) *stubLink {
 	return &stubLink{executors: map[string][]mlnode.NodeID{model: nodes}}
 }
@@ -102,14 +100,12 @@ func (s *stubLink) DispatchValidation(_ context.Context, node mlnode.NodeID, job
 	return nil
 }
 
-// failingDispatchLink returns a link with an executor whose dispatch always fails.
 func failingDispatchLink() *stubLink {
 	link := linkWithExecutors("test-model", stubExecutor)
 	link.dispatchError = errors.New("ML node unavailable")
 	return link
 }
 
-// instantAfter is an injected clock whose delays have already passed.
 func instantAfter(time.Duration) <-chan time.Time {
 	fired := make(chan time.Time, 1)
 	fired <- time.Time{}
@@ -362,8 +358,9 @@ func runAbstainWorker(
 	return dispatchedCount, failCount, abstainCount, pendingCount
 }
 
-// TestValidateParticipantRetriesWithoutModelExecutor covers the case where proofs
-// verify against the commit but the link lists no executor for the model yet.
+// Test flow:
+// 1. Proofs verify against the commit and the link lists no executor for the model.
+// 2. Assert the participant is retried, not abstained, and its validatee checks are marked done.
 func TestValidateParticipantRetriesWithoutModelExecutor(t *testing.T) {
 	v := &OffChainValidator{
 		link:        &stubLink{},

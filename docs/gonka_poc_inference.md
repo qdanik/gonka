@@ -26,6 +26,7 @@ The capability travels from the ML node to the developer-facing gateway over the
 - The `/api/v1/state` route includes `poc_validation_inference` alongside the existing node heartbeat fields, so the broker learns capability without an extra per-node polling request.
 - The `/api/v1/versions` route is also available on `poc_port` for direct capability inspection.
 - Both routes use vLLM's `/api/v1/pow/versions` response from a healthy backend. The first successful response is cached because it is a build capability. Unknown capability, no healthy backend, and vLLM errors fail closed to `poc_validation_inference: false`.
+- The `/api/v1/state` route also reports `event_stream`, the version of `GET /api/v1/events`, a server-sent event stream of state changes and heartbeats; images without it omit the field. See [the event stream](../proposals/mlnode-link/README.md#event-stream).
 
 ### Decentralized API Side
 
@@ -33,6 +34,7 @@ The capability travels from the ML node to the developer-facing gateway over the
 - Each control probe of the ML node link reads `poc_validation_inference` from the `client.State` response. Older MLNodes omit the field, which decodes to `false`.
 - The link keeps the reading for `capabilityMaxAge` (15 s) and reports it unknown after that, so a failed state request leaves the flag false. The broker reads it from the link status through `NodeState.ValidationInferenceCapable()`.
 - The node version takes the same path: the link status carries it and the broker derives `ml_node_version` from it.
+- When the node advertises `event_stream`, the link also reads the event stream: a `state` event refreshes the capability reading like a control probe, and a heartbeat extends the age of the current reading. See [the event stream](../proposals/mlnode-link/README.md#event-stream).
 
 **Public reporting (`decentralized-api/internal/server/public/app_info_handlers.go`)**:
 - `GET /v1/versions` returns a per-node `mlnodes` list. Each entry carries `node_id`, `version`, and `poc_validation_inference`, built from `Broker.GetNodes()`.

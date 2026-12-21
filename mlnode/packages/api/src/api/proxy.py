@@ -42,7 +42,6 @@ compatibility_app: Optional[FastAPI] = None
 compatibility_server_task: Optional[asyncio.Task] = None
 compatibility_server: Optional[object] = None  # uvicorn.Server instance
 health_check_task: Optional[asyncio.Task] = None
-# Called with (port, healthy) when the health loop flips a backend; the app wires it to the event bus.
 on_backend_change: Optional[Callable[[int, bool], None]] = None
 
 

@@ -7,6 +7,8 @@ import (
 	"io"
 	"net/http"
 	"sync"
+
+	"decentralized-api/mlnode/client"
 )
 
 // The ways a fake stream connection ends, as the reader sees them.
@@ -19,7 +21,6 @@ const (
 	streamContentType  = "text/event-stream"
 	streamFrameBuffer  = 64
 	lastEventIDHeader  = "Last-Event-ID"
-	helloEventType     = "hello"
 	frameFormat        = "id: %s\nevent: %s\ndata: %s\n\n"
 	helloPayloadFormat = `{"boot_id":%q,"state":%s}`
 	helloIDFormat      = "%s:0"
@@ -27,10 +28,10 @@ const (
 
 // Stream is a fake GET /api/v1/events endpoint; every request to it opens a new connection that ends the previous one.
 type Stream struct {
-	mutex       sync.Mutex
-	current     *streamConnection
-	connections int
-	lastEventID []string
+	mutex        sync.Mutex
+	current      *streamConnection
+	connections  int
+	lastEventIDs []string
 }
 
 type streamConnection struct {
@@ -57,7 +58,7 @@ func (s *Stream) open(lastEventID string) *streamConnection {
 	}
 	s.current = &streamConnection{frames: make(chan string, streamFrameBuffer), ended: make(chan struct{})}
 	s.connections++
-	s.lastEventID = append(s.lastEventID, lastEventID)
+	s.lastEventIDs = append(s.lastEventIDs, lastEventID)
 	return s.current
 }
 
@@ -91,7 +92,7 @@ func (s *Stream) Send(id, eventType, data string) error {
 
 // Hello sends the first event of a boot with the given /state snapshot as JSON.
 func (s *Stream) Hello(bootID, stateJSON string) error {
-	return s.Send(fmt.Sprintf(helloIDFormat, bootID), helloEventType, fmt.Sprintf(helloPayloadFormat, bootID, stateJSON))
+	return s.Send(fmt.Sprintf(helloIDFormat, bootID), client.EventHello, fmt.Sprintf(helloPayloadFormat, bootID, stateJSON))
 }
 
 // Reset ends the open connection with a read error, as a dropped TCP connection does.
@@ -120,7 +121,7 @@ func (s *Stream) Connections() int {
 func (s *Stream) LastEventIDs() []string {
 	s.mutex.Lock()
 	defer s.mutex.Unlock()
-	return append([]string(nil), s.lastEventID...)
+	return append([]string(nil), s.lastEventIDs...)
 }
 
 func (s *Stream) respond(req *http.Request) *http.Response {

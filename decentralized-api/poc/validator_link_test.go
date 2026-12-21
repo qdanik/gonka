@@ -66,10 +66,10 @@ func TestWaitForExecutorsGivesUpAfterTheConfiguredRetries(t *testing.T) {
 	found := v.waitForExecutors([]string{"test-model"}, 1000)
 
 	require.False(t, found)
-	require.Equal(t, POC_VALIDATE_GET_NODES_RETRIES, link.executorQueries)
-	require.Len(t, clock.delays, POC_VALIDATE_GET_NODES_RETRIES-1)
+	require.Equal(t, validationExecutorWaitAttempts, link.executorQueries)
+	require.Len(t, clock.delays, validationExecutorWaitAttempts-1)
 	for _, delay := range clock.delays {
-		require.Equal(t, POC_VALIDATE_GET_NODES_RETRY_DELAY, delay)
+		require.Equal(t, validationExecutorWaitInterval, delay)
 	}
 }
 

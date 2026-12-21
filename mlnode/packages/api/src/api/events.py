@@ -1,6 +1,6 @@
 """Event bus behind GET /api/v1/events.
 
-Events carry the id `<boot_id>:<seq>`; the bus keeps the last RING_SIZE of them so a reconnecting client can replay what it missed. See decentralized-api/mlnode/README.md for the client side.
+Events carry the id `<boot_id>:<seq>`; the bus keeps the last RING_SIZE of them so a reconnecting client can replay what it missed. See proposals/mlnode-link/README.md#event-stream for the wire protocol and the client side.
 """
 import asyncio
 import json
@@ -16,7 +16,7 @@ logger = create_logger(__name__)
 EVENT_STREAM_VERSION = 1
 HEARTBEAT_INTERVAL = 2.0
 RING_SIZE = 64
-SUBSCRIBER_QUEUE = 32
+SUBSCRIBER_QUEUE_SIZE = 32
 MAX_SUBSCRIBERS = 16
 
 EVENT_HELLO = "hello"
@@ -42,7 +42,7 @@ class Subscriber:
     """One connected stream; the queue is bounded, so a reader that stops reading is dropped."""
 
     def __init__(self) -> None:
-        self.queue: asyncio.Queue = asyncio.Queue(maxsize=SUBSCRIBER_QUEUE)
+        self.queue: asyncio.Queue = asyncio.Queue(maxsize=SUBSCRIBER_QUEUE_SIZE)
 
 
 class TooManySubscribers(Exception):

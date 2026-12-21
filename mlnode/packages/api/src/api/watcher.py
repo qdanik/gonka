@@ -41,7 +41,7 @@ async def watch_managers(
                     unhealthy_counts[manager] = 0
 
 
-async def watch_state_changes(app: FastAPI, bus: EventBus, interval: float = 2):
+async def watch_state_changes(app: FastAPI, bus: EventBus, interval: float):
     """Publishes a `state` or `pow` event whenever the /state snapshot changes; reads the state without stopping anything."""
     previous = None
     while True:

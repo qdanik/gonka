@@ -86,7 +86,7 @@ func TestEventsDecodesTheStreamAndSendsLastEventID(t *testing.T) {
 		t.Fatalf("ids = %s, want %s", got, want)
 	}
 	var hello client.HelloEvent
-	if err := events[0].Decode(&hello); err != nil || hello.BootID != "boot" || hello.State.State != client.StateInference || hello.State.EventStream != 1 {
+	if err := events[0].Decode(&hello); err != nil || hello.BootID != "boot" || hello.State.State != client.StateInference || hello.State.EventStreamVersion != 1 {
 		t.Fatalf("hello = %+v, %v", hello, err)
 	}
 	var backend client.BackendEvent
@@ -192,7 +192,7 @@ func TestStateDecodesEventStreamAndTreatsAbsenceAsZero(t *testing.T) {
 		t.Fatalf("State: %v", err)
 	}
 
-	if advertising.EventStream != 1 || old.EventStream != 0 {
-		t.Errorf("event_stream = %d and %d, want 1 and 0", advertising.EventStream, old.EventStream)
+	if advertising.EventStreamVersion != 1 || old.EventStreamVersion != 0 {
+		t.Errorf("event_stream = %d and %d, want 1 and 0", advertising.EventStreamVersion, old.EventStreamVersion)
 	}
 }
