@@ -431,3 +431,29 @@ func TestFailingNodeWithAnOwedRestartWaitsForAHealthyServingProbe(t *testing.T) 
 		t.Fatalf("after a healthy serving probe: %v, want ok", v.Health)
 	}
 }
+
+// Test flow:
+// 1. Lose vLLM on a healthy node while its restart is held by the backoff, then show a control success and a state with vLLM running again.
+// 2. Assert the node stays Failing until a healthy serving probe arrives, and that the loss leaves a failing or restarting node as it was.
+func TestLostVLLMOwesARestartUntilAFreshServingProbe(t *testing.T) {
+	held := conditions{VLLMExpected: true, Hold: HoldBackoff}
+	v := feed(vllmLost(healthyVerdict()), held, controlProbe(true, 30))
+	if v.Health != HealthFailing || v.Hold != HoldBackoff {
+		t.Fatalf("after the loss under backoff: %v hold %v, want failing under backoff", v.Health, v.Hold)
+	}
+
+	back := feed(v, servingEnv, controlProbe(true, 31))
+	if back.Health != HealthFailing {
+		t.Fatalf("vLLM back without a serving probe: %v, want failing", back.Health)
+	}
+	back = feed(back, servingEnv, servingProbeResult(true, 32))
+	if back.Health != HealthOK {
+		t.Fatalf("after a healthy serving probe: %v, want ok", back.Health)
+	}
+
+	for _, health := range []Health{HealthFailing, HealthRestarting, HealthDown, HealthUnknown} {
+		if vllmLost(verdict{Health: health}).restartOwed {
+			t.Errorf("loss owed a restart on a %v verdict", health)
+		}
+	}
+}

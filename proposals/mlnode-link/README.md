@@ -51,6 +51,7 @@ Only evidence that the node's serving or control plane is broken counts toward t
 | Real inference: HTTP 5xx | yes | nginx, the ML node proxy or vLLM failed the request; vLLM answers bad input with 4xx |
 | Real inference: timeout or caller cancellation | no | duration depends on prompt, output length and, during validation, on PoC work running first |
 | Real inference: HTTP 4xx | no | the request, not the node |
+| State, from a probe or the event stream, reports STOPPED while vLLM was serving and no action of the link or spec change explains it | yes, at once | vLLM exited on its own; the node owes a restart, so its comeback goes through backoff and the fleet cap, not rule 5 |
 | Control probe `/api/v1/state` fails | no | a restart is sent through the control plane; three consecutive misses make the node Down instead |
 | PoC dispatch failure | no | validation retries already route around it |
 

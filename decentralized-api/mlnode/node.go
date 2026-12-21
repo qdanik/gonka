@@ -259,11 +259,14 @@ func (n *node) applyLocked(obs observation) {
 }
 
 func (n *node) applyEvidenceLocked(obs observation) {
+	lost := false
 	if obs.plane == planeControl && obs.OK {
 		if obs.State != nil {
 			wasServing := n.servesVLLMLocked()
+			ownDoing := n.acting != ActionNone || n.awaitingState
 			n.recordStateLocked(obs)
 			n.kickServingLocked(wasServing)
+			lost = wasServing && !ownDoing && obs.State.State == client.StateStopped
 		} else if n.capability.known {
 			n.capability.readAt = obs.At
 		}
@@ -271,7 +274,12 @@ func (n *node) applyEvidenceLocked(obs observation) {
 	if obs.plane == planeServing && !obs.OK && n.acting.disruptive() {
 		obs.CountsAsError = false
 	}
-	n.advanceLocked(obs.At, func(prev verdict, cond conditions) verdict { return nextVerdict(prev, obs, cond) })
+	n.advanceLocked(obs.At, func(prev verdict, cond conditions) verdict {
+		if lost {
+			prev = vllmLost(prev)
+		}
+		return nextVerdict(prev, obs, cond)
+	})
 }
 
 func (n *node) recordStateLocked(obs observation) {
@@ -395,6 +403,7 @@ func (n *node) finishAction(kind ActionKind, generation uint64, progress nodePro
 	stale := generation != n.generation
 	shuttingDown := n.runCtx.Err() != nil
 	n.actionEndedAt = now
+	tookVLLMDown := n.acting.disruptive()
 	n.acting = ActionNone
 	n.cancelAction = nil
 	if kind == ActionRestart {
@@ -408,6 +417,9 @@ func (n *node) finishAction(kind ActionKind, generation uint64, progress nodePro
 		logging.Info("ML node redeploy deferred", types.Nodes, "node_id", n.spec.Node, "reason", err)
 		n.retryAfter = now.Add(actionRetryDelay)
 	case err != nil:
+		if tookVLLMDown {
+			n.awaitingState = true
+		}
 		if kind == ActionRestart {
 			n.verdict = restartFailed(n.verdict, now, err.Error())
 		}
