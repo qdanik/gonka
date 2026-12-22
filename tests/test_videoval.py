@@ -1,118 +1,249 @@
-"""CPU tests of the commitment, the sampling arithmetic and both flows with a toy model."""
+"""CPU tests: record and replay of the denoiser calls on three pipelines that have nothing in common
+but the denoiser call, the limits, the record format and the PoC chain."""
 import numpy as np
 import pytest
 import torch
 
-from videoval.check import Thresholds, compare
-from videoval.commit import LatentStore, leaf_hash, merkle_proof, merkle_root, merkle_verify
-from videoval.flow import Request, check_end, check_step, generate, pick_step
-from videoval.sampling import euler_step, initial_noise, request_seed, sigmas, velocity_between
+from videoval.check import Limits, pick_call, verdict
+from videoval.replay import Check, Denoiser, Record, ReplayError
+from videoval.tape import BadRecord, Tape
+
+STEPS = 12
 
 
-class Toy:
-    """A stand-in model: a fixed nonlinear function of the latent, the noise level and the prompt."""
-    device = "cpu"
+class Net(torch.nn.Module):
+    """A stand-in denoiser: a fixed nonlinear function of the latent, the time and the text."""
 
     def __init__(self, gain=1.0):
+        super().__init__()
         self.gain = gain
 
-    def latent_shape(self, req):
-        return (4, 2, req.height // 8, req.width // 8)
-
-    def embed(self, prompt, negative):
-        e = torch.full((1, 1, 1), float(len(prompt)))
-        return e, torch.zeros(1, 1, 1)
-
-    def velocity(self, x, sigma, pos, neg, guidance):
-        g = torch.as_tensor(guidance, dtype=torch.float32).reshape(-1, 1, 1, 1, 1)
-        base = torch.tanh(self.gain * x.roll(1, -1)) * (1 + float(sigma)) + 0.1 * x.roll(1, 1).square()
-        return base + 0.01 * g * pos.reshape(-1, 1, 1, 1, 1)
-
-    def decode(self, x):
-        img = torch.tanh(x[0, :3]).permute(1, 2, 3, 0)                       # [F, h, w, 3]
-        img = img.repeat_interleave(8, 1).repeat_interleave(8, 2)
-        return ((img + 1) * 127.5).round().to(torch.uint8).numpy()
+    def velocity(self, x, t, text):
+        return x * 0.6 + torch.tanh(self.gain * x.roll(1, -1)) * (0.5 + t) + 0.2 * text.mean() - 0.3 * x.roll(3, -1)
 
 
-def request(i=0, **kw):
-    return Request(f"req-{i}", "a prompt", steps=10, frames=5, height=64, width=64, **kw)
+class GuidedNet(Net):
+    def forward(self, hidden_states, timestep, encoder_hidden_states):
+        return (self.velocity(hidden_states, float(timestep), encoder_hidden_states),)
 
 
-def test_merkle_proofs_open_only_the_committed_leaf():
-    leaves = [leaf_hash(i, np.full((2, 3), i, np.float32)) for i in range(11)]
-    root = merkle_root(leaves)
-    for i in range(11):
-        proof = merkle_proof(leaves, i)
-        assert merkle_verify(root, leaves[i], i, 11, proof)
-        assert not merkle_verify(root, leaves[i], (i + 1) % 11, 11, proof)
-        assert not merkle_verify(root, leaf_hash(i, np.full((2, 3), i + 0.5, np.float32)), i, 11, proof)
+class PackedNet(Net):
+    """One input with text rows and video rows, a second input for audio, and two outputs."""
+
+    def forward(self, x, audio_x, t):
+        v = self.velocity(x, float(t), x[:, :8])
+        return dict(video=v[:, 8:], audio=self.velocity(audio_x, float(t), x[:, :8]), aux=None)
 
 
-def test_noise_is_reproducible_and_standard_normal():
-    seed = request_seed("r", 7)
-    a, b = initial_noise(seed, (4, 50, 50)), initial_noise(seed, (4, 50, 50))
-    assert np.array_equal(a, b) and a.dtype == np.float32
-    assert abs(a.mean()) < 0.05 and abs(a.std() - 1) < 0.05
-    assert not np.array_equal(a, initial_noise(request_seed("r", 8), (4, 50, 50)))
+class Guided:
+    """Euler with guidance: two calls for each step."""
+
+    def __init__(self, gain=1.0):
+        self.transformer = GuidedNet(gain)
+
+    def __call__(self, seed, text):
+        x = torch.randn(1, 4, 3, 32, 32, generator=torch.Generator().manual_seed(seed))
+        cond, uncond = torch.full((1, 64, 128), text), torch.zeros(1, 64, 128)
+        for k in range(STEPS):
+            t = torch.tensor(1 - k / STEPS)
+            a, = self.transformer(x, timestep=t, encoder_hidden_states=cond)
+            b, = self.transformer(x, timestep=t, encoder_hidden_states=uncond)
+            x = x - (b + 3 * (a - b)) / STEPS
+        return x
 
 
-def test_velocity_is_recovered_from_adjacent_latents():
-    sg = sigmas(50, 3.0)
-    assert sg[0] == 1.0 and sg[-1] == 0.0 and (np.diff(sg) < 0).all()
-    x, v = torch.randn(4, 3, 8, 8), torch.randn(4, 3, 8, 8)
-    for k in (0, 25, 49):
-        back = velocity_between(x, euler_step(x, v, sg[k], sg[k + 1]), sg[k], sg[k + 1])
-        assert float((back - v).norm() / v.norm()) < 1e-4
+class Experts:
+    """Two expert denoisers and a sampler with history."""
+    _dit_modules = ["high.net", "low.net"]
+
+    def __init__(self, gain=1.0):
+        self.high, self.low = torch.nn.Module(), torch.nn.Module()
+        self.high.net, self.low.net = GuidedNet(gain), GuidedNet(gain * 1.2)
+
+    def __call__(self, seed, text):
+        x, last = torch.randn(1, 4, 3, 32, 32, generator=torch.Generator().manual_seed(seed)), None
+        for k in range(STEPS):
+            net = self.high.net if k < 4 else self.low.net
+            v, = net(x, timestep=torch.tensor(1 - k / STEPS), encoder_hidden_states=torch.full((1, 64, 128), text))
+            x = x - (v if last is None else 1.5 * v - 0.5 * last) / STEPS
+            last = v
+        return x
 
 
-def test_compare_separates_equal_and_unrelated_velocities():
-    x, v = torch.randn(4, 4, 16, 16), torch.randn(4, 4, 16, 16)
-    assert compare(v, v, x, b"s", 0, bits=256)["flips"] == 0
-    assert 90 < compare(torch.randn_like(v), v, x, b"s", 0, bits=256)["flips"] < 166
+class VideoAudio:
+    """Packed video and audio, and a sampler that adds new noise at each step."""
+    _dit_modules = ["transformer", "absent"]
+
+    def __init__(self, gain=1.0):
+        self.transformer = PackedNet(gain)
+
+    def __call__(self, seed, text):
+        g = torch.Generator().manual_seed(seed)
+        video, audio = torch.randn(1, 600, 16, generator=g), torch.randn(1, 300, 16, generator=g)
+        for k in range(STEPS):
+            out = self.transformer(torch.cat([torch.full((1, 8, 16), text), video], 1), audio, t=torch.tensor(1 - k / STEPS))
+            assert out["aux"] is None
+            video = video - out["video"] / STEPS + 0.01 * torch.randn(video.shape, generator=g)
+            audio = audio - out["audio"] / STEPS
+        return torch.cat([video, audio], 1)
 
 
-def test_honest_step_passes_and_other_model_fails(tmp_path):
-    store, model, req = LatentStore(tmp_path), Toy(), request()
-    commitment = generate(model, store, [req])[0]
-    honest_rows, cheat = [], []
-    for k in range(req.steps):
-        r = check_step(model, req, commitment, store.open(req.request_id, k),
-                       store.open(req.request_id, k + 1), b"secret", bits=64)
-        assert r["valid"] is None and r["flips"] == 0
-        honest_rows.append(dict(k=k, steps=req.steps, flips=r["flips"]))
-    t = Thresholds.calibrate(honest_rows, bits=64)
-    for k in range(req.steps):
-        r = check_step(Toy(gain=1.6), req, commitment, store.open(req.request_id, k),
-                       store.open(req.request_id, k + 1), b"secret", t, bits=64)
-        cheat.append(r["valid"])
-    assert not any(cheat)
-    assert 0 <= pick_step(b"secret", req.request_id, req.steps) < req.steps
+PIPELINES = [Guided, Experts, VideoAudio]
 
 
-def test_tampered_latent_or_wrong_noise_is_rejected(tmp_path):
-    store, model, req = LatentStore(tmp_path), Toy(), request()
-    commitment = generate(model, store, [req])[0]
-    before, after = store.open(req.request_id, 3), store.open(req.request_id, 4)
-    after.latent = after.latent + 1e-3
-    assert "open" in check_step(model, req, commitment, before, after, b"s", bits=64)["reason"]
-    other = Request("req-0", "a prompt", seed=1, steps=10, frames=5, height=64, width=64)
-    r = check_step(model, other, commitment, store.open(req.request_id, 0),
-                   store.open(req.request_id, 1), b"s", bits=64)
-    assert "noise" in r["reason"]
-    with pytest.raises(FileExistsError):
-        generate(model, store, [req])
+def record(pipeline, seed=1, text=0.5):
+    d = Denoiser.of(pipeline)
+    d.run = r = Record()
+    try:
+        out = pipeline(seed, text)
+    finally:
+        d.run = None
+    return r.tape, out
 
 
-def test_video_is_bound_to_the_final_latent(tmp_path):
-    pytest.importorskip("imageio_ffmpeg")
-    store, model = LatentStore(tmp_path), Toy()
-    a, b = request(0), request(1)
-    ca, cb = generate(model, store, [a, b], video_quality=8.0)
-    last = store.open(a.request_id, a.steps)
-    good = check_end(model, a, ca, last, store.video(a.request_id), min_psnr=25.0)
-    assert good["valid"], good
-    assert "commitment" in check_end(model, a, ca, last, store.video(b.request_id), 25.0)["reason"]
-    assert store.prune(max_age_s=-1) == 2
+def replay(pipeline, tape, calls=None, seed=1, text=0.5):
+    d = Denoiser.of(pipeline)
+    d.run = c = Check(tape, range(len(tape)) if calls is None else calls)
+    try:
+        out = pipeline(seed, text)
+    finally:
+        d.run = None
+    return c, out
+
+
+def limits_of(make):
+    rows = []
+    for seed in (1, 2, 3):
+        tape, _ = record(make(), seed)
+        c, _ = replay(make(), tape, seed=seed)
+        links = c.links()
+        rows += [dict(call=k, calls=len(tape), error=e, link=links[k]) for k, e in c.errors.items()]
+    return Limits.calibrate(rows)
+
+
+def judge(make, tape, limits, **kw):
+    c, _ = replay(make(), tape, **kw)
+    return verdict(len(tape), c.count, c.errors, c.links(), limits)
+
+
+@pytest.mark.parametrize("make", PIPELINES)
+def test_record_does_not_change_the_result_and_the_replay_gives_the_same_video(make):
+    plain = make()(1, 0.5)
+    tape, recorded = record(make())
+    assert torch.equal(plain, recorded)
+    check, own = replay(make(), tape, calls=[5])
+    assert list(check.errors) == [5] and check.errors[5] < 0.02
+    assert float((own - plain).norm() / plain.norm()) < 0.02
+
+
+@pytest.mark.parametrize("make", PIPELINES)
+def test_one_replayed_call_costs_one_model_call(make):
+    tape, _ = record(make())
+    pipeline, n = make(), []
+    for name in getattr(pipeline, "_dit_modules", ["transformer"]):
+        parts, m = name.split("."), pipeline
+        for part in parts:
+            m = getattr(m, part, None)
+        if m is not None:
+            m.velocity = lambda *a, f=m.velocity, m=m: (n.append(m), f(*a))[1]
+    d = Denoiser.of(pipeline)
+    pipeline(9, 0.5)                                       # a usual request: the node learns the output form
+    n.clear()
+    d.run = Check(tape, [3])
+    pipeline(1, 0.5)
+    assert len(n) == (2 if make is VideoAudio else 1)      # PackedNet calls velocity for video and for audio
+
+
+@pytest.mark.parametrize("make", PIPELINES)
+def test_honest_passes_and_dishonest_fails_with_the_same_code(make):
+    limits = limits_of(make)
+    tape, _ = record(make(), seed=7)
+    assert judge(make, tape, limits, seed=7) == (True, "")
+    other_model, _ = record(make(gain=1.5), seed=7)
+    assert all(not judge(make, other_model, limits, seed=7, calls=[k])[0] for k in range(len(other_model)))
+    other_text = judge(make, tape, limits, seed=7, text=3.0)
+    assert other_text[0] is False and "differs from the model" in other_text[1]
+
+
+@pytest.mark.parametrize("make", PIPELINES)
+def test_record_of_another_request_fails_at_any_checked_call(make):
+    """The start noise is not in the latents, whatever call the validator repeats."""
+    limits = limits_of(make)
+    tape, _ = record(make(), seed=7)
+    c, _ = replay(make(), tape, seed=7)
+    assert all(v > limits.link_limit(k, len(tape)) for k, v in enumerate(c.links()))
+
+    # A splice: the first outputs move the latent to the path of an earlier video, then its record follows.
+    old, target = make(), make()
+    d, seen = Denoiser.of(old), []
+
+    class Watch(Record):
+        def call(self, denoiser, index, forward, args, kwargs):
+            seen.append([x.clone() for x in (*args, *kwargs.values()) if x.numel() > 4096])
+            return super().call(denoiser, index, forward, args, kwargs)
+    d.run = Watch()
+    old(1, 0.5)
+    spliced = d.run.tape
+    if make is VideoAudio:
+        return                                             # its sampler adds noise of the request at each step
+    d2, first = Denoiser.of(target), []
+
+    class Jump(Check):
+        def call(self, denoiser, index, forward, args, kwargs):
+            if self.count == 0:
+                first.append(args[0].clone())
+            return super().call(denoiser, index, forward, args, kwargs)
+    d2.run = Jump(spliced, [])
+    target(8, 0.5)
+    step = 2 if make is Guided else 1                      # calls of the first sampler step
+    jump = Tape()
+    for k in range(len(spliced)):
+        jump.append([(first[0] - seen[step][0]) * STEPS] if k < step else spliced.tensors(k))
+    valid, reason = judge(make, jump, limits, seed=8, calls=[len(jump) - 2])
+    assert valid is False and "no link to the noise" in reason
+
+
+def test_record_with_another_number_of_calls_is_rejected():
+    tape, _ = record(Guided())
+    short = Tape()
+    for k in range(len(tape) - 1):
+        short.append(tape.tensors(k))
+    with pytest.raises(ReplayError):
+        replay(Guided(), short, calls=[0])
+    long, limits = Tape(), limits_of(Guided)
+    for k in [*range(len(tape)), 0]:
+        long.append(tape.tensors(k))
+    assert judge(Guided, long, limits, calls=[0])[0] is False
+
+
+def test_record_survives_the_file_format_and_damage_is_found():
+    pytest.importorskip("zstandard")
+    tape, _ = record(VideoAudio())
+    data, digest = tape.to_bytes(), tape.digest()
+    back = Tape.from_bytes(data, digest)
+    assert all(torch.equal(a, b) for k in range(len(tape)) for a, b in zip(tape.tensors(k), back.tensors(k)))
+    assert len(data) < 0.5 * sum(4 * t.numel() for k in range(len(tape)) for t in tape.tensors(k))
+    with pytest.raises(BadRecord):
+        Tape.from_bytes(data, record(VideoAudio(), seed=2)[0].digest())
+    rng = np.random.default_rng(0)
+    for _ in range(200):                                   # no damage may pass or raise anything else
+        bad = bytearray(data)
+        bad[int(rng.integers(len(bad)))] ^= int(rng.integers(1, 256))
+        with pytest.raises(BadRecord):
+            Tape.from_bytes(bytes(bad), digest)
+    for cut in (0, 3, 10, len(data) // 2):
+        with pytest.raises(BadRecord):
+            Tape.from_bytes(data[:cut], digest)
+
+
+def test_limits_follow_the_position_of_the_call():
+    rows = [dict(call=k, calls=100, error=0.1 if k >= 90 else 0.02, link=1 - k / 100) for k in range(100)]
+    t = Limits.from_json(Limits.calibrate(rows).to_json())
+    assert t.error_limit(95, 100) > 0.1 and t.error_limit(40, 100) < 0.03
+    assert 0.4 < t.link_limit(0, 100) < 0.5 and t.link_limit(50, 100) < 0.26
+    assert verdict(100, 100, {40: 0.05}, [1.0] * 100, t)[0] is False
+    assert verdict(100, 100, {40: 0.05}, [1.0] * 100, None)[0] is None
+    assert 0 <= pick_call(b"secret", "id", 80) < 80
 
 
 class ToyDit:
@@ -182,84 +313,3 @@ def test_reflection_hooks_reflect_block_outputs():
     assert torch.equal(a, b) and not torch.allclose(a, plain) and torch.equal(net(h), plain)
     assert torch.allclose(a.norm(dim=-1), (r_norm := a.norm(dim=-1)))          # finite, same shape
     assert a.shape == plain.shape and bool(torch.isfinite(r_norm).all())
-
-
-def test_tape_replays_the_sampler_within_the_rounding():
-    """The request noise and the 8-bit tape give back every latent of the sampler, with no model call."""
-    diffusers = pytest.importorskip("diffusers")
-    from videoval import tape
-    sched = diffusers.FlowMatchEulerDiscreteScheduler(shift=3.0)
-    s = tape.fresh(sched, 10, "cpu")
-    gen = torch.Generator().manual_seed(0)
-    noise = torch.randn(1, 4, 2, 8, 8, generator=gen)
-    x, rep = noise.clone(), tape.Replay(sched, 10, noise)
-    for t in s.timesteps:
-        m = torch.tanh(x.roll(1, -1)) + 0.5 * torch.randn(x.shape, generator=gen)
-        x = s.step(m, t, x, return_dict=False)[0]
-        rep.advance(tape.encode(m[0], 8))
-        assert float((rep.x - x).norm() / x.norm()) < 0.01
-
-
-def test_latents_of_another_request_are_rejected(tmp_path):
-    """The record of an earlier request with the same prompt does not pass for a new seed."""
-    store, model = LatentStore(tmp_path), Toy()
-    old, new = request(0), request(1)
-    commitment = generate(model, store, [old])[0]
-    for k in (3, 7):
-        r = check_step(model, new, commitment, store.open(old.request_id, k),
-                       store.open(old.request_id, k + 1), b"s", bits=64)
-        assert "no link to the noise" in r["reason"], r
-
-
-def test_limits_follow_the_position_of_the_step():
-    """A count that is honest in the last steps is above the limit in the middle of the schedule."""
-    rows = [dict(k=k, steps=50, flips=200 if k >= 45 else 40) for k in range(50)]
-    t = Thresholds.calibrate(rows)
-    assert t.passes(48, 50, 200) and not t.passes(20, 50, 200) and t.passes(20, 50, 45)
-    assert Thresholds.from_json(t.to_json()).limits == t.limits
-
-
-class ToyStepper:
-    """A stand-in for a model that owns its sampler: a latent of two parts and its own step."""
-    device = "cpu"
-    steps = 8
-
-    def __init__(self, shift=1):
-        self.shift = shift
-
-    def begin(self, req):
-        return dict(sigmas=np.linspace(1.0, 0.0, req.steps + 1))
-
-    def latent_shape(self, req):
-        return (4 * 32 + 2 * 16,)
-
-    def sigma(self, ctx, k):
-        return ctx["sigmas"][k]
-
-    def parts(self, ctx, x):
-        return [x[:128].reshape(32, 4).T, x[128:].reshape(16, 2).T]
-
-    def advance(self, ctx, k, x):
-        v = torch.tanh(x.roll(self.shift)) * 0.2
-        return x + float(ctx["sigmas"][k + 1] - ctx["sigmas"][k]) * v
-
-    def frames(self, ctx, x):
-        img = torch.tanh(x[:96].reshape(2, 4, 4, 3))
-        return ((img.repeat_interleave(16, 1).repeat_interleave(16, 2) + 1) * 127.5).round().to(torch.uint8).numpy()
-
-    def video(self, ctx, x, quality):
-        from videoval.media import encode_mp4
-        return encode_mp4(self.frames(ctx, x), 16, quality)
-
-
-def test_a_model_with_its_own_sampler_is_checked_by_the_change_of_the_latent(tmp_path):
-    pytest.importorskip("imageio_ffmpeg")
-    store, model = LatentStore(tmp_path), ToyStepper()
-    req = Request("own-sampler", "a prompt", steps=8, frames=2, height=64, width=64)
-    commitment = generate(model, store, [req], video_quality=8.0)[0]
-    for k in range(req.steps):
-        before, after = store.open(req.request_id, k), store.open(req.request_id, k + 1)
-        assert check_step(model, req, commitment, before, after, b"s", bits=32)["flips"] == 0
-        assert check_step(ToyStepper(shift=3), req, commitment, before, after, b"s", bits=32)["flips"] > 0
-    end = check_end(model, req, commitment, store.open(req.request_id, req.steps), store.video(req.request_id), 20.0)
-    assert end["valid"], end

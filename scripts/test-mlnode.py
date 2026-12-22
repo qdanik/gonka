@@ -4,14 +4,13 @@ MLNode starts the model process, proxies /v1/* to it and fans its PoC routes out
 
   1. MLNode loads the model (POST /api/v1/inference/up);
   2. inference with a commitment, then the delivered MP4;
-  3. validation of that generation (single steps, the secret step, the delivered video);
-  4. requests that must fail: a wrong commitment, another prompt, the same record under another seed;
+  3. validation of that generation;
+  4. requests that must fail: another prompt, another seed, a changed commitment;
   5. PoC through the routes of MLNode with a callback receiver, and replays;
   6. MLNode stops the model.
 
 Environment: MODEL (path of the model in the container), ENGINE_ARGS (JSON list of engine options),
-FRAMES, HEIGHT, WIDTH, STEPS, GUIDANCE, GUIDANCE_2, SHIFT, FPS, POC_SECONDS, HOOK_PORT, VIDEO_OUT
-(file for the MP4)."""
+REQUEST (the form of /v1/videos/sync as JSON), POC_SECONDS, HOOK_PORT, VIDEO_OUT (file for the MP4)."""
 import http.server
 import json
 import os
@@ -22,19 +21,13 @@ import time
 import httpx
 
 M, OUT = sys.argv[1], sys.argv[2]
-PROMPT = "A red fox running through deep snow in a pine forest, golden hour, cinematic"
-OTHER = "Aerial shot of waves breaking on a black sand beach, slow motion"
-NEG = "blurry, low quality, static, distorted, watermark, text"
 env = os.environ.get
 MODEL = env("MODEL") or sys.exit("set MODEL to the path of the model in the container")
 HOOK = f"http://127.0.0.1:{env('HOOK_PORT', '9011')}"
-params = dict(frames=int(env("FRAMES", "33")), height=int(env("HEIGHT", "480")), width=int(env("WIDTH", "832")),
-              steps=int(env("STEPS", "50")), guidance=float(env("GUIDANCE", "5.0")), shift=float(env("SHIFT", "3.0")),
-              fps=int(env("FPS", "16")))
-if env("GUIDANCE_2"):
-    params["guidance_2"] = float(env("GUIDANCE_2"))
+form = {k: v if isinstance(v, str) else json.dumps(v) for k, v in json.loads(env("REQUEST")).items()}
+OTHER = env("OTHER_PROMPT", "Aerial shot of waves breaking on a black sand beach, slow motion")
 report = {}
-c = httpx.Client(timeout=3600)
+c = httpx.Client(timeout=7200)
 
 
 def show(name, value):
@@ -53,13 +46,10 @@ def post(path, body):
     return r.json() if r.status_code == 200 else dict(http=r.status_code, detail=r.text[:300])
 
 
-def step(request, commitment, **kw):
-    return post("/v1/videos/validation/step", dict(request=request, commitment=commitment, executor_url=M, **kw))
-
-
-def brief(r):
-    keys = ("k", "valid", "flips", "eps", "score", "noise_coef", "psnr_min", "psnr_mean", "reason", "http", "detail")
-    return {k: (round(r[k], 4) if isinstance(r.get(k), float) else r.get(k)) for k in keys if k in r}
+def check(request, commitment, **kw):
+    t0 = time.time()
+    out = post("/v1/videos/validation", dict(request=request, commitment=commitment, executor_url=M, **kw))
+    return dict(out, seconds=round(time.time() - t0, 1))
 
 
 # ---- 1. MLNode loads the model
@@ -80,30 +70,26 @@ show("versions", c.get(f"{M}/api/v1/versions").json())
 
 # ---- 2. inference through the proxy of MLNode
 t0 = time.time()
-gen = post("/v1/videos/committed", dict(prompt=PROMPT, negative_prompt=NEG, seed=0, request_id=f"mlnode-{int(t0)}", **params))
-if "commitment" not in gen:
-    show("inference", gen)
+r = c.post(f"{M}/v1/videos/committed", files={k: (None, v) for k, v in form.items()})
+if r.status_code != 200:
+    show("inference", dict(http=r.status_code, detail=r.text[:600]))
     sys.exit("generation failed")
-request, commitment, rid = gen["request"], gen["commitment"], gen["id"]
-video = c.get(f"{M}/v1/videos/committed/{rid}/content").content
+gen, seconds = r.json(), round(time.time() - t0, 1)
+request, commitment = gen["request"], gen["commitment"]
+video = c.get(f"{M}/v1/videos/committed/{gen['id']}/content").content
 if env("VIDEO_OUT"):
     open(env("VIDEO_OUT"), "wb").write(video)
-show("inference", dict(seconds=round(time.time() - t0, 1), parts=gen["seconds"], video_bytes=len(video),
-                       leaves=commitment["leaves"], shape=commitment["shape"]))
+show("inference", dict(seconds=seconds, model=gen["model"], calls=commitment["calls"], video_bytes=len(video)))
 
-# ---- 3. validation through MLNode: the validator fetches the latents from the MLNode of the executor
-n = request["steps"]
-ks = sorted({0, 1, n // 4, n // 2, 3 * n // 4, n - 2, n - 1})
-show("validate_steps", [brief(step(request, commitment, step=k)) for k in ks])
-show("validate_secret_step", brief(step(request, commitment)))
-show("validate_end", brief(post("/v1/videos/validation/end", dict(request=request, commitment=commitment, executor_url=M))))
+# ---- 3. validation: the validator gets the record from the MLNode of the executor
+show("validate_secret_call", check(request, commitment))
+calls = commitment["calls"]
+show("validate_calls", [check(request, commitment, call=k) for k in (0, calls // 2, calls - 1)])
 
 # ---- 4. requests that must fail
-show("wrong_commitment", brief(step(request, dict(commitment, root="00" * 32), step=min(5, n - 1))))
-show("wrong_prompt", brief(step(dict(request, prompt=OTHER), commitment, step=n // 2)))
-show("record_under_another_seed", [brief(step(dict(request, seed=1), commitment, step=k)) for k in (0, n // 2, n - 1)])
-show("end_under_another_seed", brief(post("/v1/videos/validation/end", dict(
-    request=dict(request, seed=1), commitment=commitment, executor_url=M))))
+show("other_prompt", check(dict(request, prompt=OTHER), commitment, call=calls // 2))
+show("other_seed", check(dict(request, seed=request["seed"] + 1), commitment, call=calls // 2))
+show("changed_commitment", check(request, dict(commitment, tape="00" * 32), call=0))
 
 # ---- 5. PoC through the routes of MLNode
 got = {"generated": [], "validated": []}

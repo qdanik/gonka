@@ -1,7 +1,7 @@
 #!/bin/bash
 # run-mlnode.sh IMAGE MODELS_DIR MODEL OUT.json: start the video MLNode image and run test-mlnode.py
 # against it. Only MODELS_DIR is mounted (read-only, at /models); MODEL is a folder name in it.
-# The request parameters and ENGINE_ARGS come from the environment (see test-mlnode.py).
+# REQUEST and ENGINE_ARGS come from the environment (see test-mlnode.py).
 # DOCKER_ENV holds more "-e NAME=value" options for the container. PYTHON is the interpreter of the
 # test client (it needs httpx); the default is $GV/venv/bin/python.
 #   GV=/root/gv bash run-mlnode.sh ghcr.io/gonka-ai/mlnode:4.1.0-cu12-video-rc2 /root/gv/models wan22-t2v-a14b out.json

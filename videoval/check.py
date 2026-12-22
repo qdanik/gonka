@@ -1,109 +1,58 @@
-"""Comparison of the executor's velocity with the validator's, and the decision thresholds.
+"""Limits for the check of one record, and the verdict.
 
-Both velocities are reduced to sign bits of seeded random sums after two components are removed
-that need no model: the part along the input latent and the per-channel mean. The statistic is the
-number of bits that differ."""
+The limits are data, not code: a file for each model, made by honest checks (scripts/calibrate.py).
+The method is the same for all models."""
 import hashlib
 import json
-import struct
 from dataclasses import asdict, dataclass
 
-import numpy as np
-import torch
+BINS = 50
 
 
-def _signs(seed: bytes, step: int, shape, device):
-    n = int(np.prod(shape))
-    raw = hashlib.shake_256(seed + b"P" + struct.pack(">I", step)).digest(n)
-    s = torch.from_numpy(np.frombuffer(raw, np.int8).copy()).reshape(shape).to(device)
-    return s.ge(0).float().mul_(2).sub_(1)
-
-
-def _clean(v, x):
-    """v, x: [C, ...]. Remove the component of v along x and the per-channel mean."""
-    v, x = v.float(), x.float()
-    v = v - x * ((v * x).sum() / x.square().sum())
-    return v - v.mean(dim=tuple(range(1, v.dim())), keepdim=True)
-
-
-def compare(v_claimed, v_own, x, seed: bytes, step: int, bits: int = 4096) -> dict:
-    """flips: differing sign bits out of `bits`; eps: relative L2 difference of the cleaned velocities."""
-    return compare_parts([v_claimed], [v_own], [x], seed, step, bits)
-
-
-def compare_parts(claimed, own, x, seed: bytes, step: int, bits: int = 4096) -> dict:
-    """compare() for a latent of several parts, for example video rows and audio rows. Each argument
-    is a list of [C, ...] tensors. Each part is cleaned by itself; all parts make one fingerprint."""
-    a = torch.cat([_clean(c, xi).reshape(-1) for c, xi in zip(claimed, x)])
-    b = torch.cat([_clean(o, xi).reshape(-1) for o, xi in zip(own, x)])
-    signs = _signs(seed, step, (a.numel(),), a.device)
-    n = a.numel() // bits * bits
-
-    def sums(y):
-        return (y * signs)[:n].reshape(-1, bits).sum(0)
-    flips = int(((sums(a) > 0) != (sums(b) > 0)).sum())
-    eps = float((a.double() - b.double()).norm() / b.double().norm())
-    return dict(flips=flips, eps=eps)
+def pick_call(secret: bytes, request_id: str, calls: int) -> int:
+    """The call that the validator repeats. The executor cannot know it before the commitment."""
+    h = hashlib.sha256(b"videoval/call" + secret + request_id.encode()).digest()
+    return int.from_bytes(h[:8], "big") % calls
 
 
 @dataclass
-class Thresholds:
-    """Honest level of `flips` and the limit for one check.
-
-    With `limits` the schedule has one limit for each of its bins (50 bins by default): a check of
-    step k passes when flips <= the limit of its bin, and score = flips / that limit. The honest
-    difference is large in the first and last steps and small in the middle, thus one limit for all
-    steps is too high for most of them.
-
-    Without `limits` (files of the first version): score = flips / (median of the part + 1), and a
-    check passes when score <= limit.
-
-    coef_slope and coef_floor are the limits of the link between a latent and the request noise
-    (see flow.NOISE_COEF_SLOPE)."""
-    bits: int
-    parts: int
-    median: list
-    limit: float
+class Limits:
+    """error[b]: largest permitted relative difference of one call. link[b]: smallest permitted
+    coefficient of the start noise. b is the position of the call in the generation."""
+    error: list
+    link: list
     samples: int
-    limits: list = None
-    coef_slope: float = 0.8
-    coef_floor: float = 0.01
 
-    def _limit(self, k: int, steps: int) -> float:
-        return max(1.0, self.limits[min(len(self.limits) - 1, k * len(self.limits) // steps)])
+    @staticmethod
+    def _bin(call: int, calls: int, bins: int) -> int:
+        return min(bins - 1, call * bins // calls)
 
-    def score(self, k: int, steps: int, flips: int) -> float:
-        if self.limits:
-            return flips / self._limit(k, steps)
-        part = min(self.parts - 1, k * self.parts // steps)
-        return flips / (self.median[part] + 1.0)
+    def error_limit(self, call: int, calls: int) -> float:
+        return self.error[self._bin(call, calls, len(self.error))]
 
-    def passes(self, k: int, steps: int, flips: int) -> bool:
-        if self.limits:
-            return flips <= self._limit(k, steps)
-        return self.score(k, steps, flips) <= self.limit
+    def link_limit(self, call: int, calls: int) -> float:
+        return self.link[self._bin(call, calls, len(self.link))] if self.link else float("-inf")
 
     @classmethod
-    def calibrate(cls, rows, bits: int = 4096, parts: int = 5, margin: float = 1.25, bins: int = 50, window: int = 2):
-        """rows: honest checks as dicts with k, steps, flips. The limit of a bin is the largest honest
-        value in that bin and in `window` bins on each side, times `margin`. With bins=0 the result
-        has the first-version rule only."""
-        median = []
-        for p in range(parts):
-            xs = sorted(r["flips"] for r in rows if min(parts - 1, r["k"] * parts // r["steps"]) == p)
-            median.append(float(xs[len(xs) // 2]) if xs else 0.0)
-        t = cls(bits, parts, median, 0.0, len(rows))
-        t.limit = margin * max(t.score(r["k"], r["steps"], r["flips"]) for r in rows)
-        if bins:
-            bins = min(bins, min(r["steps"] for r in rows))
-            by_bin = [[] for _ in range(bins)]
-            for r in rows:
-                by_bin[min(bins - 1, r["k"] * bins // r["steps"])].append(r["flips"])
-            near = [[v for j in range(max(0, b - window), min(bins, b + window + 1)) for v in by_bin[j]] for b in range(bins)]
-            if any(not v for v in near):
-                raise ValueError("honest checks do not cover all parts of the schedule")
-            t.limits = [round(margin * max(v), 2) for v in near]
-        return t
+    def calibrate(cls, rows, margin: float = 1.25, link_part: float = 0.5, window: int = 2):
+        """rows: honest checks as dicts with call, calls, error, link (or None). The honest level is
+        high in the first and last calls and low between them, thus each position has its own limit:
+        the largest honest value in `window` positions on each side, times margin."""
+        bins = min(BINS, min(r["calls"] for r in rows))
+        error, link = [[] for _ in range(bins)], [[] for _ in range(bins)]
+        for r in rows:
+            b = cls._bin(r["call"], r["calls"], bins)
+            error[b].append(r["error"])
+            if r.get("link") is not None:
+                link[b].append(r["link"])
+
+        def near(table, b):
+            return [v for j in range(max(0, b - window), min(bins, b + window + 1)) for v in table[j]]
+        if any(not near(error, b) for b in range(bins)):
+            raise ValueError("the honest checks do not cover all parts of the generation")
+        linked = all(near(link, b) for b in range(bins))
+        return cls([round(margin * max(near(error, b)), 5) for b in range(bins)],
+                   [round(link_part * min(near(link, b)), 5) for b in range(bins)] if linked else [], len(rows))
 
     def to_json(self) -> str:
         return json.dumps(asdict(self))
@@ -111,3 +60,19 @@ class Thresholds:
     @classmethod
     def from_json(cls, text: str):
         return cls(**json.loads(text))
+
+
+def verdict(calls: int, count: int, errors: dict, links: list, limits: Limits = None):
+    """(valid, reason) of a replay. calls: length of the record. count: calls that the engine made.
+    valid is None when there are no limits for the model."""
+    if count != calls:
+        return False, "the record has more denoiser calls than the request needs"
+    if limits is None:
+        return None, "no limits for this model"
+    for k, v in enumerate(links):
+        if v < limits.link_limit(k, calls):
+            return False, f"the latent at call {k} has no link to the noise of the request"
+    for k, e in errors.items():
+        if e > limits.error_limit(k, calls):
+            return False, f"the output of call {k} differs from the model"
+    return True, ""

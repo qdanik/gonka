@@ -4,6 +4,7 @@ Starts vLLM-Omni with the video node's routes and worker extension. It takes the
 MLNode builds for its model process, so MLNode can run it through MLNODE_VLLM_MODULE.
 """
 import argparse
+import os
 import sys
 
 
@@ -13,6 +14,8 @@ def main():
     for name in ("--dtype", "--worker-extension-cls", "--scheduling-policy"):   # set by MLNode for LLM engines
         ap.add_argument(name)
     known, rest = ap.parse_known_args()
+    if not os.environ.get("GONKA_VIDEO_SECRET"):             # the worker process must get the same value
+        os.environ["GONKA_VIDEO_SECRET"] = os.urandom(16).hex()
 
     from vllm_omni.entrypoints.openai import api_server
 

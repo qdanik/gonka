@@ -1,35 +1,41 @@
 """HTTP routes of the video node, added to the vLLM-Omni API server.
 
-Inference with a commitment and the executor side of validation:
-  POST /v1/videos/committed                       generate; returns id, commitment, timings
-  GET  /v1/videos/committed/{id}                  request and commitment
-  GET  /v1/videos/committed/{id}/content          the MP4
-  GET  /v1/videos/committed/{id}/latents/{index}  one latent (float32) with its Merkle proof
-Validator side:
-  POST /v1/videos/validation/step                 check one step of another node's generation
-  POST /v1/videos/validation/end                  check the delivered video against the final latent
+Inference and validation. The request is the native one of the engine; the engine runs it with its
+own code, for any model:
+  POST /v1/videos/committed                 the form of /v1/videos/sync; returns id, request, commitment
+  GET  /v1/videos/committed/{id}            request and commitment
+  GET  /v1/videos/committed/{id}/content    the MP4
+  GET  /v1/videos/committed/{id}/tape       the record of the denoiser calls
+  POST /v1/videos/validation                check a generation of another node
 PoC, same protocol as the LLM node's backend:
   POST /api/v1/pow/init/generate, POST /api/v1/pow/generate, GET /api/v1/pow/generate/{id},
   GET  /api/v1/pow/status, POST /api/v1/pow/stop, GET /api/v1/pow/versions
 """
 import asyncio
-import json
+import hashlib
 import os
 import time
 import uuid
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Union
 
 import httpx
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel
+from vllm_omni.entrypoints.openai.video.generation import helpers
+from vllm_omni.entrypoints.openai.video.generation.helpers import VideoGenerationRequest, _parse_video_form
+from vllm_omni.errors import OmniClientError
 
 from videoval import poc
-from videoval.flow import pick_step
+from videoval.check import pick_call
+from videoval.media import decode_mp4, psnr
+
+from . import store
+from .worker import ORDER
 
 router = APIRouter()
 RPC_TIMEOUT = float(os.environ.get("GONKA_VIDEO_RPC_TIMEOUT", "3600"))
 MIN_PSNR = float(os.environ.get("GONKA_VIDEO_MIN_PSNR", "20"))
-SECRET = os.environ.get("GONKA_VIDEO_SECRET", "") or os.urandom(16).hex()
+MAX_RECORD = int(os.environ.get("GONKA_VIDEO_MAX_RECORD_MB", "4096")) << 20
 
 
 async def rpc(app, method: str, *args) -> dict:
@@ -44,103 +50,129 @@ async def rpc(app, method: str, *args) -> dict:
 
 
 # ---------------------------------------------------------------- inference with a commitment
-class VideoRequest(BaseModel):
-    prompt: str
-    negative_prompt: str = ""
-    seed: int = 0
-    steps: int = 50
-    guidance: float = 5.0
-    shift: float = 3.0
-    guidance_2: Optional[float] = None      # Wan 2.2 A14B: scale of the low-noise model
-    boundary: Optional[float] = None        # Wan 2.2 A14B: noise level where the low-noise model starts
-    frames: int = 81
-    height: int = 480
-    width: int = 832
-    fps: int = 16
-    request_id: Optional[str] = None
+async def run(raw: Request, request: VideoGenerationRequest, order: dict) -> bytes:
+    """The usual generation of the engine, with an order for the worker. Returns the MP4."""
+    handler = helpers.Omnivideo(raw)
+    if handler is None:
+        raise HTTPException(status_code=503, detail="the video handler is not ready")
+    handler.set_stage_configs_if_missing(helpers._resolve_video_runtime_context(raw)[1])
+    order = dict(order, key=os.environ["GONKA_VIDEO_SECRET"])
+    request = request.model_copy(update=dict(extra_params={**(request.extra_params or {}), ORDER: order}))
+    return bytes((await handler.generate_video_bytes(request, f"gonka-{uuid.uuid4().hex}"))[0])
 
 
 @router.post("/v1/videos/committed")
-async def create_committed(body: VideoRequest, raw: Request) -> dict:
-    request = body.model_dump()
-    request["request_id"] = request["request_id"] or uuid.uuid4().hex
+async def create_committed(raw: Request, ctx: tuple = Depends(_parse_video_form)) -> dict:
+    request, item = ctx[0], uuid.uuid4().hex
+    if any(x is not None for x in ctx[3:]):
+        raise HTTPException(status_code=400, detail="uploaded references are not supported here")
+    if request.seed is None:                                  # the validator needs the same start noise
+        request.seed = int.from_bytes(os.urandom(4), "big") >> 1
+    fields = request.model_dump(mode="json", exclude_none=True, exclude_unset=True) | dict(seed=request.seed)
+    store.create(item)
+    t0 = time.time()
     try:
-        out = await rpc(raw.app, "gv_generate", request)
-    except FileExistsError:
-        raise HTTPException(status_code=409, detail="a commitment for this request_id exists")
-    return dict(id=request["request_id"], request=request, **out)
+        video = await run(raw, request, dict(mode="record", id=item))
+        tape = store.read_json(item, "tape.json")
+    except OmniClientError as e:
+        store.remove(item)
+        raise HTTPException(status_code=e.status_code, detail=e.message) from None
+    except Exception:
+        store.remove(item)
+        raise
+    commitment = dict(version=3, id=item, tape=tape["digest"], calls=tape["calls"], video=hashlib.sha256(video).hexdigest())
+    store.write(item, "video.mp4", video)
+    record = dict(id=item, model=tape["model"], request=fields, commitment=commitment, seconds=round(time.time() - t0, 3))
+    store.write_json(item, "record.json", record)
+    return record
 
 
-@router.get("/v1/videos/committed/{request_id}")
-async def get_committed(request_id: str, raw: Request) -> dict:
-    return await rpc(raw.app, "gv_record", request_id)
+def stored(item: str, name: str) -> bytes:
+    try:
+        return store.read(item, name)
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail=f"no {name} for {item}") from None
 
 
-@router.get("/v1/videos/committed/{request_id}/content")
-async def get_content(request_id: str, raw: Request) -> Response:
-    return Response((await rpc(raw.app, "gv_video", request_id))["video"], media_type="video/mp4")
+@router.get("/v1/videos/committed/{item}")
+async def get_committed(item: str) -> Response:
+    return Response(stored(item, "record.json"), media_type="application/json")
 
 
-@router.get("/v1/videos/committed/{request_id}/latents/{index}")
-async def get_latent(request_id: str, index: int, raw: Request) -> Response:
-    o = await rpc(raw.app, "gv_open", request_id, index)
-    return Response(o["latent"], media_type="application/octet-stream",
-                    headers={"X-Latent-Index": str(o["index"]), "X-Latent-Shape": json.dumps(o["shape"]),
-                             "X-Merkle-Proof": ",".join(o["proof"])})
+@router.get("/v1/videos/committed/{item}/content")
+async def get_content(item: str) -> Response:
+    return Response(stored(item, "video.mp4"), media_type="video/mp4")
 
 
-@router.post("/v1/videos/committed/{request_id}/calibration")
-async def calibrate(request_id: str, raw: Request) -> dict:
-    """Honest checks of this node's own generation with two batch layouts (see gv_calibrate)."""
-    return await rpc(raw.app, "gv_calibrate", request_id)
+@router.get("/v1/videos/committed/{item}/tape")
+async def get_tape(item: str) -> Response:
+    stored(item, "tape.json")
+    for _ in range(600):                                     # the worker compresses it after the answer
+        if os.path.exists(store.path(item, "tape.bin")):
+            break
+        await asyncio.sleep(0.1)
+    return Response(await asyncio.to_thread(stored, item, "tape.bin"), media_type="application/octet-stream")
 
 
 # ---------------------------------------------------------------- validation of another node
-async def fetch_latent(client: httpx.AsyncClient, base: str, request_id: str, index: int) -> dict:
-    r = await client.get(f"{base}/v1/videos/committed/{request_id}/latents/{index}")
-    if r.status_code != 200:
-        raise HTTPException(status_code=502, detail=f"executor returned {r.status_code} for latent {index}")
-    proof = [p for p in r.headers.get("X-Merkle-Proof", "").split(",") if p]
-    return dict(index=index, shape=json.loads(r.headers["X-Latent-Shape"]), latent=r.content, proof=proof)
+async def fetch(client: httpx.AsyncClient, url: str) -> bytes:
+    parts, size = [], 0
+    async with client.stream("GET", url) as r:
+        if r.status_code != 200:
+            raise HTTPException(status_code=502, detail=f"the executor returned {r.status_code} for {url}")
+        async for part in r.aiter_bytes():
+            size += len(part)
+            if size > MAX_RECORD:
+                raise HTTPException(status_code=502, detail="the record of the executor is too large")
+            parts.append(part)
+    return b"".join(parts)
 
 
-class StepCheck(BaseModel):
+class Validation_(BaseModel):
     request: dict
     commitment: dict
     executor_url: str
-    step: Optional[int] = None
-
-
-@router.post("/v1/videos/validation/step")
-async def validate_step(body: StepCheck, raw: Request) -> dict:
-    steps = int(body.request["steps"])
-    k = pick_step(bytes.fromhex(SECRET), body.request["request_id"], steps) if body.step is None else body.step
-    if not 0 <= k < steps:
-        raise HTTPException(status_code=400, detail="step out of range")
-    async with httpx.AsyncClient(timeout=300) as client:
-        before, after = await asyncio.gather(
-            fetch_latent(client, body.executor_url, body.request["request_id"], k),
-            fetch_latent(client, body.executor_url, body.request["request_id"], k + 1))
-    return await rpc(raw.app, "gv_check_step", body.request, body.commitment, before, after, SECRET)
-
-
-class EndCheck(BaseModel):
-    request: dict
-    commitment: dict
-    executor_url: str
+    call: Optional[Union[int, str]] = None                    # a call number, or "all" for the calibration
     min_psnr: Optional[float] = None
 
 
-@router.post("/v1/videos/validation/end")
-async def validate_end(body: EndCheck, raw: Request) -> dict:
-    rid = body.request["request_id"]
-    async with httpx.AsyncClient(timeout=300) as client:
-        last = await fetch_latent(client, body.executor_url, rid, int(body.request["steps"]))
-        video = await client.get(f"{body.executor_url}/v1/videos/committed/{rid}/content")
-    if video.status_code != 200:
-        raise HTTPException(status_code=502, detail=f"executor returned {video.status_code} for the video")
-    return await rpc(raw.app, "gv_check_end", body.request, body.commitment, last, video.content,
-                     MIN_PSNR if body.min_psnr is None else body.min_psnr)
+@router.post("/v1/videos/validation")
+async def validate(body: Validation_, raw: Request) -> dict:
+    """Runs the same request on this node. The denoiser calls come from the record of the executor,
+    except one call that this node repeats. The video of this run must be the video of the executor."""
+    c = body.commitment
+    calls, call = int(c["calls"]), body.call
+    if calls < 1:
+        raise HTTPException(status_code=400, detail="the commitment has no calls")
+    if call is None:
+        call = pick_call(bytes.fromhex(os.environ["GONKA_VIDEO_SECRET"]), c["id"], calls)
+    if call != "all" and not 0 <= int(call) < calls:
+        raise HTTPException(status_code=400, detail="call out of range")
+    base = f"{body.executor_url}/v1/videos/committed/{c['id']}"
+    async with httpx.AsyncClient(timeout=600) as client:
+        video, tape = await asyncio.gather(fetch(client, f"{base}/content"), fetch(client, f"{base}/tape"))
+    if hashlib.sha256(video).hexdigest() != c["video"]:
+        return dict(valid=False, reason="the video does not agree with the commitment")
+    item = uuid.uuid4().hex
+    store.create(item)
+    try:
+        await asyncio.to_thread(store.write, item, "tape.bin", tape)
+        order = dict(mode="check", id=item, digest=c["tape"], calls=calls, check=call if call == "all" else int(call))
+        try:
+            own = await run(raw, VideoGenerationRequest(**body.request), order)
+        except Exception:
+            if os.path.exists(store.path(item, "check.json")):          # the record failed, not the node
+                return store.read_json(item, "check.json")
+            raise
+        res = store.read_json(item, "check.json")
+    finally:
+        store.remove(item)
+    a, b = await asyncio.gather(asyncio.to_thread(decode_mp4, own), asyncio.to_thread(decode_mp4, video))
+    same = psnr(a, b) if a.shape == b.shape else [0.0]
+    res.update(psnr_min=round(min(same), 2), psnr_mean=round(sum(same) / len(same), 2))
+    if min(same) < (MIN_PSNR if body.min_psnr is None else body.min_psnr):
+        res.update(valid=False, reason=res["reason"] if res["valid"] is False else "the video is not the result of the record")
+    return res
 
 
 # ---------------------------------------------------------------- PoC
