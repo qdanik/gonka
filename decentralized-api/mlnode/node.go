@@ -80,6 +80,7 @@ type node struct {
 	retryAfter    time.Time
 	actionEndedAt time.Time
 	awaitingState bool
+	awaitingVLLM  bool
 	lastActionErr string
 	published     Status
 	// lastTrafficOK is when a real request last succeeded.
@@ -264,14 +265,18 @@ func (n *node) applyLocked(obs observation) {
 }
 
 func (n *node) applyEvidenceLocked(obs observation) {
-	lost := false
+	lost, goneAfterUp := false, false
 	if obs.plane == planeControl && obs.OK {
 		if obs.State != nil {
 			wasServing := n.servesVLLMLocked()
 			ownDoing := n.acting != ActionNone || n.awaitingState
+			upUnread := n.acting == ActionNone && n.awaitingState && n.awaitingVLLM
 			n.recordStateLocked(obs)
 			n.kickServingLocked(wasServing)
-			lost = wasServing && !ownDoing && obs.State.State == client.StateStopped
+			stopped := obs.State.State == client.StateStopped
+			lost = wasServing && !ownDoing && stopped
+			// The inference up answered with vLLM running, so a first read without it is an exit, whatever was observed before.
+			goneAfterUp = upUnread && !n.awaitingState && stopped
 		} else if n.capability.known {
 			n.capability.readAt = obs.At
 		}
@@ -280,7 +285,10 @@ func (n *node) applyEvidenceLocked(obs observation) {
 		obs.CountsAsError = false
 	}
 	n.advanceLocked(obs.At, func(prev verdict, cond conditions) verdict {
-		if lost {
+		switch {
+		case goneAfterUp:
+			prev = oweRestart(prev)
+		case lost:
 			prev = vllmLost(prev)
 		}
 		return nextVerdict(prev, obs, cond)
@@ -431,7 +439,7 @@ func (n *node) finishAction(kind ActionKind, generation uint64, progress nodePro
 		n.retryAfter = now.Add(actionRetryDelay)
 	case err != nil:
 		if tookVLLMDown {
-			n.awaitingState = true
+			n.awaitingState, n.awaitingVLLM = true, false
 		}
 		if kind == ActionRestart {
 			n.verdict = restartFailed(n.verdict, now, err.Error())
@@ -453,7 +461,7 @@ func (n *node) finishAction(kind ActionKind, generation uint64, progress nodePro
 		n.lastActionErr = noActionError
 		progress.RestartPending = n.progress.RestartPending
 		n.progress = progress
-		n.awaitingState = true
+		n.awaitingState, n.awaitingVLLM = true, kind == ActionRestart || kind == ActionInferenceUp
 		if kind == ActionRestart {
 			n.verdict = restartSucceeded(n.verdict, now)
 			logging.Info("ML node restart finished", types.Nodes, "node_id", n.spec.Node)

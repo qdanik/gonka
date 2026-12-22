@@ -91,12 +91,17 @@ func restartCancelled(prev verdict, now time.Time) verdict {
 	return v
 }
 
-// vllmLost records that a serving vLLM went away without dapi's doing, so the node owes a restart that backoff and the fleet cap govern.
-// The serving evidence from before the loss is dropped, so a vLLM that comes back by itself needs a fresh serving probe to clear the debt.
+// vllmLost records that a serving vLLM went away without dapi's doing; only an OK or Suspect node takes the debt.
 func vllmLost(prev verdict) verdict {
 	if prev.Health != HealthOK && prev.Health != HealthSuspect {
 		return prev
 	}
+	return oweRestart(prev)
+}
+
+// oweRestart records, in any health, that the node owes a restart that backoff and the fleet cap govern.
+// The serving evidence from before the loss is dropped, so a vLLM that comes back by itself needs a fresh serving probe to clear the debt.
+func oweRestart(prev verdict) verdict {
 	v := prev
 	v.restartOwed = true
 	v.servingSeen = false

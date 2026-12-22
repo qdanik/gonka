@@ -52,6 +52,7 @@ Only evidence that the node's serving or control plane is broken counts toward t
 | Real inference: timeout or caller cancellation | no | duration depends on prompt, output length and, during validation, on PoC work running first |
 | Real inference: HTTP 4xx | no | the request, not the node |
 | State, from a probe or the event stream, reports STOPPED while vLLM was serving and no action of the link or spec change explains it | yes, at once | vLLM exited on its own; the node owes a restart, so its comeback goes through backoff and the fleet cap, not rule 5 |
+| The first state read after a successful inference up reports STOPPED, whatever was observed before it; the read is from a probe, a stream event does not take its place | yes, at once | the inference up answered with vLLM running, so vLLM exited; the node owes a restart in any health, so a Down between the up and the read does not lose it |
 | Control probe `/api/v1/state` fails | no | a restart is sent through the control plane; three consecutive misses make the node Down instead |
 | PoC dispatch failure | no | validation retries already route around it |
 
@@ -75,7 +76,7 @@ Only evidence that the node's serving or control plane is broken counts toward t
 | any | Down | three consecutive control misses |
 | Down | Unknown | two consecutive control successes; the next probe decides |
 
-A restart is owed from a failed restart or restart timeout until a healthy serving probe answers while vLLM is expected and serving, or until the desired mode stops running vLLM. A control-plane outage in between does not clear it, so the backoff still applies when the node comes back.
+A restart is owed from a vLLM exit (the STOPPED rows of the evidence table), a failed restart or a restart timeout until a healthy serving probe answers while vLLM is expected and serving, or until the desired mode stops running vLLM. A control-plane outage in between does not clear it, so the backoff still applies when the node comes back.
 
 A Suspect node keeps receiving traffic, ranked last, unless its last serving probe got no answer at all (`Status.ServingUnanswered`); it is routable again after a serving probe succeeds. `HardwareStatus` keeps the chain vocabulary: OK and Suspect map to INFERENCE in inference mode and to POC in PoC modes, stopped maps to STOPPED, Failing, Restarting and Down map to FAILED, Unknown maps to UNKNOWN. A node whose last action failed and that is not yet what Desired asks for (`Status.ActionFailed`, for example an inference up that keeps failing) maps to FAILED whatever its health, as `broker` does for every failed command.
 
