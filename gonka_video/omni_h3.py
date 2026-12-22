@@ -47,6 +47,9 @@ class OmniH3:
     # ------------------------------------------------------------------ request state
     def begin(self, req):
         """Encode the prompt and build the step state of the engine for this request (cached)."""
+        return self._begin(req, synthetic=not getattr(self.p, "load_text_encoder", True))
+
+    def _begin(self, req, synthetic: bool, test_mode_only: bool = True):
         from vllm_omni.diffusion.models.minimax_h3 import pipeline_minimax_h3 as h3
         from vllm_omni.diffusion.worker.utils import StepRequestState
         from vllm_omni.inputs.data import OmniDiffusionSamplingParams
@@ -59,8 +62,8 @@ class OmniH3:
                                                num_inference_steps=req.steps, seed=req.seed, fps=float(req.fps),
                                                extra_args=dict(aspect_ratio=aspect_ratio(req.width, req.height)))
         prompt = req.prompt
-        if not getattr(self.p, "load_text_encoder", True):
-            if os.environ.get("GONKA_VIDEO_H3_SYNTHETIC_TEXT") != "1":
+        if synthetic:
+            if test_mode_only and os.environ.get("GONKA_VIDEO_H3_SYNTHETIC_TEXT") != "1":
                 raise ValueError("this node did not load the text encoder of MiniMax H3")
             prompt = dict(prompt=req.prompt, additional_information=dict(text_encoder_output=synthetic_text(req.prompt)))
         with torch.inference_mode():
@@ -130,7 +133,70 @@ class OmniH3:
             raise ValueError(f"unexpected video output of MiniMax H3: {video.dtype} {tuple(video.shape)}")
         return video[0].cpu().numpy()
 
+    @torch.inference_mode()
     def video(self, ctx, x, quality: float):
-        """The MP4 file of the request. This version has the video stream only."""
-        from videoval.media import encode_mp4
-        return encode_mp4(self.frames(ctx, x), ctx["fps"], quality)
+        """The MP4 file of the request, with its audio stream. The engine encodes it; `quality` has
+        no effect."""
+        state = self._load(ctx, ctx["steps"], x)
+        shape = state.extra[ctx["keys"]._STEP_SHAPE]
+        shape["preencode_mp4"] = True
+        try:
+            out = self.p.post_decode(state).output
+        finally:
+            shape["preencode_mp4"] = False
+        data = out.video if hasattr(out, "video") else out[0]
+        if not isinstance(data, (bytes, bytearray, memoryview)):
+            raise ValueError(f"unexpected encoded output of MiniMax H3: {type(data).__name__}")
+        return bytes(data)
+
+    # ------------------------------------------------------------------ PoC
+    # A PoC call is one transformer call on a fixed small layout (4 seconds at 128x128). The text
+    # rows are always the stand-in ones, so that every node gets the same function with or without
+    # its text encoder. The latent of the chain is the video rows; the audio rows are zero.
+    POC_SIZE = dict(steps=4, frames=97, height=128, width=128, fps=24)
+    block_class = "MiniMaxH3DiTBlock"
+    poc_context = (1, 1)
+
+    def _poc(self):
+        ctx = getattr(self, "_poc_ctx", None)
+        if ctx is None:
+            from videoval.flow import Request
+            ctx = self._begin(Request("gonka-video/poc", "gonka-video/poc", **self.POC_SIZE), synthetic=True, test_mode_only=False)
+            self._ctx.pop(next(k for k, v in self._ctx.items() if v is ctx))       # keep it out of the request cache
+            self._poc_ctx, self._poc_seeds, self._poc_step, self._reflections = ctx, None, 0, None
+        return ctx
+
+    @property
+    def poc_latent(self):
+        rows, width = self._poc()["video"]
+        return (width, rows)
+
+    def reflect(self, seeds, step=0):
+        """Per-nonce reflections of the block outputs for the next forward calls (PoC)."""
+        self._poc()
+        self._poc_seeds, self._poc_step = seeds, step
+
+    @torch.inference_mode()
+    def forward(self, x, t, c):
+        """One transformer call for each row of x [B, 96, rows]; t is 1000 times the noise level."""
+        ctx = self._poc()
+        h3, state = ctx["keys"], ctx["state"]
+        branch, transformer = state.extra[h3._STEP_BRANCH], state.extra[h3._STEP_TRANSFORMER]
+        if self._poc_seeds is not None and self._reflections is None:
+            from videoval.reflect import Reflections
+            self._reflections = Reflections(transformer, self.block_class)
+        audio = torch.zeros(ctx["audio"], device=self.device)
+        out = []
+        try:
+            for b in range(x.shape[0]):
+                if self._poc_seeds is not None:
+                    self._reflections.set([self._poc_seeds[b]], self._poc_step)
+                time = 1.0 - float(t[b]) / 1000.0
+                kwargs = branch.forward_kwargs(video_rows=x[b].T.contiguous().float(), audio_rows=audio, t_video=time, t_audio=time,
+                                               imgvid_cond_timestep=max(time, 0.999), audio_ref_cond_timestep=1.0)
+                video, _ = transformer(**kwargs)
+                out.append(video.float().T)
+        finally:
+            if self._reflections is not None:
+                self._reflections.set(None, 0)
+        return torch.stack(out)

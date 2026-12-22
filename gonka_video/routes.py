@@ -250,6 +250,12 @@ async def poc_status() -> dict:
                           nonces_per_second=mining["total"] / elapsed if elapsed > 0 else 0)}
 
 
+@router.get("/api/v1/pow/selftest")
+async def poc_selftest(raw: Request) -> dict:
+    """One nonce with and without block reflections (see gv_poc_selftest)."""
+    return await rpc(raw.app, "gv_poc_selftest")
+
+
 @router.get("/api/v1/pow/versions")
 async def poc_versions() -> dict:
     """What MLNode asks its model process for. PoC calls are serialized with generation by the

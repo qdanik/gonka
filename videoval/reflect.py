@@ -40,7 +40,12 @@ class Reflections:
                 return None
             if self.table is None:
                 self._build(out.shape[-1], out.device)
-            v = self.table[i].unsqueeze(1)                               # [B, 1, dim]
             h = out.float()
+            if h.dim() == 2:                                             # packed tokens of one request: [tokens, dim]
+                if self.table.shape[1] != 1:
+                    raise ValueError("a packed transformer takes one nonce in one call")
+                v = self.table[i][0]
+            else:
+                v = self.table[i].unsqueeze(1)                           # [B, 1, dim]
             return (h - 2.0 * (h * v).sum(-1, keepdim=True) * v).to(out.dtype)
         return hook

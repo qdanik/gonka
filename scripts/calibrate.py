@@ -45,8 +45,14 @@ with open(os.path.join(OUT, "honest_rows.jsonl"), "a") as f:
     for i in range(FIRST, FIRST + VIDEOS):
         t0 = time.time()
         gen = http_.post(f"{BASE}/v1/videos/committed", json=dict(
-            prompt=PROMPTS[i % len(PROMPTS)], negative_prompt=NEG, seed=100 + i, request_id=f"calib-{int(t0)}-{i}", **params)).json()
-        cal = http_.post(f"{BASE}/v1/videos/committed/{gen['id']}/calibration").json()
+            prompt=PROMPTS[i % len(PROMPTS)], negative_prompt=NEG, seed=100 + i, request_id=f"calib-{int(t0)}-{i}", **params))
+        if gen.status_code != 200:
+            sys.exit(f"generation failed: HTTP {gen.status_code} {gen.text[:300]}")
+        gen = gen.json()
+        cal = http_.post(f"{BASE}/v1/videos/committed/{gen['id']}/calibration")
+        if cal.status_code != 200:
+            sys.exit(f"calibration failed: HTTP {cal.status_code} {cal.text[:300]}")
+        cal = cal.json()
         name = cal["model"]
         for r in cal["rows"]:
             f.write(json.dumps(dict(r, video=i, model=name)) + "\n")

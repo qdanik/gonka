@@ -100,20 +100,50 @@ class VideoWorkerExtension:
         with self._gv_forward() as s:
             return poc.validate(s["model"], block_hash, public_key, artifacts, batch or poc.BATCH, **stat)
 
+    def gv_poc_selftest(self) -> dict:
+        """The bits of one nonce with block reflections, without them, and with them again. The
+        first two must differ (the reflections change the function); the first and the last must
+        be equal on one node."""
+        with self._gv_forward() as s:
+            seed = [poc.nonce_seed("selftest", "selftest", 0)]
+            first, _ = poc.chain(s["model"], seed, reflect=True)
+            plain, _ = poc.chain(s["model"], seed, reflect=False)
+            again, _ = poc.chain(s["model"], seed, reflect=True)
+            r = getattr(s["model"], "_reflections", None)
+            return dict(model=getattr(s["model"], "name", ""), reflected_blocks=len(r.blocks) if r is not None else 0,
+                        bits=int(first.numel()), differ_without_reflections=int((first != plain).sum()),
+                        differ_on_repeat=int((first != again).sum()))
+
     def gv_calibrate(self, request_id: str) -> dict:
-        """Honest checks of a stored generation of this node: at every step, the engine velocity
-        against the velocity with the two guidance rows as one batch. The rows give thresholds for
-        one GPU; thresholds for a network need checks between different GPU types."""
+        """Honest checks of a stored generation of this node, at every step. For a model with
+        guidance: the engine velocity against the velocity with the two guidance rows as one batch.
+        For a model that owns its sampler: one step against the same step with 8 input values
+        changed by one BF16 unit. The rows give thresholds for one GPU; thresholds for a network
+        need checks between different GPU types."""
         import hashlib
 
         import torch
 
-        from videoval.check import compare
-        from videoval.flow import guidance_of
+        from videoval.check import compare, compare_parts
+        from videoval.flow import guidance_of, is_stepper
         from videoval.sampling import sigmas
         with self._gv_forward() as s:
             model, store = s["model"], s["store"]
             req = Request(**store.record(request_id)["meta"]["request"])
+            if is_stepper(model):
+                ctx, rows = model.begin(req), []
+                seed = hashlib.sha256(b"videoval/calibrate" + request_id.encode()).digest()
+                for k in range(req.steps):
+                    x = torch.from_numpy(np.ascontiguousarray(store.open(request_id, k).latent)).to(model.device)
+                    own = model.advance(ctx, k, x)
+                    at = torch.from_numpy((np.frombuffer(hashlib.shake_256(seed + bytes([k])).digest(64), "<u8")
+                                           % x.numel()).astype(np.int64)).to(model.device)
+                    moved = x.clone()
+                    moved[at] = moved[at] * (1 + 2.0 ** -7)
+                    other = model.advance(ctx, k, moved)
+                    r = compare_parts(model.parts(ctx, other - moved), model.parts(ctx, own - x), model.parts(ctx, x), seed, k)
+                    rows.append(dict(k=k, steps=req.steps, flips=r["flips"], eps=round(r["eps"], 5)))
+                return dict(model=getattr(model, "name", ""), rows=rows)
             sg = sigmas(req.steps, req.shift)
             pos, neg = model.embed(req.prompt, req.negative_prompt)
             seed = hashlib.sha256(b"videoval/calibrate" + request_id.encode()).digest()
