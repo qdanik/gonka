@@ -316,7 +316,8 @@ func (n *node) recordStateLocked(obs observation) {
 }
 
 func (n *node) conditionsLocked(now time.Time) conditions {
-	cond := conditions{VLLMExpected: n.spec.Desired.Mode.runsVLLM(), ServesVLLM: n.servesVLLMLocked()}
+	expected := n.spec.Desired.Mode.runsVLLM()
+	cond := conditions{VLLMExpected: expected, ServesVLLM: n.servesVLLMLocked(), VLLMStopped: expected && n.observed == ModeStopped}
 	if n.deps.ledger.Outstanding(n.spec.Node, now) > 0 {
 		cond.Hold = HoldValidation
 	} else {

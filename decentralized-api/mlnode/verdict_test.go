@@ -391,6 +391,29 @@ func TestServingProbeSentBeforeTheRestartFinishedDoesNotConfirmIt(t *testing.T) 
 }
 
 // Test flow:
+// 1. Finish a restart, then feed a successful serving probe while the ML node reports vLLM stopped.
+// 2. Assert it does not confirm the restart, neither then nor once vLLM is reported running; a new serving probe does.
+func TestServingProbeOfAStoppedVLLMDoesNotConfirmTheRestart(t *testing.T) {
+	v := feed(healthyVerdict(), servingEnv, trafficResult(OutcomeServerError, 0), trafficResult(OutcomeServerError, 3), servingProbeResult(false, 6))
+	v = restartSucceeded(v, at(seconds(10)))
+	stopped := conditions{VLLMExpected: true, VLLMStopped: true}
+
+	v = feed(v, stopped, servingProbeResult(true, 11))
+	if v.Health != HealthRestarting {
+		t.Fatalf("probe while stopped confirmed the restart: %v", v.Health)
+	}
+	v = feed(v, servingEnv, controlProbe(true, 12))
+	if v.Health != HealthRestarting {
+		t.Fatalf("the discarded probe confirmed the restart later: %v", v.Health)
+	}
+	v = feed(v, servingEnv, servingProbeResult(true, 13))
+
+	if v.Health != HealthOK {
+		t.Fatalf("new probe: %v, want ok", v.Health)
+	}
+}
+
+// Test flow:
 // 1. Fail a restart, lose the control plane until the node is Down, then bring it back with vLLM stopped and the backoff still held.
 // 2. Assert the node goes back to Failing under the backoff instead of OK, and restarts once the backoff ends.
 func TestOwedRestartSurvivesDown(t *testing.T) {

@@ -450,6 +450,41 @@ func TestVLLMExitInsideTheRestartConfirmWindowGetsNoExtraUp(t *testing.T) {
 }
 
 // Test flow:
+// 1. Trigger a restart and hold the serving probe that would confirm it.
+// 2. While it is held, report the ML node as stopped, then let the probe answer healthy.
+// 3. Assert the restart is neither confirmed nor redeployed inside the confirm window, and runs again through the restart rule once the window ends.
+func TestHealthyServingAnswerForAStoppedVLLMDoesNotConfirmTheRestart(t *testing.T) {
+	withRig(t, func(r *rig) {
+		r.scriptHealthy("a", false)
+		up := controlURL("a") + "/api/v1/inference/up"
+		gate := r.gateProbes("/health")
+		r.link.Upsert(specFor("a", 1, ModeInference))
+		r.start()
+		r.triggerRestart("a")
+		gate.arm()
+		r.advance(time.Second)
+		select {
+		case <-gate.entered:
+		default:
+			t.Fatal("setup: no serving probe was sent to confirm the restart")
+		}
+		r.script(http.MethodGet, controlURL("a")+"/api/v1/state", mlnodetest.Reply{Body: stateStopped})
+		r.advance(suspectProbeInterval)
+		gate.open()
+
+		r.advance(30 * time.Second)
+
+		if health, ups := r.status("a").Health, r.requests(http.MethodPost, up); health != HealthRestarting || ups != 1 {
+			t.Fatalf("inside the confirm window: health %v and %d inference ups, want restarting and the restart's one", health, ups)
+		}
+		r.advance(restartConfirmTimeout)
+		if stops, ups := r.stops("a"), r.requests(http.MethodPost, up); stops != 2 || ups != 2 {
+			t.Fatalf("after the confirm window: %d stops and %d inference ups, want a second restart", stops, ups)
+		}
+	})
+}
+
+// Test flow:
 // 1. Fail a restart's inference up, then make the ML node report stopped, lose the control plane for ten seconds and bring it back.
 // 2. Run until 50 s after the failed restart, still inside its one-minute backoff.
 // 3. Assert no second inference up was sent: losing the control plane does not end the backoff.

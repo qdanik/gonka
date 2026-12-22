@@ -70,7 +70,7 @@ Only evidence that the node's serving or control plane is broken counts toward t
 | Suspect | Failing | the restart rule is met but one hold applies (backoff, fleet cap, validation, desired mode does not run vLLM) |
 | Failing | Restarting | the hold ends, the control plane is reachable, the desired mode runs vLLM, and the node still has a counted error in the error window, a failed last serving probe, or no vLLM serving |
 | Failing | OK | the node healed: no counted error in the error window, no failed last serving probe, and vLLM serving whenever the desired mode runs it; the pending restart is dropped. While a restart is owed, a healthy serving probe is required as well |
-| Restarting | OK | the restart succeeded and a serving probe succeeds; the error window is cleared and no restart is owed |
+| Restarting | OK | the restart succeeded and a serving probe succeeds while the ML node does not report STOPPED (an answer that meets a STOPPED state is discarded); the error window is cleared and no restart is owed |
 | Restarting | Failing | the restart failed, was superseded or timed out; a restart is owed, the backoff doubles (a restart the ML node answered with 502 or 503 or refused, as it does while it boots or restarts its own app, does not count: a stop met this way is retried every 5 s up to 12 times and then backs off, and a later call met this way is retried at once the first time and then backs off) and the node stays Failing until it ends, then restarts again under the fleet cap |
 | any | Down | three consecutive control misses |
 | Down | Unknown | two consecutive control successes; the next probe decides |

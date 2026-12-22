@@ -30,7 +30,8 @@ type conditions struct {
 	// ServesVLLM is true when vLLM is expected and observed running, so serving evidence applies.
 	ServesVLLM bool
 	// Hold is what would hold a restart now: backoff, fleet cap or outstanding validation.
-	Hold HoldReason
+	Hold        HoldReason
+	VLLMStopped bool
 }
 
 // RecentErrors returns the counted errors inside the error window at now.
@@ -175,7 +176,7 @@ func (v verdict) settle(now time.Time, cond conditions) verdict {
 		return v
 	}
 	if v.Health == HealthRestarting {
-		return v.settleRestarting(now)
+		return v.settleRestarting(now, cond)
 	}
 	if v.Health == HealthUnknown {
 		if !v.controlOK || (cond.ServesVLLM && !v.servingSeen) {
@@ -214,9 +215,14 @@ func (v verdict) settle(now time.Time, cond conditions) verdict {
 	}
 }
 
-func (v verdict) settleRestarting(now time.Time) verdict {
+func (v verdict) settleRestarting(now time.Time, cond conditions) verdict {
 	if !v.restartDone {
 		return v
+	}
+	// A serving probe can answer healthy while the ML node already reports vLLM stopped; such an answer confirms nothing, then or later.
+	if cond.VLLMStopped {
+		v.servingSeen = false
+		v.servingProbeOK = false
 	}
 	if v.controlOK && v.servingProbeOK {
 		v = v.to(HealthOK, now)

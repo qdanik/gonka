@@ -133,6 +133,21 @@ func (g *actionGate) RoundTrip(req *http.Request) (*http.Response, error) {
 
 func (g *actionGate) open() { close(g.release) }
 
+func (g *actionGate) arm() { g.held.Store(false) }
+
+// gateProbes returns a gate on the probe calls that holds nothing until armed, then holds the next request for suffix.
+func (r *rig) gateProbes(suffix string) *actionGate {
+	base := r.fake.Transports()
+	gate := &actionGate{inner: base.Probe.Transport, suffix: suffix, entered: make(chan struct{}), release: make(chan struct{})}
+	gate.held.Store(true)
+	link, err := New(DefaultConfig(), Deps{Transports: &client.Transports{Probe: &http.Client{Transport: gate}, Action: base.Action}})
+	if err != nil {
+		r.t.Fatalf("New: %v", err)
+	}
+	r.link = link
+	return gate
+}
+
 func (r *rig) holdFirstAction(suffix string) *actionGate {
 	base := r.fake.Transports()
 	gate := &actionGate{inner: base.Action.Transport, suffix: suffix, entered: make(chan struct{}), release: make(chan struct{})}
