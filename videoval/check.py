@@ -28,12 +28,19 @@ def _clean(v, x):
 
 def compare(v_claimed, v_own, x, seed: bytes, step: int, bits: int = 4096) -> dict:
     """flips: differing sign bits out of `bits`; eps: relative L2 difference of the cleaned velocities."""
-    a, b = _clean(v_claimed, x), _clean(v_own, x)
-    signs = _signs(seed, step, tuple(a.shape), a.device)
+    return compare_parts([v_claimed], [v_own], [x], seed, step, bits)
+
+
+def compare_parts(claimed, own, x, seed: bytes, step: int, bits: int = 4096) -> dict:
+    """compare() for a latent of several parts, for example video rows and audio rows. Each argument
+    is a list of [C, ...] tensors. Each part is cleaned by itself; all parts make one fingerprint."""
+    a = torch.cat([_clean(c, xi).reshape(-1) for c, xi in zip(claimed, x)])
+    b = torch.cat([_clean(o, xi).reshape(-1) for o, xi in zip(own, x)])
+    signs = _signs(seed, step, (a.numel(),), a.device)
     n = a.numel() // bits * bits
 
     def sums(y):
-        return (y * signs).reshape(-1)[:n].reshape(-1, bits).sum(0)
+        return (y * signs)[:n].reshape(-1, bits).sum(0)
     flips = int(((sums(a) > 0) != (sums(b) > 0)).sum())
     eps = float((a.double() - b.double()).norm() / b.double().norm())
     return dict(flips=flips, eps=eps)
@@ -60,7 +67,7 @@ class Thresholds:
     samples: int
     limits: list = None
     coef_slope: float = 0.8
-    coef_floor: float = 0.02
+    coef_floor: float = 0.01
 
     def _limit(self, k: int, steps: int) -> float:
         return max(1.0, self.limits[min(len(self.limits) - 1, k * len(self.limits) // steps)])

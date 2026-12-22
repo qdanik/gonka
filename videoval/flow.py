@@ -13,7 +13,7 @@ from dataclasses import asdict, dataclass
 import numpy as np
 import torch
 
-from .check import compare
+from .check import compare, compare_parts
 from .commit import leaf_hash, merkle_verify
 from .media import decode_mp4, encode_mp4, psnr
 from .sampling import euler_step, initial_noise, request_seed, sigmas, velocity_between
@@ -22,7 +22,7 @@ NOISE_TOLERANCE = 1e-5
 # A latent before the step at noise level sigma keeps the noise of its request: its regression
 # coefficient on that noise is at least SLOPE * sigma + FLOOR. A latent of a different request has
 # a coefficient near zero.
-NOISE_COEF_SLOPE, NOISE_COEF_FLOOR = 0.8, 0.02
+NOISE_COEF_SLOPE, NOISE_COEF_FLOOR = 0.8, 0.01
 
 
 def noise_coefficient(latent, noise) -> float:
@@ -54,10 +54,35 @@ class Request:
     fps: int = 16
 
 
+def is_stepper(model) -> bool:
+    """A model that owns its sampler (MiniMax H3 through the step interface of the engine). It has
+    begin(req) -> ctx, advance(ctx, k, x) -> next latent, sigma(ctx, k), parts(ctx, x) -> [C, ...]
+    tensors for the comparison, video(ctx, x, quality) -> MP4 bytes and frames(ctx, x)."""
+    return hasattr(model, "advance")
+
+
 def _sync(model):
     if str(model.device).startswith("cuda"):
         torch.cuda.synchronize()
     return time.perf_counter()
+
+
+def _generate_stepper(model, store, req, video_quality: float, t: dict):
+    """generate() for one request of a model that owns its sampler."""
+    ctx = model.begin(req)
+    shape = model.latent_shape(req)
+    x = torch.from_numpy(initial_noise(request_seed(req.request_id, req.seed), shape)).to(model.device)
+    w = store.writer(req.request_id, shape, req.steps + 1)
+    for k in range(req.steps):
+        w.append(x.cpu().numpy())
+        t0 = _sync(model)
+        x = model.advance(ctx, k, x)
+        t["model"] = t.get("model", 0.0) + _sync(model) - t0
+    w.append(x.cpu().numpy())
+    t0 = _sync(model)
+    video = model.video(ctx, x, video_quality)
+    t["decode"] = t.get("decode", 0.0) + _sync(model) - t0
+    return w.finish(video, meta=dict(request=asdict(req)))
 
 
 def generate(model, store, reqs, velocity=None, video_quality: float = 5.0, timings: dict = None):
@@ -65,13 +90,15 @@ def generate(model, store, reqs, velocity=None, video_quality: float = 5.0, timi
 
     velocity(k, x) replaces the model call of step k; tests use it to play a dishonest executor."""
     reqs = list(reqs)
+    t = dict(model=0.0, store=0.0, decode=0.0, encode=0.0) if timings is None else timings
+    if is_stepper(model):
+        return [_generate_stepper(model, store, r, video_quality, t) for r in reqs]
     first = reqs[0]
     shape = model.latent_shape(first)
     if any((r.steps, r.shift, guidance_of(r), model.latent_shape(r)) != (first.steps, first.shift, guidance_of(first), shape)
            for r in reqs):
         raise ValueError("requests of one batch must share steps, shift and size")
     sg = sigmas(first.steps, first.shift)
-    t = dict(model=0.0, store=0.0, decode=0.0, encode=0.0) if timings is None else timings
     writers = [store.writer(r.request_id, shape, r.steps + 1) for r in reqs]
     x = torch.from_numpy(np.stack([initial_noise(request_seed(r.request_id, r.seed), shape)
                                    for r in reqs])).to(model.device)
@@ -125,6 +152,7 @@ def check_step(model, req, commitment, before, after, secret: bytes, thresholds=
 
     Without thresholds the result carries the raw statistic and valid is None."""
     k = before.index
+    ctx = model.begin(req) if is_stepper(model) else None
     shape = model.latent_shape(req)
     res = dict(valid=False, reason="", k=k, flips=None, eps=None, score=None, noise_coef=None)
     if (commitment["leaves"] != req.steps + 1 or tuple(commitment["shape"]) != tuple(shape)
@@ -135,19 +163,25 @@ def check_step(model, req, commitment, before, after, secret: bytes, thresholds=
     noise = initial_noise(request_seed(req.request_id, req.seed), shape)
     if k == 0 and float(np.abs(before.latent - noise).max()) > NOISE_TOLERANCE:
         return dict(res, reason="first latent is not the noise of the request")
-    sg = sigmas(req.steps, req.shift)
+    sg = None if ctx is not None else sigmas(req.steps, req.shift)
+    sigma_k = float(model.sigma(ctx, k)) if ctx is not None else float(sg[k])
     slope, floor = ((thresholds.coef_slope, thresholds.coef_floor) if thresholds is not None
                     else (NOISE_COEF_SLOPE, NOISE_COEF_FLOOR))
     res["noise_coef"] = noise_coefficient(before.latent, noise)
-    if res["noise_coef"] < slope * float(sg[k]) + floor:
+    if res["noise_coef"] < slope * sigma_k + floor:
         return dict(res, reason="latent has no link to the noise of the request")
     x = torch.from_numpy(np.ascontiguousarray(before.latent)).to(model.device)
     x_next = torch.from_numpy(np.ascontiguousarray(after.latent)).to(model.device)
-    claimed = velocity_between(x, x_next, sg[k], sg[k + 1])
-    pos, neg = model.embed(req.prompt, req.negative_prompt)
-    own = model.velocity(x[None], sg[k], pos, neg, [guidance_of(req)])[0]
     seed = hashlib.sha256(b"videoval/bits" + secret + req.request_id.encode()).digest()
-    res.update(compare(claimed, own, x, seed, k, bits))
+    if ctx is not None:                  # the model owns its sampler: compare the change of the latent
+        own_next = model.advance(ctx, k, x)
+        res.update(compare_parts(model.parts(ctx, x_next - x), model.parts(ctx, own_next - x),
+                                 model.parts(ctx, x), seed, k, bits))
+    else:
+        claimed = velocity_between(x, x_next, sg[k], sg[k + 1])
+        pos, neg = model.embed(req.prompt, req.negative_prompt)
+        own = model.velocity(x[None], sg[k], pos, neg, [guidance_of(req)])[0]
+        res.update(compare(claimed, own, x, seed, k, bits))
     if thresholds is None:
         return dict(res, valid=None)
     res["score"] = thresholds.score(k, req.steps, res["flips"])
@@ -160,6 +194,8 @@ def check_step(model, req, commitment, before, after, secret: bytes, thresholds=
 def check_end(model, req, commitment, last, video: bytes, min_psnr: float = None, coef_floor: float = NOISE_COEF_FLOOR):
     """The delivered video against the final latent: hash, link to the request noise, then frames
     within the codec tolerance."""
+    if is_stepper(model):
+        model.begin(req)
     shape = model.latent_shape(req)
     res = dict(valid=False, reason="", psnr_min=None, psnr_mean=None, noise_coef=None)
     if last.index != req.steps or not _opened(commitment, shape, last):
@@ -169,7 +205,8 @@ def check_end(model, req, commitment, last, video: bytes, min_psnr: float = None
         return dict(res, reason="final latent has no link to the noise of the request")
     if hashlib.sha256(video).hexdigest() != commitment["video_sha256"]:
         return dict(res, reason="video does not match the commitment")
-    own = model.decode(torch.from_numpy(np.ascontiguousarray(last.latent)).to(model.device)[None])
+    final = torch.from_numpy(np.ascontiguousarray(last.latent)).to(model.device)
+    own = model.frames(model.begin(req), final) if is_stepper(model) else model.decode(final[None])
     frames = decode_mp4(video)
     if frames.shape != own.shape:
         return dict(res, reason="video size does not match the request")

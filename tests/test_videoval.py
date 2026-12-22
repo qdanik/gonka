@@ -217,3 +217,49 @@ def test_limits_follow_the_position_of_the_step():
     t = Thresholds.calibrate(rows)
     assert t.passes(48, 50, 200) and not t.passes(20, 50, 200) and t.passes(20, 50, 45)
     assert Thresholds.from_json(t.to_json()).limits == t.limits
+
+
+class ToyStepper:
+    """A stand-in for a model that owns its sampler: a latent of two parts and its own step."""
+    device = "cpu"
+    steps = 8
+
+    def __init__(self, shift=1):
+        self.shift = shift
+
+    def begin(self, req):
+        return dict(sigmas=np.linspace(1.0, 0.0, req.steps + 1))
+
+    def latent_shape(self, req):
+        return (4 * 32 + 2 * 16,)
+
+    def sigma(self, ctx, k):
+        return ctx["sigmas"][k]
+
+    def parts(self, ctx, x):
+        return [x[:128].reshape(32, 4).T, x[128:].reshape(16, 2).T]
+
+    def advance(self, ctx, k, x):
+        v = torch.tanh(x.roll(self.shift)) * 0.2
+        return x + float(ctx["sigmas"][k + 1] - ctx["sigmas"][k]) * v
+
+    def frames(self, ctx, x):
+        img = torch.tanh(x[:96].reshape(2, 4, 4, 3))
+        return ((img.repeat_interleave(16, 1).repeat_interleave(16, 2) + 1) * 127.5).round().to(torch.uint8).numpy()
+
+    def video(self, ctx, x, quality):
+        from videoval.media import encode_mp4
+        return encode_mp4(self.frames(ctx, x), 16, quality)
+
+
+def test_a_model_with_its_own_sampler_is_checked_by_the_change_of_the_latent(tmp_path):
+    pytest.importorskip("imageio_ffmpeg")
+    store, model = LatentStore(tmp_path), ToyStepper()
+    req = Request("own-sampler", "a prompt", steps=8, frames=2, height=64, width=64)
+    commitment = generate(model, store, [req], video_quality=8.0)[0]
+    for k in range(req.steps):
+        before, after = store.open(req.request_id, k), store.open(req.request_id, k + 1)
+        assert check_step(model, req, commitment, before, after, b"s", bits=32)["flips"] == 0
+        assert check_step(ToyStepper(shift=3), req, commitment, before, after, b"s", bits=32)["flips"] > 0
+    end = check_end(model, req, commitment, store.open(req.request_id, req.steps), store.video(req.request_id), 20.0)
+    assert end["valid"], end
