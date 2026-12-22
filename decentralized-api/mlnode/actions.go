@@ -60,6 +60,9 @@ func callWithin(ctx context.Context, timeout time.Duration, call func(context.Co
 // errDeploymentDeferred is the cause of a redeploy that waits for the model to be downloaded while the running deployment keeps serving.
 var errDeploymentDeferred = errors.New("deployment deferred until the model is downloaded")
 
+// errStop marks a redeploy that failed at its stop, so no inference up was sent.
+var errStop = errors.New("stop")
+
 // redeploy stops vLLM and brings it up with the deployment.
 // With keepServing, a vLLM that still answers is left running until the deployment's model is downloaded.
 func redeploy(ctx context.Context, node NodeID, api *client.Client, deployment Deployment, progress nodeProgress, keepServing bool, beforeStop func()) (nodeProgress, error) {
@@ -70,7 +73,7 @@ func redeploy(ctx context.Context, node NodeID, api *client.Client, deployment D
 	}
 	beforeStop()
 	if err := callWithin(ctx, stopTimeout, api.Stop); err != nil {
-		return progress, fmt.Errorf("stop: %w", err)
+		return progress, fmt.Errorf("%w: %w", errStop, err)
 	}
 	up := func(callCtx context.Context) error { return api.InferenceUp(callCtx, deployment) }
 	if err := callWithin(ctx, inferenceUpTimeout, up); err != nil {

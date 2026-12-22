@@ -211,3 +211,92 @@ func TestInterruptedRestartsBackOffOneStepLate(t *testing.T) {
 		}
 	}
 }
+
+// Test flow:
+// 1. Begin and finish restarts of one node one after another, each at the moment its backoff ends.
+// 2. Assert the fleet cap holds another node while each one runs.
+// 3. Assert the waits double from one minute up to the maximum of fifteen.
+func TestFinishedRestartsBackOffUpToTheMaximumUnderTheFleetCap(t *testing.T) {
+	restarts := newRestartTracker()
+	const fleet = 4
+	waits := []time.Duration{time.Minute, 2 * time.Minute, 4 * time.Minute, 8 * time.Minute, 15 * time.Minute, 15 * time.Minute}
+	now := at(0)
+	for i, wait := range waits {
+		if hold := restarts.Begin("a", now, fleet); hold != HoldNone {
+			t.Fatalf("restart %d held: %v", i+1, hold)
+		}
+		if hold := restarts.Begin("b", now, fleet); hold != HoldFleetCap {
+			t.Fatalf("second node during restart %d = %v, want the fleet cap", i+1, hold)
+		}
+		restarts.Finish("a", now)
+		if hold := restarts.Hold("a", now.Add(wait-time.Second), fleet); hold != HoldBackoff {
+			t.Fatalf("hold %s after restart %d = %v, want backoff", wait-time.Second, i+1, hold)
+		}
+		now = now.Add(wait)
+		if hold := restarts.Hold("a", now, fleet); hold != HoldNone {
+			t.Fatalf("hold %s after restart %d = %v, want none", wait, i+1, hold)
+		}
+	}
+}
+
+// Test flow:
+// 1. Begin a restart and report its stop unanswered, as many times as the quick retries allow and twice more.
+// 2. Assert each quick retry is due after the retry delay, and the two beyond them after one and two minutes.
+// 3. Finish a restart and assert it waits one minute, because none of the unanswered stops counted.
+func TestUnansweredStopsAreRetriedQuicklyThenBackOff(t *testing.T) {
+	restarts := newRestartTracker()
+	const fleet = 4
+	now := at(0)
+	expectWait := func(wait time.Duration, what string) {
+		t.Helper()
+		if hold := restarts.Hold("a", now.Add(wait-time.Second), fleet); hold != HoldBackoff {
+			t.Fatalf("hold %s after %s = %v, want backoff", wait-time.Second, what, hold)
+		}
+		now = now.Add(wait)
+		if hold := restarts.Begin("a", now, fleet); hold != HoldNone {
+			t.Fatalf("restart %s after %s held: %v", wait, what, hold)
+		}
+	}
+	restarts.Begin("a", now, fleet)
+	for i := 1; i <= restartStopRetries; i++ {
+		restarts.StopUnanswered("a", now)
+		expectWait(restartStopRetryDelay, fmt.Sprintf("unanswered stop %d", i))
+	}
+	restarts.StopUnanswered("a", now)
+	expectWait(time.Minute, "the first stop beyond the quick retries")
+	restarts.StopUnanswered("a", now)
+	expectWait(2*time.Minute, "the second stop beyond the quick retries")
+
+	restarts.Finish("a", now)
+
+	expectWait(time.Minute, "the finished restart")
+}
+
+// Test flow:
+// 1. Finish two restarts, then begin and interrupt a third.
+// 2. Assert it is retried at once although the node already has a backoff history.
+// 3. Finish that retry and assert it waits four minutes, the third step, as if the interrupted one never ran.
+func TestInterruptedRestartDoesNotCountAgainstEarlierRestarts(t *testing.T) {
+	restarts := newRestartTracker()
+	const fleet = 4
+	now := at(0)
+	for i := 0; i < 2; i++ {
+		restarts.Begin("a", now, fleet)
+		restarts.Finish("a", now)
+		now = now.Add(restartBackoffMax)
+	}
+	restarts.Begin("a", now, fleet)
+	restarts.Interrupted("a", now)
+	if hold := restarts.Begin("a", now, fleet); hold != HoldNone {
+		t.Fatalf("retry of the interrupted restart held: %v", hold)
+	}
+
+	restarts.Finish("a", now)
+
+	if hold := restarts.Hold("a", now.Add(4*time.Minute-time.Second), fleet); hold != HoldBackoff {
+		t.Fatalf("hold just under four minutes after the retry = %v, want backoff", hold)
+	}
+	if hold := restarts.Hold("a", now.Add(4*time.Minute), fleet); hold != HoldNone {
+		t.Fatalf("hold four minutes after the retry = %v, want none", hold)
+	}
+}

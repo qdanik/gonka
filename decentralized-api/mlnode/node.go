@@ -411,10 +411,15 @@ func (n *node) finishAction(kind ActionKind, generation uint64, progress nodePro
 	tookVLLMDown := n.acting.disruptive()
 	n.acting = ActionNone
 	n.cancelAction = nil
-	if kind == ActionRestart && err != nil && !stale && client.Unavailable(err) {
-		n.deps.restarts.Interrupted(n.spec.Node, now)
-	} else if kind == ActionRestart {
-		n.deps.restarts.Finish(n.spec.Node, now)
+	if kind == ActionRestart {
+		switch {
+		case stale || !client.Unavailable(err):
+			n.deps.restarts.Finish(n.spec.Node, now)
+		case errors.Is(err, errStop):
+			n.deps.restarts.StopUnanswered(n.spec.Node, now)
+		default:
+			n.deps.restarts.Interrupted(n.spec.Node, now)
+		}
 	}
 
 	var extra []EventKind

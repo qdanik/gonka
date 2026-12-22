@@ -37,6 +37,12 @@ const (
 	restartConfirmTimeout = time.Minute
 )
 
+// A restart whose stop finds the ML node unavailable is retried restartStopRetries times, restartStopRetryDelay apart, before it backs off: at least a minute of a booting ML node, at one stop request per try.
+const (
+	restartStopRetryDelay = 5 * time.Second
+	restartStopRetries    = 12
+)
+
 // Deadlines of the calls an action makes to an ML node.
 const (
 	// actionRetryDelay is the wait before a failed action is tried again.

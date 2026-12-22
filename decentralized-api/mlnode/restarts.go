@@ -16,6 +16,9 @@ type restartRecord struct {
 	inFlight    bool
 	consecutive int
 	nextAllowed time.Time
+
+	stopsUnanswered int
+	interrupted     int
 }
 
 // newRestartTracker returns an empty tracker.
@@ -69,11 +72,12 @@ func (r *restartTracker) Finish(node NodeID, now time.Time) {
 		return
 	}
 	record.inFlight = false
+	record.stopsUnanswered, record.interrupted = 0, 0
 	record.nextAllowed = now.Add(backoffAfter(record.consecutive))
 }
 
-// Interrupted releases the slot of a restart that an unavailable ML node cut short.
-// The attempt counts, but it starts the backoff of the attempt before it, so the first one is retried at once and a run of them still backs off.
+// Interrupted releases the slot of a restart that an unavailable ML node cut short after its stop.
+// The attempt does not count; a run of them backs off on its own, starting with a retry at once.
 func (r *restartTracker) Interrupted(node NodeID, now time.Time) {
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
@@ -82,7 +86,29 @@ func (r *restartTracker) Interrupted(node NodeID, now time.Time) {
 		return
 	}
 	record.inFlight = false
-	record.nextAllowed = now.Add(backoffAfter(record.consecutive - 1))
+	record.consecutive--
+	record.stopsUnanswered = 0
+	record.interrupted++
+	record.nextAllowed = now.Add(backoffAfter(record.interrupted - 1))
+}
+
+// StopUnanswered releases the slot of a restart whose stop found the ML node unavailable, as a booting container is.
+// The attempt does not count and is retried after [restartStopRetryDelay]; past [restartStopRetries] in a row the wait backs off.
+func (r *restartTracker) StopUnanswered(node NodeID, now time.Time) {
+	r.mutex.Lock()
+	defer r.mutex.Unlock()
+	record, found := r.nodes[node]
+	if !found {
+		return
+	}
+	record.inFlight = false
+	record.consecutive--
+	record.stopsUnanswered++
+	wait := restartStopRetryDelay
+	if beyond := record.stopsUnanswered - restartStopRetries; beyond > 0 {
+		wait = backoffAfter(beyond)
+	}
+	record.nextAllowed = now.Add(wait)
 }
 
 // Abandon releases the slot of a restart that never started, without a backoff.
@@ -100,7 +126,7 @@ func (r *restartTracker) Reset(node NodeID) {
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
 	if record, found := r.nodes[node]; found && !record.inFlight {
-		record.consecutive = 0
+		record.consecutive, record.stopsUnanswered, record.interrupted = 0, 0, 0
 	}
 }
 

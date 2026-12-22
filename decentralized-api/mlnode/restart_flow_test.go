@@ -186,6 +186,83 @@ func TestRestartsThatKeepMeetingAnUnavailableMLNodeStillBackOff(t *testing.T) {
 	})
 }
 
+// advanceUntil runs the clock a second at a time until done reports true, and fails once limit has passed without it.
+func (r *rig) advanceUntil(limit time.Duration, what string, done func() bool) {
+	r.t.Helper()
+	for waited := time.Duration(0); !done(); waited += time.Second {
+		if waited >= limit {
+			r.t.Fatalf("no %s within %s", what, limit)
+		}
+		r.advance(time.Second)
+	}
+}
+
+// restartThroughBoot triggers a restart of node a whose ML node answers the first refusals stops with 502, as a booting container does, and then takes the restart.
+func (r *rig) restartThroughBoot(refusals int, limit time.Duration) {
+	r.t.Helper()
+	stop, up := controlURL("a")+"/api/v1/stop", controlURL("a")+"/api/v1/inference/up"
+	stops, ups := r.requests(http.MethodPost, stop), r.requests(http.MethodPost, up)
+	r.script(http.MethodPost, stop, mlnodetest.Reply{Status: http.StatusBadGateway})
+	r.triggerRestart("a")
+	r.script(http.MethodGet, controlURL("a")+"/api/v1/state", mlnodetest.Reply{Body: stateStopped})
+	r.advanceUntil(limit, "refused stops", func() bool { return r.requests(http.MethodPost, stop) >= stops+refusals })
+	r.script(http.MethodPost, stop, mlnodetest.Reply{})
+	r.advanceUntil(limit, "restart after the ML node answers", func() bool { return r.requests(http.MethodPost, up) > ups })
+}
+
+// Test flow:
+// 1. Start an inference node and trigger a restart whose first three stops the booting ML node answers with 502.
+// 2. Assert the third stop came within 30 s and the restart ran within 30 s of the ML node answering.
+func TestRestartMeetingABootingMLNodeRunsSoonAfterItAnswers(t *testing.T) {
+	withRig(t, func(r *rig) {
+		r.scriptHealthy("a", false)
+		r.link.Upsert(specFor("a", 1, ModeInference))
+		r.start()
+
+		r.restartThroughBoot(3, 30*time.Second)
+	})
+}
+
+// Test flow:
+// 1. Start an inference node and take it through a container restart whose first two stops get 502.
+// 2. Let it serve for ten minutes, then restart the container again with one 502.
+// 3. Assert the second restart ran within 30 s, not after the backoff the first one's refused stops would have built.
+func TestSecondContainerRestartDoesNotInheritTheRefusedStops(t *testing.T) {
+	withRig(t, func(r *rig) {
+		r.scriptHealthy("a", false)
+		r.link.Upsert(specFor("a", 1, ModeInference))
+		r.start()
+		r.restartThroughBoot(2, 5*time.Minute)
+		r.scriptHealthy("a", false)
+		r.advance(10 * time.Minute)
+		if health := r.status("a").Health; health != HealthOK {
+			t.Fatalf("health ten minutes after the first restart = %v, want OK", health)
+		}
+
+		r.restartThroughBoot(1, 30*time.Second)
+	})
+}
+
+// Test flow:
+// 1. Start an inference node, trigger a restart and answer every stop with 502 while the state still answers.
+// 2. Run ten minutes and assert the stops went past the quick retries and then backed off, 13 to 16 in all.
+func TestStopsThatStayRefusedStopBeingRetriedQuickly(t *testing.T) {
+	withRig(t, func(r *rig) {
+		r.scriptHealthy("a", false)
+		r.link.Upsert(specFor("a", 1, ModeInference))
+		r.start()
+		r.script(http.MethodPost, controlURL("a")+"/api/v1/stop", mlnodetest.Reply{Status: http.StatusBadGateway})
+		r.triggerRestart("a")
+		r.script(http.MethodGet, controlURL("a")+"/api/v1/state", mlnodetest.Reply{Body: stateStopped})
+
+		r.advance(10 * time.Minute)
+
+		if stops := r.stops("a"); stops < 13 || stops > 16 {
+			t.Errorf("stops in ten minutes of 502 = %d, want 13 to 16", stops)
+		}
+	})
+}
+
 // Test flow:
 // 1. Start an inference node, trigger a restart and hold its inference up so vLLM stays down.
 // 2. Run 30 s and assert no serving probe was sent, because the verdict discards their answers while the restart runs.
