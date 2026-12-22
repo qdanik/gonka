@@ -22,7 +22,8 @@ def adapter(pipeline):
     """The videoval model interface for the pipeline that the engine loaded."""
     name = type(pipeline).__name__
     if name.startswith("MiniMaxH3"):
-        raise ValueError("this version has no adapter for MiniMax H3")
+        from .omni_h3 import OmniH3
+        return OmniH3(pipeline)
     return OmniWan(pipeline)
 
 

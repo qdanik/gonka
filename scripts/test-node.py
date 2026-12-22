@@ -6,7 +6,7 @@
   4. PoC through the node's routes with a callback receiver, and replays.
 
 The request parameters come from the environment (FRAMES, HEIGHT, WIDTH, STEPS, GUIDANCE,
-GUIDANCE_2, SHIFT), so that one script serves every model."""
+GUIDANCE_2, SHIFT, FPS), so that one script serves every model."""
 import http.server
 import json
 import os
@@ -22,7 +22,8 @@ OTHER = "Aerial shot of waves breaking on a black sand beach, slow motion"
 NEG = "blurry, low quality, static, distorted, watermark, text"
 env = os.environ.get
 params = dict(frames=int(env("FRAMES", "33")), height=int(env("HEIGHT", "480")), width=int(env("WIDTH", "832")),
-              steps=int(env("STEPS", "50")), guidance=float(env("GUIDANCE", "5.0")), shift=float(env("SHIFT", "3.0")))
+              steps=int(env("STEPS", "50")), guidance=float(env("GUIDANCE", "5.0")), shift=float(env("SHIFT", "3.0")),
+              fps=int(env("FPS", "16")))
 if env("GUIDANCE_2"):
     params["guidance_2"] = float(env("GUIDANCE_2"))
 report = {}
@@ -74,6 +75,10 @@ show("wrong_prompt", brief(step(dict(request, prompt=OTHER), commitment, step=n 
 show("record_under_another_seed", [brief(step(dict(request, seed=1), commitment, step=k)) for k in (0, n // 2, n - 1)])
 show("end_under_another_seed", http_.post(f"{BASE}/v1/videos/validation/end", json=dict(
     request=dict(request, seed=1), commitment=commitment, executor_url=BASE)).json())
+
+if env("SKIP_POC"):
+    print("NODE-TEST-DONE (PoC skipped)", flush=True)
+    sys.exit(0)
 
 # ---- 4. PoC through the node's routes
 got = {"generated": [], "validated": []}

@@ -38,7 +38,7 @@ async def rpc(app, method: str, *args) -> dict:
         if not out:
             raise HTTPException(status_code=503, detail=f"{method}: no worker answered")
         out = out[0]
-    if isinstance(out, dict) and out.get("status") == "error" and "error" in out:
+    if isinstance(out, dict) and "error" in out and (out.get("status") == "error" or out.get("supported") is False):
         raise HTTPException(status_code=500, detail=f"{method}: {out['error']}")
     return out
 

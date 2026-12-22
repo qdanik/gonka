@@ -20,6 +20,7 @@ from videoval.check import Thresholds  # noqa: E402
 
 BASE, OUT = sys.argv[1], sys.argv[2]
 VIDEOS = int(sys.argv[3]) if len(sys.argv) > 3 else 3
+FIRST = int(os.environ.get("FIRST", "0"))          # index of the first prompt and seed; rows of earlier runs stay in OUT
 PROMPTS = [
     "A red fox running through deep snow in a pine forest, golden hour, cinematic",
     "Aerial shot of waves breaking on a black sand beach, slow motion",
@@ -33,14 +34,15 @@ PROMPTS = [
 NEG = "blurry, low quality, static, distorted, watermark, text"
 env = os.environ.get
 params = dict(frames=int(env("FRAMES", "33")), height=int(env("HEIGHT", "480")), width=int(env("WIDTH", "832")),
-              steps=int(env("STEPS", "50")), guidance=float(env("GUIDANCE", "5.0")), shift=float(env("SHIFT", "3.0")))
+              steps=int(env("STEPS", "50")), guidance=float(env("GUIDANCE", "5.0")), shift=float(env("SHIFT", "3.0")),
+              fps=int(env("FPS", "16")))
 if env("GUIDANCE_2"):
     params["guidance_2"] = float(env("GUIDANCE_2"))
 os.makedirs(OUT, exist_ok=True)
 http_ = httpx.Client(timeout=7200)
 rows, name = [], ""
 with open(os.path.join(OUT, "honest_rows.jsonl"), "a") as f:
-    for i in range(VIDEOS):
+    for i in range(FIRST, FIRST + VIDEOS):
         t0 = time.time()
         gen = http_.post(f"{BASE}/v1/videos/committed", json=dict(
             prompt=PROMPTS[i % len(PROMPTS)], negative_prompt=NEG, seed=100 + i, request_id=f"calib-{int(t0)}-{i}", **params)).json()
@@ -53,6 +55,7 @@ with open(os.path.join(OUT, "honest_rows.jsonl"), "a") as f:
         flips = sorted(r["flips"] for r in cal["rows"]); eps = sorted(r["eps"] for r in cal["rows"])
         print(f"CALIB video {i}: {len(cal['rows'])} checks, flips median {flips[len(flips) // 2]} max {flips[-1]}, "
               f"eps median {eps[len(eps) // 2]:.4f} max {eps[-1]:.4f}, {time.time() - t0:.0f}s", flush=True)
+rows = [r for r in map(json.loads, open(os.path.join(OUT, "honest_rows.jsonl"))) if r["model"] == name]
 t = Thresholds.calibrate(rows, margin=float(env("MARGIN", "1.5")))
 path = os.path.join(OUT, f"{name or 'model'}.json")
 open(path, "w").write(t.to_json())
