@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -313,7 +314,7 @@ func connectRetryAfter(err error) time.Duration {
 		if n <= 0 {
 			return 0
 		}
-		return time.Duration(n) * time.Second
+		return time.Duration(min(int64(n), math.MaxInt64/int64(time.Second))) * time.Second
 	}
 	when, parseErr := http.ParseTime(raw)
 	if parseErr != nil {
