@@ -29,14 +29,13 @@ def take_order(req):
     return order if isinstance(order, dict) and order.get("key") == os.environ.get("GONKA_VIDEO_SECRET") else None
 
 
-def fingerprint(pipeline, denoiser) -> str:
-    """Name of the limits file: the pipeline class and the number of denoiser parameters."""
-    size = sum(p.numel() for m in denoiser.modules for p in m.parameters())
-    return f"{type(pipeline).__name__}-{size}"
+def model_name() -> str:
+    """The last part of the model id or path that the node serves (set by gonka_video.serve)."""
+    return os.environ.get("GONKA_VIDEO_MODEL", "")
 
 
 def load_limits(name: str):
-    """GONKA_VIDEO_LIMITS is one file, or a folder with <fingerprint>.json files."""
+    """GONKA_VIDEO_LIMITS is one file, or a folder with <model name>.json files."""
     path = os.environ.get("GONKA_VIDEO_LIMITS") or os.path.join(os.path.dirname(__file__), "limits")
     if os.path.isdir(path):
         path = os.path.join(path, name + ".json")
@@ -52,7 +51,6 @@ class VideoWorkerExtension:
         denoiser = getattr(self, "_gv_denoiser", None)
         if denoiser is None:
             denoiser = self._gv_denoiser = Denoiser.of(self.model_runner.pipeline)
-            self._gv_name = fingerprint(self.model_runner.pipeline, denoiser)
         # The start noise must not depend on the GPU type.
         req.sampling_params.generator_device = "cpu"
         run = self._gv_record if order["mode"] == "record" else self._gv_check
@@ -65,7 +63,7 @@ class VideoWorkerExtension:
         finally:
             denoiser.run = None
         tape = record.tape
-        store.write_json(order["id"], "tape.json", dict(digest=tape.digest(), calls=len(tape), model=self._gv_name))
+        store.write_json(order["id"], "tape.json", dict(digest=tape.digest(), calls=len(tape), model=model_name()))
         threading.Thread(target=lambda: store.write(order["id"], "tape.bin", tape.to_bytes())).start()
         return out
 
@@ -73,7 +71,7 @@ class VideoWorkerExtension:
         from vllm_omni.errors import OmniClientError
 
         def fail(reason):
-            store.write_json(order["id"], "check.json", dict(valid=False, reason=reason, model=self._gv_name))
+            store.write_json(order["id"], "check.json", dict(valid=False, reason=reason, model=model_name()))
             return OmniClientError(reason)
         try:
             tape = Tape.from_bytes(store.read(order["id"], "tape.bin"), order["digest"])
@@ -90,9 +88,9 @@ class VideoWorkerExtension:
         finally:
             denoiser.run = None
         links = check.links()
-        valid, reason = verdict(len(tape), check.count, check.errors, links, load_limits(self._gv_name))
+        valid, reason = verdict(len(tape), check.count, check.errors, links, load_limits(model_name()))
         store.write_json(order["id"], "check.json", dict(
-            valid=valid, reason=reason, model=self._gv_name,
+            valid=valid, reason=reason, model=model_name(),
             rows=[dict(call=k, calls=len(tape), error=round(e, 6), link=round(links[k], 6) if links else None)
                   for k, e in sorted(check.errors.items())]))
         return out

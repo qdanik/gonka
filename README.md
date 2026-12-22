@@ -47,8 +47,9 @@ executor.
 **Limits.** One file for each model, made by `scripts/calibrate.py`: honest generations where the
 validator repeats all calls. Each position in the generation has its own limit, because the honest
 difference is large in the first and last calls. The files are data; the program that makes them is the
-same for all models. The worker looks for `<pipeline class>-<number of denoiser parameters>.json`. With
-no file the answer has `valid: null` and the measured values.
+same for all models. The file has the name of the model: the last part of its Hugging Face id, or of the
+model folder (`Wan2.2-T2V-A14B-Diffusers.json`). With no file the answer has `valid: null` and the
+measured values.
 
 A new model needs a limits file and nothing else, if the engine calls the denoiser as a function of its
 inputs. Models that keep a state between the calls (a KV cache, autoregressive video) are not supported.

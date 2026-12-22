@@ -16,6 +16,7 @@ def main():
     known, rest = ap.parse_known_args()
     if not os.environ.get("GONKA_VIDEO_SECRET"):             # the worker process must get the same value
         os.environ["GONKA_VIDEO_SECRET"] = os.urandom(16).hex()
+    os.environ["GONKA_VIDEO_MODEL"] = os.path.basename(known.model.rstrip("/"))
 
     from vllm_omni.entrypoints.openai import api_server
 

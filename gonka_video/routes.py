@@ -128,7 +128,7 @@ async def fetch(client: httpx.AsyncClient, url: str) -> bytes:
     return b"".join(parts)
 
 
-class Validation_(BaseModel):
+class VideoCheck(BaseModel):
     request: dict
     commitment: dict
     executor_url: str
@@ -137,7 +137,7 @@ class Validation_(BaseModel):
 
 
 @router.post("/v1/videos/validation")
-async def validate(body: Validation_, raw: Request) -> dict:
+async def validate(body: VideoCheck, raw: Request) -> dict:
     """Runs the same request on this node. The denoiser calls come from the record of the executor,
     except one call that this node repeats. The video of this run must be the video of the executor."""
     c = body.commitment
@@ -148,6 +148,10 @@ async def validate(body: Validation_, raw: Request) -> dict:
         call = pick_call(bytes.fromhex(os.environ["GONKA_VIDEO_SECRET"]), c["id"], calls)
     if call != "all" and not 0 <= int(call) < calls:
         raise HTTPException(status_code=400, detail="call out of range")
+    try:
+        request = VideoGenerationRequest(**body.request)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=f"wrong request: {e}") from None
     base = f"{body.executor_url}/v1/videos/committed/{c['id']}"
     async with httpx.AsyncClient(timeout=600) as client:
         video, tape = await asyncio.gather(fetch(client, f"{base}/content"), fetch(client, f"{base}/tape"))
@@ -159,7 +163,7 @@ async def validate(body: Validation_, raw: Request) -> dict:
         await asyncio.to_thread(store.write, item, "tape.bin", tape)
         order = dict(mode="check", id=item, digest=c["tape"], calls=calls, check=call if call == "all" else int(call))
         try:
-            own = await run(raw, VideoGenerationRequest(**body.request), order)
+            own = await run(raw, request, order)
         except Exception:
             if os.path.exists(store.path(item, "check.json")):          # the record failed, not the node
                 return store.read_json(item, "check.json")
