@@ -138,7 +138,7 @@ Every event has the id `<boot_id>:<seq>`, where `boot_id` changes with each star
 | `pow` | the `/state` snapshot | only the PoC status changed |
 | `backend` | `{"port", "healthy"}` | the ML node's own health loop flipped a vLLM backend |
 
-The ML node keeps the last 64 events. A reconnect with `Last-Event-ID` of the same boot and a sequence still held gets the missed events and no `hello`; any other reconnect gets a `hello`. A subscriber that stops reading is dropped, and at most 16 streams are served at once (`503` beyond that).
+The ML node keeps the last 64 events. A reconnect with `Last-Event-ID` of the same boot and a sequence still held gets the missed events and no `hello`; any other reconnect gets a `hello`. A subscriber that stops reading is dropped, and at most 16 streams are served at once (`503` beyond that). On `SIGTERM` or `SIGINT` the ML node ends every open stream, so the streams do not hold up its shutdown.
 
 The link treats the first event of a connection as proof that the stream is live, and reads the rest as evidence:
 

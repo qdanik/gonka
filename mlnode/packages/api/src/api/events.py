@@ -4,6 +4,8 @@ Events carry the id `<boot_id>:<seq>`; the bus keeps the last RING_SIZE of them 
 """
 import asyncio
 import json
+import signal
+import threading
 import uuid
 from collections import deque
 from dataclasses import dataclass
@@ -187,3 +189,25 @@ def open_event_stream(
     """Takes the subscriber and builds the response in one step, so the cap check and the subscribe cannot be split by another request. Raises [TooManySubscribers] at the cap."""
     subscriber = bus.subscribe()
     return EventStreamResponse(bus, subscriber, stream_events(bus, subscriber, last_event_id, snapshot, heartbeat_interval))
+
+
+def close_on_exit_signal(bus: EventBus) -> Callable[[], None]:
+    """On SIGINT or SIGTERM, schedules the bus to close on the running loop and calls the handler already installed. Returns a function that puts the handlers back; does nothing outside the main thread."""
+    if threading.current_thread() is not threading.main_thread():
+        return lambda: None
+    loop = asyncio.get_running_loop()
+    previous = {sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM)}
+    wrapped = {sig: handler for sig, handler in previous.items() if callable(handler)}
+
+    def close_then_forward(sig, frame):
+        loop.call_soon_threadsafe(bus.close)
+        wrapped[sig](sig, frame)
+
+    for sig in wrapped:
+        signal.signal(sig, close_then_forward)
+
+    def restore() -> None:
+        for sig, handler in wrapped.items():
+            signal.signal(sig, handler)
+
+    return restore

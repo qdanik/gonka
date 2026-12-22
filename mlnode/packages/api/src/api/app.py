@@ -30,7 +30,7 @@ from api.routes import router as api_router
 from api.metrics.routes import router as metrics_router, metrics_enabled
 from api.metrics.allowlist import SCHEMA_VERSION, VLLM_ALLOWLIST
 from api.metrics import xid_source
-from api.events import EVENT_BACKEND, EventBus
+from api.events import EVENT_BACKEND, EventBus, close_on_exit_signal
 from api.watcher import watch_managers, watch_state_changes
 import api.proxy as proxy_module
 from api.proxy import ProxyMiddleware, start_vllm_proxy, stop_vllm_proxy, setup_vllm_proxy, start_backward_compatibility, stop_backward_compatibility
@@ -64,6 +64,8 @@ async def lifespan(app: FastAPI):
         xid_source.start()
 
     app.state.event_bus = EventBus()
+    # uvicorn waits for open streams before it runs the shutdown below; installed before any task can start the port 5000 server, which saves this handler and re-raises into it.
+    restore_signal_handlers = close_on_exit_signal(app.state.event_bus)
     proxy_module.on_backend_change = lambda port, healthy: app.state.event_bus.publish(
         EVENT_BACKEND, {"port": port, "healthy": healthy}
     )
@@ -116,6 +118,8 @@ async def lifespan(app: FastAPI):
         await state_watch_task
     except asyncio.CancelledError:
         pass
+
+    restore_signal_handlers()
 
 
 app = FastAPI(lifespan=lifespan)
