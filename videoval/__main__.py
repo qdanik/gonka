@@ -25,7 +25,7 @@ def main():
     ap.add_argument("--frames", type=int, default=81)
     ap.add_argument("--height", type=int, default=480)
     ap.add_argument("--width", type=int, default=832)
-    ap.add_argument("--secret", default="00")
+    ap.add_argument("--secret", required=True)
     ap.add_argument("--thresholds")
     ap.add_argument("--min-psnr", type=float)
     a = ap.parse_args()

@@ -51,6 +51,8 @@ class VideoRequest(BaseModel):
     steps: int = 50
     guidance: float = 5.0
     shift: float = 3.0
+    guidance_2: Optional[float] = None      # Wan 2.2 A14B: scale of the low-noise model
+    boundary: Optional[float] = None        # Wan 2.2 A14B: noise level where the low-noise model starts
     frames: int = 81
     height: int = 480
     width: int = 832
@@ -85,6 +87,12 @@ async def get_latent(request_id: str, index: int, raw: Request) -> Response:
     return Response(o["latent"], media_type="application/octet-stream",
                     headers={"X-Latent-Index": str(o["index"]), "X-Latent-Shape": json.dumps(o["shape"]),
                              "X-Merkle-Proof": ",".join(o["proof"])})
+
+
+@router.post("/v1/videos/committed/{request_id}/calibration")
+async def calibrate(request_id: str, raw: Request) -> dict:
+    """Honest checks of this node's own generation with two batch layouts (see gv_calibrate)."""
+    return await rpc(raw.app, "gv_calibrate", request_id)
 
 
 # ---------------------------------------------------------------- validation of another node

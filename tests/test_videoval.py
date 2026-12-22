@@ -198,3 +198,22 @@ def test_tape_replays_the_sampler_within_the_rounding():
         x = s.step(m, t, x, return_dict=False)[0]
         rep.advance(tape.encode(m[0], 8))
         assert float((rep.x - x).norm() / x.norm()) < 0.01
+
+
+def test_latents_of_another_request_are_rejected(tmp_path):
+    """The record of an earlier request with the same prompt does not pass for a new seed."""
+    store, model = LatentStore(tmp_path), Toy()
+    old, new = request(0), request(1)
+    commitment = generate(model, store, [old])[0]
+    for k in (3, 7):
+        r = check_step(model, new, commitment, store.open(old.request_id, k),
+                       store.open(old.request_id, k + 1), b"s", bits=64)
+        assert "no link to the noise" in r["reason"], r
+
+
+def test_limits_follow_the_position_of_the_step():
+    """A count that is honest in the last steps is above the limit in the middle of the schedule."""
+    rows = [dict(k=k, steps=50, flips=200 if k >= 45 else 40) for k in range(50)]
+    t = Thresholds.calibrate(rows)
+    assert t.passes(48, 50, 200) and not t.passes(20, 50, 200) and t.passes(20, 50, 45)
+    assert Thresholds.from_json(t.to_json()).limits == t.limits

@@ -11,8 +11,11 @@ import torch
 
 
 class Reflections:
-    def __init__(self, transformer, block_class: str = "WanTransformerBlock"):
-        self.blocks = [m for _, m in transformer.named_modules() if type(m).__name__ == block_class]
+    def __init__(self, transformers, block_class: str = "WanTransformerBlock"):
+        """transformers: one model or a list (the expert models of Wan 2.2, in a fixed order)."""
+        if not isinstance(transformers, (list, tuple)):
+            transformers = [transformers]
+        self.blocks = [m for tr in transformers for _, m in tr.named_modules() if type(m).__name__ == block_class]
         if not self.blocks:
             raise ValueError(f"no {block_class} modules in the transformer")
         self.seeds, self.step, self.table = None, 0, None

@@ -41,32 +41,61 @@ def compare(v_claimed, v_own, x, seed: bytes, step: int, bits: int = 4096) -> di
 
 @dataclass
 class Thresholds:
-    """Honest level of `flips` per part of the schedule and the limit for one check.
+    """Honest level of `flips` and the limit for one check.
 
-    score = flips / (median of the part + 1); a check passes when score <= limit."""
+    With `limits` the schedule has one limit for each of its bins (50 bins by default): a check of
+    step k passes when flips <= the limit of its bin, and score = flips / that limit. The honest
+    difference is large in the first and last steps and small in the middle, thus one limit for all
+    steps is too high for most of them.
+
+    Without `limits` (files of the first version): score = flips / (median of the part + 1), and a
+    check passes when score <= limit.
+
+    coef_slope and coef_floor are the limits of the link between a latent and the request noise
+    (see flow.NOISE_COEF_SLOPE)."""
     bits: int
     parts: int
     median: list
     limit: float
     samples: int
+    limits: list = None
+    coef_slope: float = 0.8
+    coef_floor: float = 0.02
+
+    def _limit(self, k: int, steps: int) -> float:
+        return max(1.0, self.limits[min(len(self.limits) - 1, k * len(self.limits) // steps)])
 
     def score(self, k: int, steps: int, flips: int) -> float:
+        if self.limits:
+            return flips / self._limit(k, steps)
         part = min(self.parts - 1, k * self.parts // steps)
         return flips / (self.median[part] + 1.0)
 
     def passes(self, k: int, steps: int, flips: int) -> bool:
+        if self.limits:
+            return flips <= self._limit(k, steps)
         return self.score(k, steps, flips) <= self.limit
 
     @classmethod
-    def calibrate(cls, rows, bits: int = 4096, parts: int = 5, margin: float = 1.25):
-        """rows: honest checks as dicts with k, steps, flips. The limit is the largest honest score
-        times `margin`."""
+    def calibrate(cls, rows, bits: int = 4096, parts: int = 5, margin: float = 1.25, bins: int = 50, window: int = 2):
+        """rows: honest checks as dicts with k, steps, flips. The limit of a bin is the largest honest
+        value in that bin and in `window` bins on each side, times `margin`. With bins=0 the result
+        has the first-version rule only."""
         median = []
         for p in range(parts):
             xs = sorted(r["flips"] for r in rows if min(parts - 1, r["k"] * parts // r["steps"]) == p)
             median.append(float(xs[len(xs) // 2]) if xs else 0.0)
         t = cls(bits, parts, median, 0.0, len(rows))
         t.limit = margin * max(t.score(r["k"], r["steps"], r["flips"]) for r in rows)
+        if bins:
+            bins = min(bins, min(r["steps"] for r in rows))
+            by_bin = [[] for _ in range(bins)]
+            for r in rows:
+                by_bin[min(bins - 1, r["k"] * bins // r["steps"])].append(r["flips"])
+            near = [[v for j in range(max(0, b - window), min(bins, b + window + 1)) for v in by_bin[j]] for b in range(bins)]
+            if any(not v for v in near):
+                raise ValueError("honest checks do not cover all parts of the schedule")
+            t.limits = [round(margin * max(v), 2) for v in near]
         return t
 
     def to_json(self) -> str:

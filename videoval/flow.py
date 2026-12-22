@@ -19,6 +19,22 @@ from .media import decode_mp4, encode_mp4, psnr
 from .sampling import euler_step, initial_noise, request_seed, sigmas, velocity_between
 
 NOISE_TOLERANCE = 1e-5
+# A latent before the step at noise level sigma keeps the noise of its request: its regression
+# coefficient on that noise is at least SLOPE * sigma + FLOOR. A latent of a different request has
+# a coefficient near zero.
+NOISE_COEF_SLOPE, NOISE_COEF_FLOOR = 0.8, 0.02
+
+
+def noise_coefficient(latent, noise) -> float:
+    a, b = np.asarray(latent, np.float64).reshape(-1), np.asarray(noise, np.float64).reshape(-1)
+    return float(a @ b / (b @ b))
+
+
+def guidance_of(req):
+    """What model.velocity gets for one request: a scale, or the scales of the two expert models."""
+    if req.guidance_2 is None and req.boundary is None:
+        return req.guidance
+    return (req.guidance, req.guidance_2, req.boundary)
 
 
 @dataclass(frozen=True)
@@ -30,6 +46,8 @@ class Request:
     steps: int = 50
     guidance: float = 5.0
     shift: float = 3.0
+    guidance_2: float = None        # Wan 2.2 A14B: scale of the low-noise model; None = `guidance`
+    boundary: float = None          # Wan 2.2 A14B: noise level where the low-noise model starts
     frames: int = 81
     height: int = 480
     width: int = 832
@@ -49,7 +67,8 @@ def generate(model, store, reqs, velocity=None, video_quality: float = 5.0, timi
     reqs = list(reqs)
     first = reqs[0]
     shape = model.latent_shape(first)
-    if any((r.steps, r.shift, model.latent_shape(r)) != (first.steps, first.shift, shape) for r in reqs):
+    if any((r.steps, r.shift, guidance_of(r), model.latent_shape(r)) != (first.steps, first.shift, guidance_of(first), shape)
+           for r in reqs):
         raise ValueError("requests of one batch must share steps, shift and size")
     sg = sigmas(first.steps, first.shift)
     t = dict(model=0.0, store=0.0, decode=0.0, encode=0.0) if timings is None else timings
@@ -59,7 +78,7 @@ def generate(model, store, reqs, velocity=None, video_quality: float = 5.0, timi
     if velocity is None:
         embeds = [model.embed(r.prompt, r.negative_prompt) for r in reqs]
         pos, neg = torch.cat([e[0] for e in embeds]), torch.cat([e[1] for e in embeds])
-        guidance = [r.guidance for r in reqs]
+        guidance = [guidance_of(r) for r in reqs]
 
         def velocity(k, x):
             return model.velocity(x, sg[k], pos, neg, guidance)
@@ -107,22 +126,26 @@ def check_step(model, req, commitment, before, after, secret: bytes, thresholds=
     Without thresholds the result carries the raw statistic and valid is None."""
     k = before.index
     shape = model.latent_shape(req)
-    res = dict(valid=False, reason="", k=k, flips=None, eps=None, score=None)
+    res = dict(valid=False, reason="", k=k, flips=None, eps=None, score=None, noise_coef=None)
     if (commitment["leaves"] != req.steps + 1 or tuple(commitment["shape"]) != tuple(shape)
             or not 0 <= k < req.steps or after.index != k + 1):
         return dict(res, reason="commitment does not match the request")
     if not (_opened(commitment, shape, before) and _opened(commitment, shape, after)):
         return dict(res, reason="latents do not open the commitment")
-    if k == 0:
-        noise = initial_noise(request_seed(req.request_id, req.seed), shape)
-        if float(np.abs(before.latent - noise).max()) > NOISE_TOLERANCE:
-            return dict(res, reason="first latent is not the noise of the request")
+    noise = initial_noise(request_seed(req.request_id, req.seed), shape)
+    if k == 0 and float(np.abs(before.latent - noise).max()) > NOISE_TOLERANCE:
+        return dict(res, reason="first latent is not the noise of the request")
     sg = sigmas(req.steps, req.shift)
+    slope, floor = ((thresholds.coef_slope, thresholds.coef_floor) if thresholds is not None
+                    else (NOISE_COEF_SLOPE, NOISE_COEF_FLOOR))
+    res["noise_coef"] = noise_coefficient(before.latent, noise)
+    if res["noise_coef"] < slope * float(sg[k]) + floor:
+        return dict(res, reason="latent has no link to the noise of the request")
     x = torch.from_numpy(np.ascontiguousarray(before.latent)).to(model.device)
     x_next = torch.from_numpy(np.ascontiguousarray(after.latent)).to(model.device)
     claimed = velocity_between(x, x_next, sg[k], sg[k + 1])
     pos, neg = model.embed(req.prompt, req.negative_prompt)
-    own = model.velocity(x[None], sg[k], pos, neg, [req.guidance])[0]
+    own = model.velocity(x[None], sg[k], pos, neg, [guidance_of(req)])[0]
     seed = hashlib.sha256(b"videoval/bits" + secret + req.request_id.encode()).digest()
     res.update(compare(claimed, own, x, seed, k, bits))
     if thresholds is None:
@@ -134,12 +157,16 @@ def check_step(model, req, commitment, before, after, secret: bytes, thresholds=
     return res
 
 
-def check_end(model, req, commitment, last, video: bytes, min_psnr: float = None):
-    """The delivered video against the final latent: hash, then frames within the codec tolerance."""
+def check_end(model, req, commitment, last, video: bytes, min_psnr: float = None, coef_floor: float = NOISE_COEF_FLOOR):
+    """The delivered video against the final latent: hash, link to the request noise, then frames
+    within the codec tolerance."""
     shape = model.latent_shape(req)
-    res = dict(valid=False, reason="", psnr_min=None, psnr_mean=None)
+    res = dict(valid=False, reason="", psnr_min=None, psnr_mean=None, noise_coef=None)
     if last.index != req.steps or not _opened(commitment, shape, last):
         return dict(res, reason="final latent does not open the commitment")
+    res["noise_coef"] = noise_coefficient(last.latent, initial_noise(request_seed(req.request_id, req.seed), shape))
+    if res["noise_coef"] < coef_floor:
+        return dict(res, reason="final latent has no link to the noise of the request")
     if hashlib.sha256(video).hexdigest() != commitment["video_sha256"]:
         return dict(res, reason="video does not match the commitment")
     own = model.decode(torch.from_numpy(np.ascontiguousarray(last.latent)).to(model.device)[None])

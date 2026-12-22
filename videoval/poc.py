@@ -53,13 +53,15 @@ def _pack(row: torch.Tensor) -> bytes:
 
 
 @torch.inference_mode()
-def chain(model, seeds, forced=None, latent=LATENT, context=CONTEXT, steps=STEPS, bits=BITS, reflect=True):
+def chain(model, seeds, forced=None, latent=None, context=None, steps=STEPS, bits=BITS, reflect=True):
     """Run the chain for a batch of nonce seeds. Returns the bits [B, steps, bits] and, with
     `forced` (the claimed bits, same shape), the number of differing bits per call [B, steps].
 
     With `reflect` every block output of call j is reflected by a vector made from the nonce seed
     and j (model.reflect), so each nonce runs its own function of the model."""
     device = model.device
+    latent = latent or getattr(model, "poc_latent", LATENT)       # the model gives its own sizes
+    context = context or getattr(model, "poc_context", CONTEXT)
     c = _stacked(seeds, b"C", 0, context, device).float() / 64
     x = _stacked(seeds, b"X", 0, latent, device).float() / 64
     out, flips = [], []
