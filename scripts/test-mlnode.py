@@ -1,7 +1,17 @@
-"""test-mlnode.py MLNODE_URL OUT.json: the released MLNode (container) driving the video node.
+"""test-mlnode.py MLNODE_URL OUT.json: the MLNode image with the video engine, through the API of MLNode.
 
-Everything goes through MLNode's own API: it starts the model process, proxies /v1/* to it, and
-fans its PoC routes out to it."""
+MLNode starts the model process, proxies /v1/* to it and fans its PoC routes out to it.
+
+  1. MLNode loads the model (POST /api/v1/inference/up);
+  2. inference with a commitment, then the delivered MP4;
+  3. validation of that generation (single steps, the secret step, the delivered video);
+  4. requests that must fail: a wrong commitment, another prompt, the same record under another seed;
+  5. PoC through the routes of MLNode with a callback receiver, and replays;
+  6. MLNode stops the model.
+
+Environment: MODEL (path of the model in the container), ENGINE_ARGS (JSON list of engine options),
+FRAMES, HEIGHT, WIDTH, STEPS, GUIDANCE, GUIDANCE_2, SHIFT, FPS, POC_SECONDS, HOOK_PORT, VIDEO_OUT
+(file for the MP4)."""
 import http.server
 import json
 import os
@@ -10,26 +20,27 @@ import threading
 import time
 
 import httpx
-import numpy as np
-
-sys.path.insert(0, "/home/ubuntu/gv/work")
-sys.path.insert(0, "/home/ubuntu/gv/src")
-from infer import NEG, PROMPTS  # noqa: E402
-
-from videoval.check import Thresholds  # noqa: E402
-from videoval.commit import Opening  # noqa: E402
-from videoval.flow import Request, check_step  # noqa: E402
-from videoval.wan import Wan  # noqa: E402
 
 M, OUT = sys.argv[1], sys.argv[2]
-MODEL = os.environ.get("GV_MODEL", "/home/ubuntu/gv/models/wan21-1.3b")
-c = httpx.Client(timeout=3600)
+PROMPT = "A red fox running through deep snow in a pine forest, golden hour, cinematic"
+OTHER = "Aerial shot of waves breaking on a black sand beach, slow motion"
+NEG = "blurry, low quality, static, distorted, watermark, text"
+env = os.environ.get
+MODEL = env("MODEL") or sys.exit("set MODEL to the path of the model in the container")
+HOOK = f"http://127.0.0.1:{env('HOOK_PORT', '9011')}"
+params = dict(frames=int(env("FRAMES", "33")), height=int(env("HEIGHT", "480")), width=int(env("WIDTH", "832")),
+              steps=int(env("STEPS", "50")), guidance=float(env("GUIDANCE", "5.0")), shift=float(env("SHIFT", "3.0")),
+              fps=int(env("FPS", "16")))
+if env("GUIDANCE_2"):
+    params["guidance_2"] = float(env("GUIDANCE_2"))
 report = {}
+c = httpx.Client(timeout=3600)
 
 
 def show(name, value):
     report[name] = value
-    print(f"{name}: {json.dumps(value)[:420]}", flush=True)
+    print(f"{name}: {json.dumps(value)[:600]}", flush=True)
+    json.dump(report, open(OUT, "w"), indent=1)
 
 
 def stat(xs):
@@ -37,12 +48,29 @@ def stat(xs):
     return dict(n=len(xs), median=xs[len(xs) // 2], max=xs[-1])
 
 
+def post(path, body):
+    r = c.post(f"{M}{path}", json=body)
+    return r.json() if r.status_code == 200 else dict(http=r.status_code, detail=r.text[:300])
+
+
+def step(request, commitment, **kw):
+    return post("/v1/videos/validation/step", dict(request=request, commitment=commitment, executor_url=M, **kw))
+
+
+def brief(r):
+    keys = ("k", "valid", "flips", "eps", "score", "noise_coef", "psnr_min", "psnr_mean", "reason", "http", "detail")
+    return {k: (round(r[k], 4) if isinstance(r.get(k), float) else r.get(k)) for k in keys if k in r}
+
+
+# ---- 1. MLNode loads the model
 show("state_before", c.get(f"{M}/api/v1/state").json())
 t0 = time.time()
 r = c.post(f"{M}/api/v1/inference/up", json=dict(
-    model=MODEL, dtype="auto", additional_args=["--diffusion-attention-backend", "TORCH_SDPA", "--max-num-seqs", "1"]))
+    model=MODEL, dtype="auto", additional_args=json.loads(env("ENGINE_ARGS", '["--max-num-seqs", "1"]'))))
 show("inference_up", dict(http=r.status_code, body=r.json(), seconds=round(time.time() - t0, 1)))
-for _ in range(60):                      # MLNode marks the backend healthy on its own probe cycle
+if r.status_code != 200:
+    sys.exit("MLNode did not load the model")
+for _ in range(120):                     # MLNode marks the backend healthy on its own probe cycle
     state = c.get(f"{M}/api/v1/state").json()
     if state.get("inference_healthy"):
         break
@@ -50,39 +78,34 @@ for _ in range(60):                      # MLNode marks the backend healthy on i
 show("state_after_up", state)
 show("versions", c.get(f"{M}/api/v1/versions").json())
 
-# ---- inference through MLNode's proxy
+# ---- 2. inference through the proxy of MLNode
 t0 = time.time()
-gen = c.post(f"{M}/v1/videos/committed", json=dict(prompt=PROMPTS[0], negative_prompt=NEG, seed=0, frames=33,
-                                                    request_id=f"mlnode-{int(t0)}")).json()
+gen = post("/v1/videos/committed", dict(prompt=PROMPT, negative_prompt=NEG, seed=0, request_id=f"mlnode-{int(t0)}", **params))
+if "commitment" not in gen:
+    show("inference", gen)
+    sys.exit("generation failed")
 request, commitment, rid = gen["request"], gen["commitment"], gen["id"]
 video = c.get(f"{M}/v1/videos/committed/{rid}/content").content
-show("inference", dict(seconds=round(time.time() - t0, 1), parts=gen["seconds"], video_bytes=len(video), leaves=commitment["leaves"]))
-plain = c.post(f"{M}/v1/videos/sync", data=dict(prompt=PROMPTS[1], size="832x480", num_frames="17", fps="16",
-                                                 num_inference_steps="20", guidance_scale="5.0", flow_shift="3.0", seed="1"))
-show("engine_native_route", dict(http=plain.status_code, video_bytes=len(plain.content)))
+if env("VIDEO_OUT"):
+    open(env("VIDEO_OUT"), "wb").write(video)
+show("inference", dict(seconds=round(time.time() - t0, 1), parts=gen["seconds"], video_bytes=len(video),
+                       leaves=commitment["leaves"], shape=commitment["shape"]))
 
-# ---- validation through MLNode: the validator fetches the latents from the executor's MLNode
-own = [c.post(f"{M}/v1/videos/validation/step", json=dict(request=request, commitment=commitment, executor_url=M, step=k)).json()
-       for k in (0, 13, 27, 49)]
-show("validate_steps", [dict(k=r["k"], valid=r["valid"], flips=r["flips"]) for r in own])
-show("validate_end", c.post(f"{M}/v1/videos/validation/end", json=dict(request=request, commitment=commitment, executor_url=M)).json())
-r = c.post(f"{M}/v1/videos/validation/step", json=dict(request=dict(request, prompt=PROMPTS[2]), commitment=commitment, executor_url=M, step=20)).json()
-show("validate_wrong_prompt", dict(valid=r["valid"], flips=r["flips"], reason=r["reason"]))
+# ---- 3. validation through MLNode: the validator fetches the latents from the MLNode of the executor
+n = request["steps"]
+ks = sorted({0, 1, n // 4, n // 2, 3 * n // 4, n - 2, n - 1})
+show("validate_steps", [brief(step(request, commitment, step=k)) for k in ks])
+show("validate_secret_step", brief(step(request, commitment)))
+show("validate_end", brief(post("/v1/videos/validation/end", dict(request=request, commitment=commitment, executor_url=M))))
 
-model, thr = Wan(MODEL), Thresholds.from_json(open("/home/ubuntu/gv/results/e2e/thresholds_xhw.json").read())
+# ---- 4. requests that must fail
+show("wrong_commitment", brief(step(request, dict(commitment, root="00" * 32), step=min(5, n - 1))))
+show("wrong_prompt", brief(step(dict(request, prompt=OTHER), commitment, step=n // 2)))
+show("record_under_another_seed", [brief(step(dict(request, seed=1), commitment, step=k)) for k in (0, n // 2, n - 1)])
+show("end_under_another_seed", brief(post("/v1/videos/validation/end", dict(
+    request=dict(request, seed=1), commitment=commitment, executor_url=M))))
 
-
-def fetch(k):
-    r = c.get(f"{M}/v1/videos/committed/{rid}/latents/{k}")
-    return Opening(k, np.frombuffer(r.content, "<f4").reshape(json.loads(r.headers["X-Latent-Shape"])),
-                   [bytes.fromhex(p) for p in r.headers["X-Merkle-Proof"].split(",") if p])
-
-
-rows = [check_step(model, Request(**request), commitment, fetch(k), fetch(k + 1), b"independent", thr) for k in (3, 17, 29, 41)]
-show("independent_validator", [dict(k=r["k"], valid=r["valid"], flips=r["flips"], eps=round(r["eps"], 4)) for r in rows])
-del model
-
-# ---- PoC through MLNode's routes
+# ---- 5. PoC through the routes of MLNode
 got = {"generated": [], "validated": []}
 
 
@@ -95,28 +118,31 @@ class Hook(http.server.BaseHTTPRequestHandler):
         pass
 
 
-srv = http.server.ThreadingHTTPServer(("127.0.0.1", 9011), Hook)
+srv = http.server.ThreadingHTTPServer(("127.0.0.1", int(HOOK.rsplit(":", 1)[1])), Hook)
 threading.Thread(target=srv.serve_forever, daemon=True).start()
 head = dict(block_hash="0xc0ffee", block_height=42, public_key="node-key", node_id=0, node_count=1,
             params=dict(model=MODEL, seq_len=0))
-show("poc_init", c.post(f"{M}/api/v1/inference/pow/init/generate", json=dict(head, url="http://127.0.0.1:9011")).json())
-time.sleep(75)
+show("poc_init", post("/api/v1/inference/pow/init/generate", dict(head, url=HOOK)))
+seconds = int(env("POC_SECONDS", "90"))
+time.sleep(seconds)
 st = c.get(f"{M}/api/v1/inference/pow/status").json()
-show("poc_status", dict(status=st["status"], backends=[dict(port=b["port"], status=b["status"], stats=b.get("stats")) for b in st["backends"]]))
+show("poc_status", dict(status=st["status"], backends=[dict(port=b["port"], status=b["status"], stats=b.get("stats"))
+                                                       for b in st["backends"]]))
 show("state_while_mining", c.get(f"{M}/api/v1/state").json())
-show("poc_stop", c.post(f"{M}/api/v1/inference/pow/stop").json())
+show("poc_stop", post("/api/v1/inference/pow/stop", {}))
 arts = [a for p in got["generated"] for a in p["artifacts"]]
-show("poc_callbacks", dict(batches=len(got["generated"]), artifacts=len(arts), first=got["generated"][0]["encoding"]))
+show("poc_callbacks", dict(batches=len(got["generated"]), artifacts=len(arts), per_minute=round(60 * len(arts) / seconds, 1),
+                           encoding=got["generated"][0].get("encoding") if got["generated"] else None))
 sample = arts[:32]
 body = dict(head, nonces=[a["nonce"] for a in sample], wait=True, validation=dict(artifacts=sample),
             stat_test=dict(dist_threshold=0.04, p_mismatch=0.001, fraud_threshold=0.01))
-r = c.post(f"{M}/api/v1/inference/pow/generate", json=body).json()
+r = post("/api/v1/inference/pow/generate", body)
 show("poc_validate", dict(n_total=r["n_total"], n_mismatch=r["n_mismatch"], fraud=r["fraud_detected"],
                           flips=stat([max(p["flips"]) for p in r["per_nonce"]])))
-r = c.post(f"{M}/api/v1/inference/pow/generate", json=dict(body, block_hash="0xdecaf")).json()
+r = post("/api/v1/inference/pow/generate", dict(body, block_hash="0xdecaf"))
 show("poc_validate_other_block", dict(n_mismatch=r["n_mismatch"], fraud=r["fraud_detected"]))
-q = c.post(f"{M}/api/v1/inference/pow/generate", json=dict(body, wait=False, url="http://127.0.0.1:9011")).json()
-for _ in range(120):
+q = post("/api/v1/inference/pow/generate", dict(body, wait=False, url=HOOK))
+for _ in range(180):
     if got["validated"]:
         break
     time.sleep(1)
@@ -124,8 +150,8 @@ polled = c.get(f"{M}/api/v1/inference/pow/generate/{q['request_id']}").json()
 show("poc_queued", dict(request_id=q["request_id"], callback=bool(got["validated"]), polled=polled.get("status"),
                         n_mismatch=polled.get("n_mismatch")))
 
-show("inference_down", c.post(f"{M}/api/v1/inference/down").json())
+# ---- 6. MLNode stops the model
+show("inference_down", post("/api/v1/inference/down", {}))
 time.sleep(5)
 show("state_after_down", c.get(f"{M}/api/v1/state").json())
-json.dump(report, open(OUT, "w"), indent=1)
 print("MLNODE-TEST-DONE", flush=True)

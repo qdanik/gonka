@@ -22,12 +22,12 @@ COPY pyproject.toml /opt/gonka-video/src/pyproject.toml
 COPY videoval /opt/gonka-video/src/videoval
 COPY gonka_video /opt/gonka-video/src/gonka_video
 RUN VIRTUAL_ENV=/opt/gonka-video/venv uv pip install --no-cache --no-deps /opt/gonka-video/src \
-    && /opt/gonka-video/venv/bin/python -c "import videoval.poc, gonka_video.omni_wan"
+    && /opt/gonka-video/venv/bin/python -c "import videoval.poc, gonka_video.omni_wan, gonka_video.omni_h3"
 COPY thresholds /opt/gonka-video/thresholds
 
 ENV MLNODE_VLLM_MODULE=gonka_video.serve \
     VLLM_PYTHON_PATH=/opt/gonka-video/venv/bin/python \
     MLNODE_HANG_GRACE_SEC=0 \
     GONKA_VIDEO_STORE=/var/lib/gonka-video/store \
-    GONKA_VIDEO_THRESHOLDS=/opt/gonka-video/thresholds/wan2.1-t2v-1.3b.json \
+    GONKA_VIDEO_THRESHOLDS=/opt/gonka-video/thresholds \
     LD_LIBRARY_PATH=/opt/gonka-video/venv/lib/python3.12/site-packages/nvidia/cu13/lib:${LD_LIBRARY_PATH}
