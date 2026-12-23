@@ -112,15 +112,20 @@ func refuseRequest(req devshardpkg.ExecuteRequest, cause error) (*processedExecu
 	if err != nil {
 		return nil, fmt.Errorf("encode refusal: %w", err)
 	}
-	served, err := completionapi.StripForGateway(body)
-	if err != nil {
-		return nil, fmt.Errorf("refusal served view: %w", err)
-	}
 	if req.ResponseWriter != nil {
 		if err := writeStoredResponse(req.ResponseWriter, body); err != nil {
 			logging.Warn("the caller stopped reading a refusal, finishing the inference without it",
 				"inference_id", req.InferenceID, "error", err)
 		}
+	}
+	return refusedResponse(body)
+}
+
+// refusedResponse is what a finish at zero cost commits to for a refusal in the plain form.
+func refusedResponse(body []byte) (*processedExecutionResponse, error) {
+	served, err := completionapi.StripForGateway(body)
+	if err != nil {
+		return nil, fmt.Errorf("refusal served view: %w", err)
 	}
 	responseHash, servedHash := sha256.Sum256(body), sha256.Sum256(served)
 	return &processedExecutionResponse{responseHash: responseHash[:], servedHash: servedHash[:], responseBody: body}, nil

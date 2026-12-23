@@ -139,6 +139,11 @@ func processExecutionHTTPResponse(
 		}
 	}
 
+	// A stored stream with an error proves a miss, and a refusal is none. A stream of one error line still binds to these hashes at the gateway.
+	if refusal, ok := completionapi.StreamedRefusal(bodyBytes); ok {
+		return refusedResponse(refusal)
+	}
+
 	// The processor slimmed each chunk as it parsed it, so what it hands back is already what is stored.
 	hash := sha256.Sum256(bodyBytes)
 	servedHash, err := processor.GetServedHash()
