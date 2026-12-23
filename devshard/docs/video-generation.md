@@ -52,7 +52,7 @@ The host always signs a finish, so a failed video is not a miss. The record then
 | 502 | the ML node failed, lost the video, did not hand over a whole file in 12 tries, or returned an empty one or one over 512 MiB; or the host could not write the file |
 | 504 | the video was not ready a minute before the escrow's execution timeout |
 
-The owner reads the same reason from `GET /sessions/{escrow}/videos/{nonce}`. The message never names an endpoint or a path; the host logs those.
+The owner reads the same reason from `GET /sessions/{escrow}/videos/{nonce}`. With `code` 400 the message may be the ML node's own words, which the owner needs to correct the request. With any other code it is a text of the host that names no endpoint or path, and the host's log has the status and the length of the ML node's message, but not its words, because they may quote the prompt.
 
 A host that takes a nonce and stops answering is still subject to the execution timeout, like for any inference.
 

@@ -1,10 +1,13 @@
 package video
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"strings"
@@ -60,6 +63,15 @@ func decodeResponse(t *testing.T, answer Answer) response {
 	var decoded response
 	require.NoError(t, json.Unmarshal(answer.Response, &decoded))
 	return decoded
+}
+
+func captureLog(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var written bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&written, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	return &written
 }
 
 func requireKeptFiles(t *testing.T, directory string, want ...string) {
@@ -121,7 +133,8 @@ func TestAVideoIsMadeOnceAndKept(t *testing.T) {
 // Test flow:
 //  1. Generate videos the node refuses, fails, forgets, never finishes or never hands over, and one the host itself refuses.
 //  2. Assert each still has an answer, at no cost, with the code of the side at fault, a minute before the run's deadline at the latest, or nodeDeleteTimeout later when the node hangs on the delete.
-//  3. Assert the owner reads the same reason from the host.
+//  3. Assert the node's words about its own failure are in neither the answer nor the host's log, which has their status and length, and the prompt is not in the log.
+//  4. Assert the owner reads the same reason from the host.
 func TestAVideoThatCannotBeMadeCostsNothing(t *testing.T) {
 	for name, testCase := range map[string]struct {
 		body            string
@@ -133,23 +146,27 @@ func TestAVideoThatCannotBeMadeCostsNothing(t *testing.T) {
 		brokenDownloads int
 		wantCode        int
 		wantMessage     string
+		hiddenWords     string
+		wantLogged      string
 		wantDeletes     int
 		wantTime        time.Duration
 	}{
-		"the host refuses the request": {body: `{"prompt":"a cat"}`, wantCode: http.StatusBadRequest, wantMessage: "width"},
-		"the node refuses the request": {createStatus: 422, createBody: `{"detail":"size must be divisible by 16"}`, wantCode: http.StatusBadRequest, wantMessage: "divisible"},
-		"the node has no video API":    {createStatus: 404, createBody: `{"detail":"Not Found"}`, wantCode: http.StatusBadGateway, wantMessage: "Not Found"},
-		"the node gives no id":         {createStatus: 200, createBody: `{}`, wantCode: http.StatusBadGateway, wantMessage: "could not make"},
-		"the generation fails":         {createStatus: 200, createBody: createdVideo, status: `{"status":"failed","error":{"code":"x","message":"out of memory"}}`, wantCode: http.StatusBadGateway, wantMessage: "out of memory", wantDeletes: 1},
-		"the generation breaks down":   {createStatus: 200, createBody: createdVideo, status: `{"status":"failed","error":{"code":500,"message":"out of memory"}}`, pollStatus: 500, wantCode: http.StatusBadGateway, wantMessage: "out of memory", wantDeletes: 1},
-		"the model refuses the video":  {createStatus: 200, createBody: createdVideo, status: `{"status":"failed","error":{"code":400,"message":"too many frames"}}`, pollStatus: 400, wantCode: http.StatusBadRequest, wantMessage: "too many frames", wantDeletes: 1},
-		"a refusal without a reason":   {createStatus: 200, createBody: createdVideo, status: `{"status":"failed","error":null}`, pollStatus: 422, wantCode: http.StatusBadRequest, wantMessage: "answered 422", wantDeletes: 1},
-		"an error about a running job": {createStatus: 200, createBody: createdVideo, status: `{"status":"in_progress"}`, pollStatus: 500, wantCode: http.StatusBadGateway, wantMessage: "could not make", wantDeletes: 1, wantTime: (maxMissedPolls - 1) * pollInterval},
-		"the node forgets the video":   {createStatus: 200, createBody: createdVideo, status: "", wantCode: http.StatusBadGateway, wantMessage: "does not know", wantDeletes: 1},
-		"the node does not come back":  {createStatus: 200, createBody: createdVideo, status: nodeRestarting, wantCode: http.StatusBadGateway, wantMessage: "could not make", wantDeletes: 1, wantTime: (maxMissedPolls - 1) * pollInterval},
-		"the node never finishes":      {createStatus: 200, createBody: createdVideo, status: `{"status":"in_progress"}`, wantCode: http.StatusGatewayTimeout, wantMessage: "in time", wantDeletes: 1, wantTime: testRunBudget - finishMargin},
-		"the node hangs on the delete": {createStatus: 200, createBody: createdVideo, status: `{"status":"in_progress"}`, hangsOnDelete: true, wantCode: http.StatusGatewayTimeout, wantMessage: "in time", wantDeletes: 1, wantTime: testRunBudget - finishMargin + nodeDeleteTimeout},
-		"the file never arrives whole": {createStatus: 200, createBody: createdVideo, status: `{"status":"completed"}`, brokenDownloads: maxMissedPolls, wantCode: http.StatusBadGateway, wantMessage: "could not make", wantDeletes: 1, wantTime: (maxMissedPolls - 1) * pollInterval},
+		"the host refuses the request":  {body: `{"prompt":"a cat"}`, wantCode: http.StatusBadRequest, wantMessage: "width"},
+		"the node refuses the request":  {createStatus: 422, createBody: `{"detail":"size must be divisible by 16"}`, wantCode: http.StatusBadRequest, wantMessage: "divisible"},
+		"the refusal quotes the prompt": {createStatus: 400, createBody: `{"detail":"bad prompt: a cat"}`, wantCode: http.StatusBadRequest, wantMessage: "bad prompt: a cat"},
+		"the node has no video API":     {createStatus: 404, createBody: `{"detail":"Not Found"}`, wantCode: http.StatusBadGateway, wantMessage: "could not make", hiddenWords: "Not Found", wantLogged: "answered 404 with 9 bytes"},
+		"the node gives no id":          {createStatus: 200, createBody: `{}`, wantCode: http.StatusBadGateway, wantMessage: "could not make"},
+		"the generation fails":          {createStatus: 200, createBody: createdVideo, status: `{"status":"failed","error":{"code":"x","message":"out of memory"}}`, wantCode: http.StatusBadGateway, wantMessage: "could not make", hiddenWords: "out of memory", wantLogged: "answered 200 with 13 bytes", wantDeletes: 1},
+		"the generation breaks down":    {createStatus: 200, createBody: createdVideo, status: `{"status":"failed","error":{"code":500,"message":"no file /models/h3"}}`, pollStatus: 500, wantCode: http.StatusBadGateway, wantMessage: "could not make", hiddenWords: "no file /models/h3", wantLogged: "answered 500 with 18 bytes", wantDeletes: 1},
+		"the failure quotes the prompt": {createStatus: 200, createBody: createdVideo, status: `{"status":"failed","error":{"code":500,"message":"cannot render: a cat"}}`, pollStatus: 500, wantCode: http.StatusBadGateway, wantMessage: "could not make", hiddenWords: "cannot render: a cat", wantLogged: "answered 500 with 20 bytes", wantDeletes: 1},
+		"the model refuses the video":   {createStatus: 200, createBody: createdVideo, status: `{"status":"failed","error":{"code":400,"message":"too many frames"}}`, pollStatus: 400, wantCode: http.StatusBadRequest, wantMessage: "too many frames", wantDeletes: 1},
+		"a refusal without a reason":    {createStatus: 200, createBody: createdVideo, status: `{"status":"failed","error":null}`, pollStatus: 422, wantCode: http.StatusBadRequest, wantMessage: "answered 422", wantDeletes: 1},
+		"an error about a running job":  {createStatus: 200, createBody: createdVideo, status: `{"status":"in_progress"}`, pollStatus: 500, wantCode: http.StatusBadGateway, wantMessage: "could not make", wantDeletes: 1, wantTime: (maxMissedPolls - 1) * pollInterval},
+		"the node forgets the video":    {createStatus: 200, createBody: createdVideo, status: "", wantCode: http.StatusBadGateway, wantMessage: "does not know", wantDeletes: 1},
+		"the node does not come back":   {createStatus: 200, createBody: createdVideo, status: nodeRestarting, wantCode: http.StatusBadGateway, wantMessage: "could not make", wantDeletes: 1, wantTime: (maxMissedPolls - 1) * pollInterval},
+		"the node never finishes":       {createStatus: 200, createBody: createdVideo, status: `{"status":"in_progress"}`, wantCode: http.StatusGatewayTimeout, wantMessage: "in time", wantDeletes: 1, wantTime: testRunBudget - finishMargin},
+		"the node hangs on the delete":  {createStatus: 200, createBody: createdVideo, status: `{"status":"in_progress"}`, hangsOnDelete: true, wantCode: http.StatusGatewayTimeout, wantMessage: "in time", wantDeletes: 1, wantTime: testRunBudget - finishMargin + nodeDeleteTimeout},
+		"the file never arrives whole":  {createStatus: 200, createBody: createdVideo, status: `{"status":"completed"}`, brokenDownloads: maxMissedPolls, wantCode: http.StatusBadGateway, wantMessage: "could not make", wantDeletes: 1, wantTime: (maxMissedPolls - 1) * pollInterval},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -158,6 +175,7 @@ func TestAVideoThatCannotBeMadeCostsNothing(t *testing.T) {
 				scripted.pollStatus, scripted.hangsOnDelete = testCase.pollStatus, testCase.hangsOnDelete
 				directory := t.TempDir()
 				runner, library := newTestRunner(t, scripted, directory, 1)
+				hostLog := captureLog(t)
 				task := catTask(7)
 				if testCase.body != "" {
 					task.Body = []byte(testCase.body)
@@ -174,6 +192,13 @@ func TestAVideoThatCannotBeMadeCostsNothing(t *testing.T) {
 				require.Equal(t, testCase.wantCode, failure.Code)
 				require.Contains(t, failure.Message, testCase.wantMessage)
 				require.NotContains(t, failure.Message, testEndpoint)
+				if testCase.wantLogged != "" {
+					require.NotContains(t, failure.Message, testCase.hiddenWords)
+					require.NotContains(t, hostLog.String(), testCase.hiddenWords)
+					require.Contains(t, hostLog.String(), testCase.wantLogged)
+					require.Contains(t, hostLog.String(), "escrow_id=42 nonce=7")
+				}
+				require.NotContains(t, hostLog.String(), "a cat")
 				state, err := library.State(testEscrow, 7)
 				require.NoError(t, err)
 				require.Equal(t, State{Status: StatusFailed, Error: failure}, state)
@@ -184,6 +209,18 @@ func TestAVideoThatCannotBeMadeCostsNothing(t *testing.T) {
 			})
 		})
 	}
+}
+
+// Test flow:
+//  1. Describe a final download error that the file handling wrapped in a path.
+//  2. Assert the owner gets the reason without the path.
+func TestAFailedDownloadNamesNoPath(t *testing.T) {
+	kept := errors.Join(fmt.Errorf("keep a video file: %w", errVideoEmpty), errors.New("remove /data/videos/42-7.mp4"))
+
+	failure := describeFailure(context.Background(), kept)
+
+	require.Equal(t, http.StatusBadGateway, failure.Code)
+	require.Equal(t, errVideoEmpty.Error(), failure.Message)
 }
 
 // Test flow:
