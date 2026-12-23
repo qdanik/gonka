@@ -61,7 +61,9 @@ func (c *raceCoordinator) complete(attempt *liveAttempt, event AttemptEvent) {
 		HasOutcome: true, PhaseAborted: c.phaseAborted(attempt, *attempt.outcome), Outcome: *attempt.outcome,
 	})
 	if signal := CapabilityOf(*attempt.outcome); signal.Refused() {
-		RecordCapability(c.deps.Perf, attempt.participant, c.request.Model, signal)
+		if !c.request.Media.IsEmpty() || !signal.MediaUnsupported {
+			RecordCapability(c.deps.Perf, attempt.participant, c.request.Model, signal)
+		}
 		c.exclude(attempt.participant)
 	}
 	estimatedTokens := estimateAgainstRefusal(c.request.InputTokensSource, c.request.InputTokensFromBytes, c.request.OutputTokens)

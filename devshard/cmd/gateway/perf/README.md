@@ -7,7 +7,7 @@ Per-host history, and the one verdict derived from it that routing honours.
 - **Samples and windows** (`sample.go`, `host.go`) — decayed success and failure counts, and two latency rings: the quantiles the escalation ladder measures a host against, and the baseline each ring is compared with.
 - **Ejection** (`ejection.go`) — Envoy-style outlier detection: a host far worse than its peers is taken out of the rota, capped so ejection can never remove more than a fraction of the hosts serving a model.
 - **In-flight load** (`inflight.go`) — what each host is carrying right now.
-- **Capability refusals** (`capability.go`) — counts of what a host's build refused: an unsupported protocol version, a tool call it does not implement, a context length it will not take, plus the smallest context it has admitted to and the answers it wrote past the output tokens their nonce reserved.
+- **Capability refusals** (`capability.go`) — counts of what a host's build refused: an unsupported protocol version, a tool call it does not implement, images or videos it does not take, a context length it will not take, plus the smallest context it has admitted to and the answers it wrote past the output tokens their nonce reserved.
 
 ## Boundaries
 
@@ -50,6 +50,6 @@ State for a host and model unseen for the staleness window is evicted, swept at 
 
 ## What a capability refusal is keyed on
 
-A tool call and a context length are properties of what the *model* asks for, so those refusals are keyed by participant **and** model. A protocol version is a property of the *build*, so that one is keyed by participant alone.
+A tool call, media and a context length are properties of what the *model* asks for, so those refusals are keyed by participant **and** model. A protocol version is a property of the *build*, so that one is keyed by participant alone.
 
 For context, the **smallest** refusal is the bound that holds: a later, larger refusal does not lift it. Each recorder reports whether the observation was new, which lets its caller narrate once instead of on every repeat, outside the lock.

@@ -146,6 +146,7 @@ func everyProducer() map[string]func(events *Journal) {
 		"HostStatsReset":         func(events *Journal) { events.HostStatsReset(464, 40, 3, 2) },
 		"HostContextLimit":       func(events *Journal) { events.HostContextLimit(hostAlpha, "qwen", 4096, 8192) },
 		"HostToolsUnsupported":   func(events *Journal) { events.HostToolsUnsupported(hostAlpha, "qwen") },
+		"HostMediaUnsupported":   func(events *Journal) { events.HostMediaUnsupported(hostAlpha, "qwen") },
 		"HostVersionUnsupported": func(events *Journal) { events.HostVersionUnsupported(hostAlpha) },
 		"HostCutOff": func(events *Journal) {
 			events.HostCutOff(hostAlpha, "qwen", "consecutive_transport_faults", 1, 5*time.Second)

@@ -866,6 +866,8 @@ type fakeHosts struct {
 	states   []perf.HostState
 	windows  []limits.HostWindow
 	degraded map[string]bool
+
+	mediaRefusals map[string]uint64
 }
 
 func (f *fakeHosts) Snapshot() []perf.HostState { return f.states }
@@ -875,6 +877,10 @@ func (f *fakeHosts) Degraded(participant, model string) bool {
 }
 
 func (f *fakeHosts) Capability(string, string) (uint64, uint64, uint64, uint64) { return 0, 0, 0, 0 }
+
+func (f *fakeHosts) MediaRefusals(participant, model string) uint64 {
+	return f.mediaRefusals[participant+"|"+model]
+}
 
 type fakeHostWindows struct{ hosts *fakeHosts }
 

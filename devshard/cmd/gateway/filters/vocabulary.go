@@ -57,6 +57,14 @@ const (
 	InputTokensMediaEstimate    = tokensource.MediaEstimate
 )
 
+// vLLM's words for a build that takes no images or no videos, verbatim; "vision_chunk" is both. See README.md, "Capability errors".
+var mediaUnsupportedPhrases = []string{
+	"At most 0 image(s) may be provided in one prompt",
+	"At most 0 video(s) may be provided in one prompt",
+	"At most 0 vision_chunk(s) may be provided in one prompt",
+	" is not a multimodal model",
+}
+
 // PresetName names a built-in filter preset an operator binds a model to. See README.md, "Model profiles".
 type PresetName string
 

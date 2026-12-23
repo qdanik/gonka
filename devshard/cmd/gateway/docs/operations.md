@@ -134,6 +134,7 @@ These are the model's filters under shorter names, one stored setting: a change 
 
 - the model reads that kind of file, and its hosts run vLLM 0.28.0 or later. On an older one an image that came with a refused request fails when it is sent again (CVE-2026-105753), and the gateway cannot prevent that;
 - its hosts run devshard v6.2.0 or later. On an older build the executor signs no finish for a file its ML node refuses, so an honest host is charged a miss for a client's unreadable picture ([`docs/race.md`](./race.md), "Error misses");
+- its hosts take the kind at all. A host that answers it takes none is passed over for another, and the client gets its 400 only when every host asked said the same; `media_refusals` in `/v1/admin/hosts` counts those answers per host;
 - one real request is answered, and the validation verdicts on it are clean;
 - the model tells pictures apart: [`modalities/evals/images`](../modalities/evals/images/README.md) asks a live gateway's model whether statements about a golden set of pictures are true, false or undecidable, and scores it.
 
@@ -816,7 +817,7 @@ An escrow row in `GET /v1/admin/state` and `GET /v1/admin/devshards` carries, be
 | --- | --- |
 | `ejected`, `degraded`, `inflight`, `decode_seconds_per_token` | the performance tracker: whether routing withholds this host, whether it would without the pool-wide cap, and how fast it decodes |
 | `input_window_tokens`, `output_window_tokens`, `inflight_input_tokens`, `inflight_output_tokens`, `cutoff`, `backoff_count`, `available` | the participant limiter: the size of each congestion window, what is in flight against it, the cut-off's state, how deep its backoff has gone, and whether the host would be admitted right now |
-| `context_limit`, `version_refusals`, `tool_refusals`, `context_refusals` | what this host's build refused |
+| `context_limit`, `version_refusals`, `tool_refusals`, `context_refusals`, `media_refusals` | what this host's build refused |
 | `suspicious` | whether an operator pinned it |
 
 `backoff_count` is the answer to "was this host cut off once or eleven times": it is what makes the next cut-off a minute long instead of five seconds. `degraded` beside a false `ejected` means the pool-wide cap is withholding the withholding, because too many of that model's hosts are failing at once.

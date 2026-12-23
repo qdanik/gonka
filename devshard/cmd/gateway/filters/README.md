@@ -276,7 +276,7 @@ Each constraint pairs with its own validator in a map, so a new constraint field
 
 ### `chat_template_kwargs`
 
-Forbidden keys are rejected before the object bounds run. They are the ones that override `apply_hf_chat_template`'s positional arguments instead of becoming template variables: `chat_template` (CVE-2025-61620, arbitrary Jinja template), `tokenize` (CVE-2025-62426, stalls the request handler), plus `tools`, `documents`, `conversation`, `continue_final_message`, `padding`, `truncation`, `max_length`, `return_tensors`, `return_dict`, `return_assistant_tokens_mask` and `tokenizer_kwargs`. vLLM 0.25.1 and 0.30 both tokenize inside the template call when `return_assistant_tokens_mask` is set, whatever `tokenize` says, and from 0.15.0 to before 0.35.0 nothing on the host bounds `padding` with `max_length`, so 180 bytes run its server out of memory (GHSA-6gwm-4grm-wq99). `add_generation_prompt` is not banned.
+Forbidden keys are rejected before the object bounds run. They are the ones that override `apply_hf_chat_template`'s positional arguments instead of becoming template variables: `chat_template` (CVE-2025-61620, arbitrary Jinja template), `tokenize` (CVE-2025-62426, stalls the request handler), plus `tools`, `documents`, `conversation`, `continue_final_message`, `padding`, `truncation`, `max_length`, `return_tensors`, `return_dict`, `return_assistant_tokens_mask` and `tokenizer_kwargs`. vLLM 0.25.1 and 0.30 both tokenize inside the template call when `return_assistant_tokens_mask` is set, whatever `tokenize` says, and from 0.15.0 to before 0.35.0 nothing on the host bounds `padding` with `max_length`, so 180 bytes run its server out of memory (GHSA-6gwm-4grm-wq99); `tokenizer_kwargs` hands the same tokenizer call the same options. `add_generation_prompt` is not banned.
 
 ## Message hygiene
 
@@ -375,7 +375,7 @@ Reading the choices is what the answer costs: the walk is about 1.6 times the pr
 
 ### Capability errors
 
-`CapabilityLimits` parses vLLM's context-window refusal for the host's limit and the tokens the request needed, and `ToolChoiceUnsupportedMessage` is the tool-choice refusal verbatim. These phrases are matched here and nowhere else.
+`CapabilityLimits` parses vLLM's context-window refusal for the host's limit and the tokens the request needed, and `ToolChoiceUnsupportedMessage` is the tool-choice refusal verbatim. `MediaUnsupported` reads a build that takes no images or no videos: `At most 0 image(s) may be provided in one prompt.` from `vllm/multimodal/processing/context.py`, where a model that reads both kinds as one says `vision_chunk(s)` (`vllm/entrypoints/chat_utils.py`), and `{model} is not a multimodal model` from `vllm/multimodal/registry.py`, the same in vLLM 0.25.1 and 0.28.0. A limit above 0 counts the request's own files, and a file that is broken or too large is the request's fault too, so neither is read as one. These phrases are matched here and nowhere else.
 
 A prompt with media is measured only after its files are read, by `v1/engine/input_processor.py`: `The decoder prompt (length {input}) is longer than the maximum model length of {limit}`, or `… plus the number of requested output tokens (at least 1) is longer than …`. Both read as the same refusal, over text alone too, so neither claims a miss.
 

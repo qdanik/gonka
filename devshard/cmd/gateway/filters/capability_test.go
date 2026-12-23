@@ -131,7 +131,7 @@ func TestCapabilityLimitsIgnoresAPhraseWithoutDigits(t *testing.T) {
 }
 
 // Test flow:
-//  1. Build an error body for each case's capability-refusal message via `errorBody`, varying the phrasing between a shortening-lowercase message, a message whose digits end it, and the tool-choice-unsupported message.
+//  1. Build an error body for each case's capability-refusal message via `errorBody`, varying the phrasing between a shortening-lowercase message, a message whose digits end it, the tool-choice-unsupported message, and a refusal of images and of videos.
 //  2. Assert CacheRefusal reports the 400 response as not cacheable.
 //  3. Assert HasNonCacheableError reports the body as a non-cacheable error.
 func TestContextRefusalStaysOutOfTheCacheHoweverItIsSpelled(t *testing.T) {
@@ -143,6 +143,8 @@ func TestContextRefusalStaysOutOfTheCacheHoweverItIsSpelled(t *testing.T) {
 		{name: "shortening_lowercase", message: kelvinSign + " Maximum context length is 8192 tokens"},
 		{name: "digits_end_the_message", message: "This model's maximum context length is 8192"},
 		{name: "tool_choice", message: ToolChoiceUnsupportedMessage},
+		{name: "no_images", message: "At most 0 image(s) may be provided in one prompt."},
+		{name: "no_videos", message: "At most 0 video(s) may be provided in one prompt."},
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {

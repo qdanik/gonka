@@ -365,6 +365,7 @@ type stubPerf struct {
 	ejected      map[string]bool
 	degraded     map[string]bool
 	toolCalls    []string
+	mediaCalls   []string
 	versionCalls []string
 	limits       []contextLimitCall
 	observed     map[string]time.Duration
@@ -443,6 +444,12 @@ func (p *stubPerf) RecordToolUnsupported(participant, model string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.toolCalls = append(p.toolCalls, participant)
+}
+
+func (p *stubPerf) RecordMediaUnsupported(participant, model string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.mediaCalls = append(p.mediaCalls, participant)
 }
 
 func (p *stubPerf) counts() (int, int) {

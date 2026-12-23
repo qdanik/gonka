@@ -12,9 +12,9 @@ import (
 
 // Test flow:
 //  1. Build the host capability lookup the nonce ledger reads, over a real host tracker.
-//  2. Record two output overruns for one participant and model on the tracker.
-//  3. Assert the capability the ledger reads for that participant and model carries both overruns.
-func TestTheLedgersHostCapabilityCarriesTheTrackersOutputOverruns(t *testing.T) {
+//  2. Record two output overruns and one refusal of media for one participant and model on the tracker.
+//  3. Assert the capability the ledger reads for that participant and model carries both overruns, the refusal and its verdict.
+func TestTheLedgersHostCapabilityCarriesTheTrackersOverrunsAndMediaRefusals(t *testing.T) {
 	configuration := config.Defaults()
 	hosts := perf.NewTracker(config.NewHolder(&configuration), fixedClock)
 	participants := limits.NewParticipantLimiter(limits.ParticipantConfigFromLimits(configuration.Limits), fixedClock)
@@ -22,9 +22,14 @@ func TestTheLedgersHostCapabilityCarriesTheTrackersOutputOverruns(t *testing.T) 
 
 	hosts.RecordOutputOverrun("validator-a", "model-a")
 	hosts.RecordOutputOverrun("validator-a", "model-a")
+	hosts.RecordMediaUnsupported("validator-a", "model-a")
 
-	if got := lookup("validator-a", "model-a").OutputOverruns; got != 2 {
-		t.Fatalf("capability output overruns = %d, want 2", got)
+	capability := lookup("validator-a", "model-a")
+	if capability.OutputOverruns != 2 {
+		t.Fatalf("capability output overruns = %d, want 2", capability.OutputOverruns)
+	}
+	if !capability.MediaUnsupported || capability.MediaRefusals != 1 {
+		t.Fatalf("capability = %+v, want one refusal of media and its verdict", capability)
 	}
 }
 
