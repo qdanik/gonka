@@ -9,24 +9,16 @@ import (
 	"strings"
 )
 
-// How a media part's URL is written. See README.md, "Parts".
 const (
-	dataURLScheme       = "data:"
-	dataURLBase64Marker = ";base64,"
-	base64LineBreaks    = "\r\n"
-	mediaTypeSeparator  = ", "
+	base64LineBreaks   = "\r\n"
+	mediaTypeSeparator = ", "
 )
 
 var (
 	errNotBase64 = errors.New("is not valid base64")
 
-	imageDetails = map[string]struct{}{"auto": {}, "low": {}, "high": {}}
-
-	imageFiles = fileKind{
-		supported: "PNG, JPEG, WebP or GIF", check: checkImageFile,
-		mediaTypes: []string{"image/png", "image/jpeg", "image/jpg", "image/webp", "image/gif"},
-	}
-	videoFiles = fileKind{supported: "MP4 or WebM", check: checkVideoFile, mediaTypes: []string{"video/mp4", "video/webm"}}
+	imageFiles = fileKind{supported: "PNG, JPEG, WebP or GIF", check: checkImageFile, mediaTypes: imageMediaTypes}
+	videoFiles = fileKind{supported: "MP4 or WebM", check: checkVideoFile, mediaTypes: videoMediaTypes}
 )
 
 // Part is a checked image or video content part, rebuilt from its known fields alone.
@@ -38,8 +30,8 @@ type fileKind struct {
 	check      func(file []byte) (pixels int, err error)
 }
 
-// MentionedIn reports a raw request body that seems to carry a file, for a caller that must not keep one.
-func MentionedIn(body []byte) bool {
+// MentionsMedia reports a raw request body that seems to carry a file, for a caller that must not keep one.
+func MentionsMedia(body []byte) bool {
 	return slices.ContainsFunc([]string{partTypeImage, partTypeVideo, dataURLBase64Marker}, func(marker string) bool {
 		return bytes.Contains(body, []byte(marker))
 	})

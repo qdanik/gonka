@@ -130,14 +130,10 @@ func (r *Runner) run(probe sentProbe) {
 		return
 	}
 	releaseVote := r.holdForVote(probe)
-	r.report(result)
-	go r.vote(lifetime, result, probe.session, probe.params, answered, releaseVote)
-}
-
-func (r *Runner) vote(lifetime context.Context, failed Result, session registry.EscrowSession, params user.InferenceParams, answered bool, releaseVote func()) {
 	defer releaseVote()
-	r.binding.Voter.Settle(lifetime, failed.Escrow, failed.Model, params, failed.Nonce, answered)
-	session.ArmQuietSettle()
+	r.report(result)
+	r.binding.Voter.Settle(lifetime, probe.request.Assignment.Escrow, probe.request.Model, probe.params, probe.prepared.Nonce(), answered)
+	probe.session.ArmQuietSettle()
 }
 
 func (r *Runner) holdForVote(probe sentProbe) func() {

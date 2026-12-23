@@ -8,7 +8,7 @@ A client asks for a video, a host generates it over minutes, and the client fetc
 | `service.go` | `Service`: taking an order, the limit per host, restart, shutdown, deletion |
 | `make.go` | one video from its nonce to its end |
 | `hosts.go` | `Hosts`: a host's own video API, called as the escrow's owner |
-| `vocabulary.go` | the name of a host's record in its answer to a nonce |
+| `vocabulary.go` | the names of a host's record in its answer to a nonce and of its video API's paths and header |
 
 The routes are in [`api/videos.go`](../api/videos.go), the records in [`store/videos.go`](../store/videos.go), and the statuses and failure reasons a client reads in [`store/vocabulary.go`](../store/vocabulary.go). How to turn video generation on: [`docs/operations.md`](../docs/operations.md), "Video generation".
 
@@ -30,7 +30,7 @@ The routes are in [`api/videos.go`](../api/videos.go), the records in [`store/vi
 
 These are the host's own bounds. A model takes less than that: when its node refuses a value, the video fails as `request_refused` with the host's words and costs nothing.
 
-**The price** is `width × height × fps × seconds / 1024` tokens, rounded up, at the price per token the escrow was created with. 1280 × 720 for 4 seconds at 24 fps is 86 400 tokens. The host counts the same way, and `max_tokens` in the nonce carries the number, so the escrow reserves the price before the work starts and one more token for each byte of the request, which the finish gives back. A video that was not made costs nothing.
+**The price** is `width × height × fps × seconds / 1024` tokens, rounded up, at the price per token the escrow was created with. 1280 × 720 for 4 seconds at 24 fps is 86 400 tokens. The host counts the same way, and `max_tokens` in the nonce carries the number, so the escrow reserves the price before the work starts and one more token for each byte of the request, which the finish gives back. A video that was not made costs nothing, except when the gateway restarts before a host has acknowledged the order, or the escrow closes before the order is sent: that nonce is paid in full.
 
 ## How a video is made
 
@@ -53,7 +53,7 @@ These are the host's own bounds. A model takes less than that: when its node ref
 
 The limit is per host and not per caller, so one caller can take every place there is.
 
-**What a video stays out of.** It books no tokens in its host's congestion windows (`RequestProfile.OutsideWindows`), so one video leaves room for the next and for chats; a host that is cut off, or full of chats, is still passed over. Its result reaches neither the congestion windows nor the host-health tracker, no failure quarantines a host, and nothing of it is cached. The nonce ledger files it under the terminal `video`, which the per-host findings leave out, and counts it in `generated_videos` or `failed_videos` ([`docs/accounting.md`](../docs/accounting.md), "Images and video").
+**What a video stays out of.** It takes no slot of the gateway's token limiter and books no tokens in its host's congestion windows (`RequestProfile.OutsideWindows`), so one video leaves room for the next and for chats; a host that is cut off, or full of chats, is still passed over. Its result reaches neither the congestion windows nor the host-health tracker, no failure quarantines a host, and nothing of it is cached. The nonce ledger files it under the terminal `video`, which the per-host findings leave out, and counts it in `generated_videos` or `failed_videos` ([`docs/accounting.md`](../docs/accounting.md), "Images and video").
 
 ## Restart
 

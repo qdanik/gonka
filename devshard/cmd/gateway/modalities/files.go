@@ -10,10 +10,10 @@ import (
 
 // What a picture costs, what it must weigh and how far its sides may differ. See README.md, "Tokens" and "Files".
 const (
-	pixelsPerToken       = 28 * 28
-	maximumPixelsPerByte = pixelsPerToken
-	maximumAspectRatio   = 200
-	noPixels             = 0
+	pixelsPerToken   = 28 * 28
+	maxPixelsPerByte = pixelsPerToken
+	maxAspectRatio   = 200
+	noPixels         = 0
 )
 
 var (
@@ -48,13 +48,13 @@ func checkImageFile(file []byte) (pixels int, err error) {
 }
 
 func checkImageSize(width, height, fileBytes int) error {
-	if height > MaxPixels/width || max(width, height) > maximumAspectRatio*min(width, height) {
+	if height > MaxPixels/width || max(width, height) > maxAspectRatio*min(width, height) {
 		return fmt.Errorf("is a %dx%d picture; it may have at most %d pixels and one side at most %d times the other",
-			width, height, MaxPixels, maximumAspectRatio)
+			width, height, MaxPixels, maxAspectRatio)
 	}
-	if width*height/maximumPixelsPerByte > fileBytes {
+	if width*height/maxPixelsPerByte > fileBytes {
 		return fmt.Errorf("is a %dx%d picture in %d bytes; a picture may have at most %d pixels for each byte of its file, so send a smaller one",
-			width, height, fileBytes, maximumPixelsPerByte)
+			width, height, fileBytes, maxPixelsPerByte)
 	}
 	return nil
 }

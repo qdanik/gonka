@@ -54,8 +54,8 @@ func TestInputNamesWhatTheSwitchesAllow(t *testing.T) {
 		{Allow, Allow, []string{"text", "image", "video"}},
 	} {
 		settings := Settings{Images: ImageSettings{Policy: testCase.images}, Videos: VideoSettings{Policy: testCase.videos}}
-		if got := settings.Input(); !slices.Equal(got, testCase.want) || settings.AllowAny() != (len(testCase.want) > 1) {
-			t.Errorf("images %s, videos %s: Input() = %v, AllowAny() = %t; want %v", testCase.images, testCase.videos, got, settings.AllowAny(), testCase.want)
+		if got := settings.Input(); !slices.Equal(got, testCase.want) || settings.AllowsAny() != (len(testCase.want) > 1) {
+			t.Errorf("images %s, videos %s: Input() = %v, AllowsAny() = %t; want %v", testCase.images, testCase.videos, got, settings.AllowsAny(), testCase.want)
 		}
 	}
 }

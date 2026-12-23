@@ -89,8 +89,8 @@ func rulesOutRetry(attempt AttemptOutcome, modelContextLength, estimatedTokens u
 	return answersForEveryHost(attempt) && !CapabilityOf(attempt).servableElsewhere(modelContextLength, estimatedTokens)
 }
 
-func estimateAgainstRefusal(source filters.InputTokensSource, inputTokens, outputTokens uint64) uint64 {
-	if source.CountsMedia() {
+func estimateAgainstRefusal(carriesMedia bool, inputTokens, outputTokens uint64) uint64 {
+	if carriesMedia {
 		return noTokenEstimate
 	}
 	return inputTokens + outputTokens

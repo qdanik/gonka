@@ -202,7 +202,7 @@ These keys are fixed: an escrow is `id` in `/v1/status`, `/v1/admin/state` and t
 
 `admit` passes a deterministic stride of what it sees rather than a random sample.
 
-A body that mentions a file (`modalities.MentionedIn`: a media part type, or a base64 `data:` URL) is left out, and the capture says `"body_omitted": "media"` instead: a user's picture is never written to disk, and a few hundred of them would fill the directory. The check reads the raw bytes, because a rejected body may not even parse; a text that only quotes such a part loses its body too.
+A body that mentions a file (`modalities.MentionsMedia`: a media part type, or a base64 `data:` URL) is left out, and the capture says `"body_omitted": "media"` instead: a user's picture is never written to disk, and a few hundred of them would fill the directory. The check reads the raw bytes, because a rejected body may not even parse; a text that only quotes such a part loses its body too.
 
 The sink's two failure counters mean different things. `refused` only ever grows: nothing deletes capture files, so once the directory reaches its cap the sink is off until an operator empties it, and this count is the only signal that has happened. `failed` is the other way capture goes dark — an unwritable or full directory — and is counted apart because it needs an operator, not a cleanup.
 

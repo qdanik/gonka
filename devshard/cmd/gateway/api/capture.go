@@ -129,7 +129,7 @@ func (c *requestCapture) record(kind string, r *http.Request, requestID, model s
 		Stream:     stream,
 	}
 	switch {
-	case modalities.MentionedIn(body):
+	case modalities.MentionsMedia(body):
 		record.BodyOmitted = captureOmittedMedia
 	case stdjson.Valid(body):
 		record.Body = json.RawMessage(body)

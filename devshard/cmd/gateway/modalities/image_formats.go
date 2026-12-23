@@ -32,8 +32,8 @@ const (
 	jpegHuffmanTables   = 0xc4
 	jpegExtension       = 0xc8
 	jpegArithmeticTable = 0xcc
-	jpegFirstBare       = 0xd0
-	jpegLastBare        = 0xd9
+	jpegFirstStandalone = 0xd0
+	jpegLastStandalone  = 0xd9
 	jpegTemporary       = 0x01
 	jpegStuffedByte     = 0x00
 	jpegNoFrames        = 0
@@ -128,7 +128,7 @@ func jpegFramesBeforeScan(segments []byte) (frames int, scans []byte) {
 			continue
 		case marker == jpegScanMarker:
 			return frames, segments
-		case marker == jpegStuffedByte || marker == jpegTemporary || marker >= jpegFirstBare && marker <= jpegLastBare:
+		case marker == jpegStuffedByte || marker == jpegTemporary || marker >= jpegFirstStandalone && marker <= jpegLastStandalone:
 			segments = segments[jpegMarkerBytes:]
 			continue
 		case marker >= jpegFirstFrame && marker <= jpegLastFrame && marker != jpegHuffmanTables && marker != jpegExtension && marker != jpegArithmeticTable:

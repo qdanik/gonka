@@ -26,8 +26,7 @@ const (
 	maxHostAnswerBytes = 64 << 10
 	maxProgress        = 100
 
-	stateSuffix   = ""
-	contentSuffix = "/content"
+	stateSuffix = ""
 
 	wholeFile      = ""
 	rangeSeparator = ","
@@ -153,8 +152,8 @@ func (h *Hosts) Delete(ctx context.Context, video store.VideoRecord) error {
 }
 
 func (h *Hosts) call(ctx context.Context, method string, video store.VideoRecord, suffix, byteRange string) (*http.Response, error) {
-	path := "/videos/" + strconv.FormatUint(video.Nonce, 10) + suffix
-	request, err := http.NewRequestWithContext(ctx, method, video.HostURL+"/sessions/"+video.EscrowID+path, nil)
+	path := videosPath + strconv.FormatUint(video.Nonce, 10) + suffix
+	request, err := http.NewRequestWithContext(ctx, method, video.HostURL+sessionsPath+video.EscrowID+path, nil)
 	if err != nil {
 		return nil, fmt.Errorf("asking the host for a video: %w", err)
 	}
@@ -168,7 +167,7 @@ func (h *Hosts) call(ctx context.Context, method string, video store.VideoRecord
 		return nil, fmt.Errorf("signing a video request: %w", err)
 	}
 	if byteRange != wholeFile {
-		request.Header.Set("Range", byteRange)
+		request.Header.Set(rangeHeader, byteRange)
 	}
 	request.Header.Set(transport.HeaderSignature, hex.EncodeToString(signature))
 	request.Header.Set(transport.HeaderTimestamp, strconv.FormatInt(signedAt, 10))

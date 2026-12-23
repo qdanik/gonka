@@ -253,7 +253,7 @@ func combineTextContentParts(parts []any) (string, error) {
 	if len(texts) == 0 {
 		return "", nil
 	}
-	return strings.Join(texts, textPartSeparator), nil
+	return strings.Join(texts, "\n"), nil
 }
 
 // isEmptyContent reports a blank string or an empty parts array; nil means "missing" rather than "empty".

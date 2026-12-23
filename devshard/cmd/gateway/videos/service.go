@@ -43,7 +43,6 @@ type Picker interface {
 
 // Escrows is the live escrow set; *registry.Registry satisfies it.
 type Escrows interface {
-	Candidates(model string) []scheduler.Escrow
 	AcquireCommitted(escrowID string) (registry.EscrowSession, func(), bool)
 	HoldForVote(escrowID string) (registry.EscrowSession, func(), bool)
 }

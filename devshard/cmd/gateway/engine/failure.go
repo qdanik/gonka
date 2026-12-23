@@ -94,7 +94,7 @@ func (o RaceOutcome) hostError() *HostApplicationError {
 }
 
 func (o RaceOutcome) refusedByAShorterHost(attempt AttemptOutcome) bool {
-	return CapabilityOf(attempt).servableElsewhere(o.ModelContextLength, estimateAgainstRefusal(o.InputTokensSource, o.InputTokensFromBytes, o.OutputTokens))
+	return CapabilityOf(attempt).servableElsewhere(o.ModelContextLength, estimateAgainstRefusal(!o.Media.IsEmpty(), o.InputTokensFromBytes, o.OutputTokens))
 }
 
 // longestShorterHostRefusal names the most any host offered, and only once every host refused: a host that failed otherwise may have run the whole length.

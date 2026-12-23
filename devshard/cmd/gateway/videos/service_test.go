@@ -68,20 +68,6 @@ func (f fakeSession) SnapshotStateNoInferences() types.EscrowState {
 	return types.EscrowState{Config: types.SessionConfig{ExecutionTimeout: int64(executionTimeout / time.Second), RefusalTimeout: int64(refusalTimeout / time.Second)}}
 }
 
-type fakeGroup struct{ hosts []string }
-
-func (g fakeGroup) Advance(func(scheduler.HostBinding) scheduler.NonceIntent) (scheduler.Prepared, error) {
-	return nil, nil
-}
-func (g fakeGroup) ParticipantKeys() []string   { return g.hosts }
-func (g fakeGroup) SlotParticipants() []string  { return g.hosts }
-func (g fakeGroup) GroupSize() int              { return len(g.hosts) }
-func (g fakeGroup) LatestNonce() uint64         { return 0 }
-func (g fakeGroup) Balance() uint64             { return 0 }
-func (g fakeGroup) TokenPrice() uint64          { return 0 }
-func (g fakeGroup) FeePerNonce() uint64         { return 0 }
-func (g fakeGroup) ChatBudgetSpent(string) bool { return false }
-
 // world is every neighbour of the service: the scheduler, the escrows, the store, the hosts and the ledger.
 type world struct {
 	mu       sync.Mutex
@@ -125,10 +111,6 @@ func (w *world) releaseSlot() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.slots--
-}
-
-func (w *world) Candidates(string) []scheduler.Escrow {
-	return []scheduler.Escrow{{ID: videoEscrow, Model: videoModel, Session: fakeGroup{w.hosts}}}
 }
 
 func (w *world) AcquireCommitted(string) (registry.EscrowSession, func(), bool) {
