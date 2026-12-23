@@ -289,6 +289,7 @@ type Session struct {
 	// that want a per-host (not per-slot) list.
 	participantKeys []string
 	clients         []HostClient
+	highestEnvelope map[string]uint64 // validator address -> highest envelope height reported
 	nonce           uint64
 	diffs           []types.Diff        // append-only log
 	hostSyncNonce   map[int]uint64      // hostIdx -> last nonce sent
@@ -614,6 +615,7 @@ func NewSession(
 		participantKeys:  make([]string, len(group)),
 		clients:          clients,
 		hostSyncNonce:    make(map[int]uint64),
+		highestEnvelope:  make(map[string]uint64),
 		catchingUp:       make([]atomic.Int32, len(group)),
 		pendingTxKeys:    make(map[string]struct{}),
 		appliedTxKeys:    make(map[string]struct{}),
@@ -1224,6 +1226,7 @@ func (s *Session) processResponseWithSyncCap(hostIdx int, resp *host.HostRespons
 
 	s.noteContactLocked(hostIdx, s.nowLocked())
 	s.noteOverlapLocked(resp)
+	s.noteEnvelopeLocked(hostIdx, resp)
 
 	// Update sync nonce -- only advance, never regress. A cursor move can
 	// make a prefix useless to every host; drop it before the next copy.
@@ -1989,6 +1992,7 @@ func (s *Session) confirmStartOnReceipt(hostIdx int, inferenceNonce uint64, resp
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.advanceCursorOnReceiptLocked(hostIdx, resp)
+	s.noteEnvelopeLocked(hostIdx, resp)
 	if len(resp.Receipt) == 0 {
 		return
 	}
@@ -2856,10 +2860,9 @@ const recoveryHostIdx = -1
 
 // addPendingFromHostLocked queues a mempool/receipt tx from one host response
 // or timeout-recovery copy. User/sequencer types are dropped. Finish must be
-// signed by the assigned executor of a live inference. A host-signed raise
-// that does not match this hop's response-leg envelope is dropped (spec §14
-// rule 2). In-process, recovery, and omit-section hops leave HasEnvelope unset
-// and skip the envelope check.
+// signed by the assigned executor of a live inference.
+//
+// A host-signed raise that heightsync.FilterHostRaises finds unbacked is dropped (spec §14 rule 2). In-process, recovery, and omit-section hops leave HasEnvelope unset and skip the envelope check.
 func (s *Session) addPendingFromHostLocked(hostIdx int, resp *host.HostResponse, tx *types.DevshardTx) {
 	if tx == nil {
 		return
@@ -2901,11 +2904,12 @@ func (s *Session) addPendingFromHostLocked(hostIdx int, resp *host.HostResponse,
 	if resp != nil && resp.HasEnvelope {
 		floor, _, _ := s.sm.HeightSyncFloorAsOf(s.nonce + 1)
 		stamp, _, _ := heightsync.RefStamp(tx)
-		kept, n := heightsync.FilterHostRaises(floor, resp.EnvelopeHeight, true, s.ownSlotsLocked(hostIdx), []*types.DevshardTx{tx})
+		backing := s.raiseBackingLocked(hostIdx, resp, tx)
+		kept, n := heightsync.FilterHostRaises(floor, backing, true, s.ownSlotsLocked(hostIdx), []*types.DevshardTx{tx})
 		if n > 0 {
-			logging.Warn("omitted host-signed raise: stamp does not match response envelope",
+			logging.Warn("omitted host-signed raise: stamp is not backed by a reported envelope",
 				"subsystem", "heightsync", "escrow", s.escrowID, "host_idx", hostIdx,
-				"floor", floor, "envelope", resp.EnvelopeHeight, "stamp", stamp)
+				"floor", floor, "envelope", backing, "stamp", stamp)
 			return
 		}
 		if len(kept) == 0 {
