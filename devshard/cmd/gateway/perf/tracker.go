@@ -278,7 +278,7 @@ func (t *Tracker) RecordToolUnsupported(participant, model string) {
 	}
 }
 
-// RecordMediaUnsupported counts a host's refusal of images or videos on this model.
+// RecordMediaUnsupported counts a host's refusal of images, videos or audio on this model.
 func (t *Tracker) RecordMediaUnsupported(participant, model string) {
 	if t.capability.recordMediaUnsupported(participant, model) && t.narrator != nil {
 		t.narrator.HostMediaUnsupported(participant, model)
@@ -375,7 +375,7 @@ func (t *Tracker) Capability(participant, model string) (contextLimit, versionRe
 	return t.capability.capability(participant, model)
 }
 
-// MediaRefusals returns how many times the host refused images or videos on this model.
+// MediaRefusals returns how many times the host refused images, videos or audio on this model.
 func (t *Tracker) MediaRefusals(participant, model string) uint64 {
 	return t.capability.refusedMedia(participant, model)
 }

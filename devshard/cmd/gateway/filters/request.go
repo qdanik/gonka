@@ -41,7 +41,7 @@ func (result Result) EstimatedInputTokens() uint64 {
 
 // EstimatedTextTokens is the part of EstimatedInputTokens read from the bytes of everything but the media.
 func (result Result) EstimatedTextTokens() uint64 {
-	return EstimatedPromptTokens(len(result.Body) - result.Media.URLBytes)
+	return EstimatedPromptTokens(len(result.Body) - result.Media.EncodedBytes)
 }
 
 // EstimatedMediaTokens is the part of EstimatedInputTokens that stands for media, modalities.NoTokens without any.

@@ -47,7 +47,11 @@ var (
 	}
 )
 
-const quotedDataURL = `"data:`
+const (
+	quotedData    = `"data`
+	quotedDataURL = quotedData + `:`
+	quotedDataKey = quotedData + `"`
+)
 
 // InputTokensSource names where the gateway's count of a request's prompt tokens came from.
 type InputTokensSource = tokensource.Source
@@ -59,10 +63,11 @@ const (
 	InputTokensMediaEstimate    = tokensource.MediaEstimate
 )
 
-// vLLM's words for a build that takes no images or no videos, verbatim; "vision_chunk" is both. See README.md, "Capability errors".
+// vLLM's words for a build that takes no images, no videos or no audio, verbatim; "vision_chunk" is images and videos. See README.md, "Capability errors".
 var mediaUnsupportedPhrases = []string{
 	"At most 0 image(s) may be provided in one prompt",
 	"At most 0 video(s) may be provided in one prompt",
+	"At most 0 audio(s) may be provided in one prompt",
 	"At most 0 vision_chunk(s) may be provided in one prompt",
 	" is not a multimodal model",
 }

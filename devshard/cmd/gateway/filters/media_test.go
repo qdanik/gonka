@@ -44,6 +44,20 @@ func mediaKnobs(images, videos modalities.Policy) FilterKnobs {
 	return FilterKnobs{Images: &images, Videos: &videos}
 }
 
+func knobsOfEveryKind(policy modalities.Policy) FilterKnobs {
+	knobs := mediaKnobs(policy, policy)
+	knobs.Audio = &policy
+	return knobs
+}
+
+func wavSample(samples string) string {
+	return "RIFF\xff\xff\xff\xffWAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x80\x3e\x00\x00\x00\x7d\x00\x00\x02\x00\x10\x00data\xff\xff\xff\xff" + samples
+}
+
+func audioPartJSON(file string) string {
+	return audioPart(base64.StdEncoding.EncodeToString([]byte(file)))
+}
+
 func normalizeMessagesWithKnobs(t *testing.T, knobs FilterKnobs, messages string) (Result, error) {
 	t.Helper()
 	profile := composeForTest(t, presetsTestQwenModel, ModelSetting{Filters: knobs})
@@ -74,6 +88,32 @@ func TestMediaPartsFollowTheirOwnSwitch(t *testing.T) {
 					t.Errorf("images %s, videos %s: %s error = %v, want a 400 naming it", images, videos, partType, err)
 				}
 			}
+		}
+	}
+}
+
+// Test flow:
+//  1. Send an audio part to a model that takes audio alone, to one that takes everything else, and in the messages of the other roles.
+//  2. Assert only the user's part under its own switch passes, and every other is a 400 naming the part type.
+//  3. Assert an audio_url part is refused with every switch on.
+func TestAudioFollowsItsOwnSwitch(t *testing.T) {
+	audio, allow, reject := audioPartJSON(wavSample("samples!")), modalities.Allow, modalities.Reject
+	audioAlone, allButAudio := FilterKnobs{Audio: &allow}, knobsOfEveryKind(allow)
+	allButAudio.Audio = &reject
+	if result, err := normalizeMessagesWithKnobs(t, audioAlone, userContentJSON(audio)); err != nil || !modalities.CarriesFile(result.Body) {
+		t.Errorf("audio on: error = %v, body %s; want the clip in it", err, result.Body)
+	}
+	for name, testCase := range map[string]struct {
+		knobs         FilterKnobs
+		message, want string
+	}{
+		"audio off":         {allButAudio, userContentJSON(audio), `messages[0].content[0].type has unsupported value "input_audio"`},
+		"system message":    {audioAlone, `{"role":"system","content":[` + audio + `]}`, `messages[0].content[0].type has unsupported value "input_audio"`},
+		"assistant message": {audioAlone, `{"role":"assistant","content":[` + audio + `]}`, `messages[0].content[0].type has unsupported value "input_audio"`},
+		"audio by url":      {knobsOfEveryKind(allow), userContentJSON(`{"type":"audio_url","audio_url":{"url":"data:audio/wav;base64,UklG"}}`), `messages[0].content[0].type has unsupported value "audio_url"`},
+	} {
+		if _, err := normalizeMessagesWithKnobs(t, testCase.knobs, testCase.message); ErrorStatus(err, 0) != 400 || err.Error() != testCase.want {
+			t.Errorf("%s: error = %v, want a 400 %q", name, err, testCase.want)
 		}
 	}
 }
@@ -112,7 +152,7 @@ func TestMediaPartsKeepTheirOrderAndLoseUnknownFields(t *testing.T) {
 	if !strings.Contains(string(result.Body), want) {
 		t.Errorf("body = %s\nwant it to contain %s", result.Body, want)
 	}
-	if wantUsage := (modalities.Usage{Images: 1, Videos: 1, Pixels: 1, LargestImagePixels: 1, URLBytes: len(imageURL) + len(videoURL), ImageTokens: wantImageTokens, ImageAreaTokens: 1, VideoTokens: wantVideoTokens}); result.Media != wantUsage {
+	if wantUsage := (modalities.Usage{Images: 1, Videos: 1, Pixels: 1, LargestImagePixels: 1, EncodedBytes: len(imageURL) + len(videoURL), ImageTokens: wantImageTokens, ImageAreaTokens: 1, VideoTokens: wantVideoTokens}); result.Media != wantUsage {
 		t.Errorf("Media = %+v, want %+v", result.Media, wantUsage)
 	}
 }

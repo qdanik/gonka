@@ -22,6 +22,7 @@ import (
 
 const (
 	pictureBytes        = 4_000_000
+	audioBytes          = 6_000_000
 	mostAllocatedOfBody = 5.0
 	mostLiveOfBody      = 1.1
 )
@@ -57,27 +58,37 @@ func (m *messageTexts) Prompt(_ string, body []byte) (PromptText, bool) {
 	return nil, false
 }
 
+func randomBytes(count int) string {
+	random := make([]byte, count)
+	_, _ = rand.NewChaCha8([32]byte{1}).Read(random)
+	return string(random)
+}
+
 func pictureQuestion(t *testing.T) string {
 	t.Helper()
 	var file bytes.Buffer
 	require.NoError(t, png.Encode(&file, image.NewGray(image.Rect(0, 0, 224, 224))))
-	random := make([]byte, pictureBytes)
-	_, _ = rand.NewChaCha8([32]byte{1}).Read(random)
-	file.Write(random)
+	file.WriteString(randomBytes(pictureBytes))
 	return `{"model":"qwen","max_tokens":100,"messages":[{"role":"user","content":[{"type":"text","text":"what is it"},{"type":"image_url","image_url":{"url":"data:image/png;base64,` +
 		base64.StdEncoding.EncodeToString(file.Bytes()) + `"}}]}]}`
 }
 
 // Test flow:
-//  1. Send a question about a 4 MB picture twice, the first time to warm the gateway up, and measure where the race starts. The test runs alone, because the counters are the process's.
+//  1. Send a question about a 4 MB picture, or 6 MB of audio, twice, the first time to warm the gateway up, and measure where the race starts. The test runs alone, because the counters are the process's.
 //  2. Assert what the gateway allocated on the way and what stays alive after a forced collection, both as multiples of the body; neither depends on when the collector runs.
 //  3. Assert the race got the hash of the body it sends, and the context check the text of the question.
-func TestAPictureIsHeldOnceWhenItsRaceStarts(t *testing.T) {
+func TestAFileIsHeldOnceWhenItsRaceStarts(t *testing.T) {
+	for kind, body := range map[string]string{"images": pictureQuestion(t), "audio": audioChatBody(randomBytes(audioBytes))} {
+		t.Run(kind, func(t *testing.T) { fileIsHeldOnce(t, kind, body) })
+	}
+}
+
+func fileIsHeldOnce(t *testing.T, knob, body string) {
+	t.Helper()
 	live := newHarness(t, pinContextLength(1_000_000))
-	patchFilters(t, live, "qwen", `{"filters":{"images":"allow"}}`)
+	patchFilters(t, live, "qwen", `{"filters":{"`+knob+`":"allow"}}`)
 	texts, scale := &messageTexts{}, &weighingEngine{}
 	live.server.promptTokens, live.server.inference = texts, scale
-	body := pictureQuestion(t)
 
 	var before runtime.MemStats
 	for range 2 {

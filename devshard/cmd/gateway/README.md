@@ -19,7 +19,7 @@ The hard part is not proxying. It is that **every nonce costs the escrow money w
 | Package | What it owns |
 | --- | --- |
 | [`filters/`](./filters/) | the request and response boundary: parameter rules, model profiles, response folding and stripping |
-| [`modalities/`](./modalities/) | images and video: a model's switches and limits, the checks on each file, and the golden set that evaluates a model |
+| [`modalities/`](./modalities/) | images, video and audio: a model's switches and limits, the checks on each file, and the golden set that evaluates a model |
 | [`videos/`](./videos/) | videos a host generates: one nonce each, followed to the end, and the file handed over |
 | [`api/`](./api/) | HTTP: routes, auth, admission, cache, the client writer, error mapping, the admin surface |
 | [`scheduler/`](./scheduler/) | which escrow, which host, which nonce — and burning the nonces nobody can serve |

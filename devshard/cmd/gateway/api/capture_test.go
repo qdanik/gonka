@@ -92,18 +92,25 @@ func TestAFilterRejectedRequestIsCaptured(t *testing.T) {
 }
 
 // Test flow:
-//  1. Enable capture and send an image to a model that takes none, then turn images on and send it to hosts that all fail.
-//  2. Assert each request leaves a capture that names the failure and says its body was left out: a user's picture is never written to disk.
-func TestACaptureNeverHoldsAPicture(t *testing.T) {
+//  1. Enable capture and send an image, or audio, to a model that takes none, then turn the kind on and send it to hosts that all fail.
+//  2. Assert each request leaves a capture that names the failure and says its body was left out: a user's picture or voice is never written to disk.
+func TestACaptureNeverHoldsAPictureOrAudio(t *testing.T) {
+	for kind, body := range map[string]string{"images": imageChatBody(t, 0), "audio": audioChatBody("samples!")} {
+		t.Run(kind, func(t *testing.T) { captureLeavesTheBodyOut(t, kind, body) })
+	}
+}
+
+func captureLeavesTheBodyOut(t *testing.T, knob, body string) {
+	t.Helper()
 	live := newHarness(t, capturing())
 	live.inference.reply = ""
 	live.inference.err = engine.ErrStopped
 	send := func() {
-		live.request(t, http.MethodPost, "/v1/chat/completions", imageChatBody(t, 0), callerHeaders("caller-a"))
+		live.request(t, http.MethodPost, "/v1/chat/completions", body, callerHeaders("caller-a"))
 	}
 
 	send()
-	patchFilters(t, live, mediaChatModel, `{"filters":{"images":"allow"}}`)
+	patchFilters(t, live, mediaChatModel, `{"filters":{"`+knob+`":"allow"}}`)
 	send()
 
 	for _, kind := range []string{captureFilterRejected, captureAttemptsFailed} {
@@ -120,7 +127,7 @@ func TestACaptureNeverHoldsAPicture(t *testing.T) {
 		if err := json.Unmarshal(raw, &record); err != nil {
 			t.Fatalf("decoding capture: %v", err)
 		}
-		if len(record.Body) != 0 || record.BodyBase64 != "" || bytes.Contains(raw, []byte("base64,")) {
+		if len(record.Body) != 0 || record.BodyBase64 != "" || bytes.Contains(raw, []byte("base64,")) || bytes.Contains(raw, []byte("input_audio\":")) {
 			t.Errorf("%s: the capture holds the request body: %s", kind, raw)
 		}
 		if record.Error == "" || record.Model != mediaChatModel || record.BodyOmitted != captureOmittedMedia {

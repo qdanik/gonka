@@ -113,6 +113,7 @@ func mediaOf(outcome engine.RaceOutcome, attempt engine.AttemptOutcome) accounti
 		ImageRequests: requestsWith(carried.Images), Images: uint64(carried.Images),
 		ImagePixels: uint64(carried.Pixels), ImageTokens: carried.ImageTokens,
 		VideoRequests: requestsWith(carried.Videos), Videos: uint64(carried.Videos),
+		AudioRequests: requestsWith(carried.AudioClips), AudioClips: uint64(carried.AudioClips),
 	}
 }
 

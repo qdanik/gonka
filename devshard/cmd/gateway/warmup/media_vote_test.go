@@ -56,41 +56,47 @@ func roomIsFree(votes *engine.MediaVotes) bool {
 
 const (
 	picturePrompt = `{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,AAAA"}}]}]}`
+	audioPrompt   = `{"messages":[{"role":"user","content":[{"input_audio":{"data":"AAAA","format":"wav"},"type":"input_audio"}]}]}`
 	textPrompt    = `{"messages":[{"role":"user","content":"what does \"image_url\":{\"url\":\"data:image/png;base64,AAAA\"} mean"}]}`
 )
 
 // Test flow:
-//  1. Fill the room for media votes and settle a probe with a picture and a probe with text, both due.
+//  1. Fill the room for media votes and settle a probe with a picture, or with audio, and a probe with text, both due.
 //  2. Assert the text vote posts and the picture's vote waits.
 //  3. Free the room and assert the picture's vote posts holding it, and gives it back when it ends.
-func TestAProbeWithAPictureVotesInsideTheRoomForMedia(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		votes := engine.NewMediaVotes()
-		release, err := votes.Acquire(t.Context(), int(engine.MediaVoteRoom))
-		if err != nil {
-			t.Fatal(err)
-		}
-		picture, text := &promptPoster{finish: make(chan struct{})}, &promptPoster{finish: make(chan struct{})}
-		pictureVoted := picture.settleThrough(t.Context(), Voter{MediaVotes: votes}, picturePrompt)
-		textVoted := text.settleThrough(t.Context(), Voter{MediaVotes: votes}, textPrompt)
-		synctest.Wait()
-		if picture.posts != 0 || text.posts != 1 {
-			t.Fatalf("posts with a full room: picture %d, text %d, want 0 and 1", picture.posts, text.posts)
-		}
-		close(text.finish)
-		<-textVoted
+func TestAProbeWithAFileVotesInsideTheRoomForMedia(t *testing.T) {
+	for name, prompt := range map[string]string{"picture": picturePrompt, "audio": audioPrompt} {
+		t.Run(name, func(t *testing.T) { synctest.Test(t, func(t *testing.T) { probeVotesInsideTheRoom(t, prompt) }) })
+	}
+}
 
-		release()
-		synctest.Wait()
-		if picture.posts != 1 || roomIsFree(votes) {
-			t.Fatalf("picture posts = %d, room free = %t, want one post that holds room", picture.posts, roomIsFree(votes))
-		}
-		close(picture.finish)
-		<-pictureVoted
-		if !roomIsFree(votes) {
-			t.Fatal("the vote ended and kept its room")
-		}
-	})
+func probeVotesInsideTheRoom(t *testing.T, filePrompt string) {
+	t.Helper()
+	votes := engine.NewMediaVotes()
+	release, err := votes.Acquire(t.Context(), int(engine.MediaVoteRoom))
+	if err != nil {
+		t.Fatal(err)
+	}
+	picture, text := &promptPoster{finish: make(chan struct{})}, &promptPoster{finish: make(chan struct{})}
+	pictureVoted := picture.settleThrough(t.Context(), Voter{MediaVotes: votes}, filePrompt)
+	textVoted := text.settleThrough(t.Context(), Voter{MediaVotes: votes}, textPrompt)
+	synctest.Wait()
+	if picture.posts != 0 || text.posts != 1 {
+		t.Fatalf("posts with a full room: picture %d, text %d, want 0 and 1", picture.posts, text.posts)
+	}
+	close(text.finish)
+	<-textVoted
+
+	release()
+	synctest.Wait()
+	if picture.posts != 1 || roomIsFree(votes) {
+		t.Fatalf("picture posts = %d, room free = %t, want one post that holds room", picture.posts, roomIsFree(votes))
+	}
+	close(picture.finish)
+	<-pictureVoted
+	if !roomIsFree(votes) {
+		t.Fatal("the vote ended and kept its room")
+	}
 }
 
 // Test flow:

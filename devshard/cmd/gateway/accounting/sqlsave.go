@@ -36,8 +36,8 @@ const (
 		 VALUES (?, ?, ?)`
 	insertMedia = `INSERT INTO accounting_media
 		 (escrow_id, slot_id, image_requests, images, image_pixels, image_tokens, video_requests, videos,
-		  generated_videos, generated_video_seconds, failed_videos)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+		  audio_requests, audio_clips, generated_videos, generated_video_seconds, failed_videos)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 	insertCounter = `INSERT INTO accounting_counters
 		 (escrow_id, slot_id, disposition, ghost_reason, timeout_kind, timeout_action, timeout_reason,
 		  terminal, phase, slow_receipt, slow_chunk, clock_drifted, slow_decode, logprobs_decoded, count)
@@ -254,7 +254,7 @@ func writeEscrow(ctx context.Context, writers rowWriters, escrow EscrowSnapshot)
 		media := escrow.Media[slotID]
 		if _, err := writers.media.ExecContext(ctx,
 			identity, slotID, media.ImageRequests, media.Images, media.ImagePixels, media.ImageTokens,
-			media.VideoRequests, media.Videos, media.GeneratedVideos, media.GeneratedVideoSeconds, media.FailedVideos,
+			media.VideoRequests, media.Videos, media.AudioRequests, media.AudioClips, media.GeneratedVideos, media.GeneratedVideoSeconds, media.FailedVideos,
 		); err != nil {
 			return fmt.Errorf("writing media for slot %d of %s: %w", slotID, identity, err)
 		}

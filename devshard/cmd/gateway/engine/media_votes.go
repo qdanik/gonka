@@ -16,7 +16,7 @@ const (
 	MediaVoteRoom int64 = 3 * filters.MaxBodyBytes
 )
 
-// MediaVotes bounds the refusal votes that carry a picture or a video while they post, for every path that posts one.
+// MediaVotes bounds the refusal votes that carry a picture, a video or audio while they post, for every path that posts one.
 type MediaVotes struct {
 	room *semaphore.Weighted
 }

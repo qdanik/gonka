@@ -24,6 +24,7 @@ const (
 	mediaChatModel     = "qwen"
 	mediaContextLength = 20_000
 	wantImageTokens    = 66
+	wantAudioTokens    = 8192
 )
 
 func imageChatBody(t *testing.T, appendedBytes int) string {
@@ -36,6 +37,47 @@ func imageChatBody(t *testing.T, appendedBytes int) string {
 	payload := base64.StdEncoding.EncodeToString(file.Bytes())
 	return `{"model":"` + mediaChatModel + `","max_tokens":100,"messages":[{"role":"user","content":[{"type":"text","text":"what is it"},` +
 		`{"type":"image_url","image_url":{"url":"data:image/png;base64,` + payload + `"}}]}]}`
+}
+
+func audioChatBody(samples string) string {
+	const openWAV = "RIFF\xff\xff\xff\xffWAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x80\x3e\x00\x00\x00\x7d\x00\x00\x02\x00\x10\x00data\xff\xff\xff\xff"
+	return `{"model":"` + mediaChatModel + `","max_tokens":100,"messages":[{"role":"user","content":[{"type":"text","text":"what is it"},` +
+		`{"type":"input_audio","input_audio":{"data":"` + base64.StdEncoding.EncodeToString([]byte(openWAV+samples)) + `","format":"wav"}}]}]}`
+}
+
+// Test flow:
+//  1. Send a megabyte of audio to a model that takes none, and assert the 400 names the part and no host is asked.
+//  2. Turn audio on under a 20 000-token context, leave the media budget room for one such body, and send it again.
+//  3. Assert the race counts it as media: the clip and its flat estimate, marked media_estimate, no matter how long its base64 is, and the budget holds the body until the race ends.
+func TestAudioIsCarriedAsMedia(t *testing.T) {
+	live := newHarness(t, pinContextLength(mediaContextLength))
+	body := audioChatBody(strings.Repeat("s", 1<<20))
+	budget := NewBufferBudget(int64(len(body)) * 3 / 2)
+	live.server.mediaBodies = budget
+	send := func() *httptest.ResponseRecorder {
+		return live.request(t, http.MethodPost, "/v1/chat/completions", body, nil)
+	}
+	if off := send(); off.Code != http.StatusBadRequest || !strings.Contains(off.Body.String(), `has unsupported value \"input_audio\"`) || live.inference.raced.Load() != nil {
+		t.Fatalf("audio off: status = %d, body %s; want a 400 that names the part, and no race", off.Code, off.Body.String())
+	}
+	patchFilters(t, live, mediaChatModel, `{"filters":{"audio":"allow"}}`)
+	live.inference.finishes = make(chan func(), 1)
+
+	if on := send(); on.Code != http.StatusOK {
+		t.Fatalf("audio on: status = %d, body %s", on.Code, on.Body.String())
+	}
+
+	raced := live.inference.raced.Load()
+	if raced.Media.AudioClips != 1 || raced.InputTokensSource != filters.InputTokensMediaEstimate || raced.InputTokens < wantAudioTokens || raced.InputTokens > wantAudioTokens+100 {
+		t.Errorf("race got %+v and %d tokens from %q, want one clip at its flat estimate and a little text", raced.Media, raced.InputTokens, raced.InputTokensSource)
+	}
+	if held := budget.Held(); held < 1<<20 {
+		t.Errorf("the media budget holds %d bytes while the race runs, want the whole body", held)
+	}
+	(<-live.inference.finishes)()
+	if held := budget.Held(); held != 0 {
+		t.Errorf("the media budget holds %d bytes after the race, want 0", held)
+	}
 }
 
 // Test flow:
@@ -197,8 +239,8 @@ func TestTheModelListReportsMediaInput(t *testing.T) {
 	if got := architecture(); got.Modality != "text->text" || !slices.Equal(got.InputModalities, []string{"text"}) {
 		t.Errorf("before: %+v", got)
 	}
-	patchFilters(t, live, mediaChatModel, `{"filters":{"images":"allow","videos":"allow"}}`)
-	if got := architecture(); got.Modality != "text+image+video->text" || !slices.Equal(got.InputModalities, []string{"text", "image", "video"}) {
+	patchFilters(t, live, mediaChatModel, `{"filters":{"images":"allow","videos":"allow","audio":"allow"}}`)
+	if got := architecture(); got.Modality != "text+image+video+audio->text" || !slices.Equal(got.InputModalities, []string{"text", "image", "video", "audio"}) {
 		t.Errorf("after: %+v", got)
 	}
 }
