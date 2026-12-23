@@ -20,6 +20,7 @@ type modalityEntry struct {
 	Image            imageModality           `json:"image"`
 	Video            videoModality           `json:"video"`
 	Audio            audioModality           `json:"audio"`
+	File             fileModality            `json:"file"`
 	VideoGeneration  videoGenerationModality `json:"video_generation"`
 }
 
@@ -33,6 +34,7 @@ type modalitiesPatch struct {
 	Image           *imageModality           `json:"image,omitempty"`
 	Video           *videoModality           `json:"video,omitempty"`
 	Audio           *audioModality           `json:"audio,omitempty"`
+	File            *fileModality            `json:"file,omitempty"`
 	VideoGeneration *videoGenerationModality `json:"video_generation,omitempty"`
 }
 
@@ -55,13 +57,18 @@ type audioModality struct {
 	TokensEstimate *uint64 `json:"tokens_estimate,omitempty"`
 }
 
+type fileModality struct {
+	Enabled  *bool `json:"enabled,omitempty"`
+	MaxFiles *int  `json:"max_files,omitempty"`
+}
+
 type videoGenerationModality struct {
 	Enabled           *bool   `json:"enabled,omitempty"`
 	MaxRunningPerHost *int    `json:"max_running_per_host,omitempty"`
 	MaxTokens         *uint64 `json:"max_tokens,omitempty"`
 }
 
-var errEmptyModalitiesPatch = errors.New("name a field of image, video, audio or video_generation")
+var errEmptyModalitiesPatch = errors.New("name a field of image, video, audio, file or video_generation")
 
 func (s *Server) handleAdminModalities(w http.ResponseWriter, r *http.Request) {
 	if !allowMethods(w, r, http.MethodGet) {
@@ -123,6 +130,9 @@ func (patch modalitiesPatch) knobs() filters.FilterKnobs {
 	if audio := patch.Audio; audio != nil {
 		knobs.Audio, knobs.AudioMaxCount, knobs.AudioTokensEstimate = policyFor(audio.Enabled), audio.MaxFiles, audio.TokensEstimate
 	}
+	if file := patch.File; file != nil {
+		knobs.Files, knobs.FilesMaxCount = policyFor(file.Enabled), file.MaxFiles
+	}
 	if generation := patch.VideoGeneration; generation != nil {
 		knobs.VideoGeneration, knobs.VideoGenerationMaxPerHost, knobs.VideoGenerationMaxTokens = policyFor(generation.Enabled), generation.MaxRunningPerHost, generation.MaxTokens
 	}
@@ -142,8 +152,9 @@ func policyFor(enabled *bool) *modalities.Policy {
 
 func (s *Server) modalityEntryFor(model string, profiles *filters.ProfileSet, snapshot chain.PhaseSnapshot) modalityEntry {
 	settings := profiles.For(model).ModalitySettings()
-	images, videos, audio, generation := settings.Images, settings.Videos, settings.Audio, settings.VideoGeneration
-	imagesOn, videosOn, audioOn, generationOn := images.Policy == modalities.Allow, videos.Policy == modalities.Allow, audio.Policy == modalities.Allow, generation.Policy == modalities.Allow
+	images, videos, audio, files, generation := settings.Images, settings.Videos, settings.Audio, settings.Files, settings.VideoGeneration
+	imagesOn, videosOn, audioOn := images.Policy == modalities.Allow, videos.Policy == modalities.Allow, audio.Policy == modalities.Allow
+	filesOn, generationOn := files.Policy == modalities.Allow, generation.Policy == modalities.Allow
 	registered, onChain := snapshot.Models[model]
 	return modalityEntry{
 		Model:            model,
@@ -154,6 +165,7 @@ func (s *Server) modalityEntryFor(model string, profiles *filters.ProfileSet, sn
 		Image:            imageModality{Enabled: &imagesOn, MaxFiles: &images.MaxCount, MaxPixels: &images.MaxPixels, TokensCap: &images.TokensCap},
 		Video:            videoModality{Enabled: &videosOn, MaxFiles: &videos.MaxCount, TokensEstimate: &videos.TokensEstimate},
 		Audio:            audioModality{Enabled: &audioOn, MaxFiles: &audio.MaxCount, TokensEstimate: &audio.TokensEstimate},
+		File:             fileModality{Enabled: &filesOn, MaxFiles: &files.MaxCount},
 		VideoGeneration:  videoGenerationModality{Enabled: &generationOn, MaxRunningPerHost: &generation.MaxPerHost, MaxTokens: &generation.MaxTokens},
 	}
 }

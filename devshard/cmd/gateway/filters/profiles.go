@@ -108,6 +108,8 @@ func (profile *Profile) Knobs() FilterKnobs {
 		Audio:                     &resolved.Modalities.Audio.Policy,
 		AudioMaxCount:             &resolved.Modalities.Audio.MaxCount,
 		AudioTokensEstimate:       &resolved.Modalities.Audio.TokensEstimate,
+		Files:                     &resolved.Modalities.Files.Policy,
+		FilesMaxCount:             &resolved.Modalities.Files.MaxCount,
 		VideoGeneration:           &resolved.Modalities.VideoGeneration.Policy,
 		VideoGenerationMaxPerHost: &resolved.Modalities.VideoGeneration.MaxPerHost,
 		VideoGenerationMaxTokens:  &resolved.Modalities.VideoGeneration.MaxTokens,

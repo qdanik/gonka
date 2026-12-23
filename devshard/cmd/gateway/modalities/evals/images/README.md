@@ -20,7 +20,7 @@ The statement is the same for all three, so its words never give the answer away
 
 ## Run it
 
-Turn images on for the model first ([`docs/operations.md`](../../../docs/operations.md), "Images and video"). Then, from `devshard/cmd/gateway`:
+Turn images on for the model first ([`docs/operations.md`](../../../docs/operations.md), "Media and text files"). Then, from `devshard/cmd/gateway`:
 
 ```sh
 GATEWAY_API_KEY=... go run ./modalities/evals/images/run -gateway https://gateway.example -model moonshotai/Kimi-K2.6

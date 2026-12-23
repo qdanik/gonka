@@ -6,6 +6,7 @@ const (
 	Image = "image"
 	Video = "video"
 	Audio = "audio"
+	File  = "file"
 )
 
 // Policy is whether a model's requests may carry one kind of media, or ask for it.
@@ -21,6 +22,7 @@ const (
 	partTypeImage = "image_url"
 	partTypeVideo = "video_url"
 	partTypeAudio = "input_audio"
+	partTypeFile  = "file"
 	fileDataField = "file_data"
 
 	audioFormatWAV = "wav"

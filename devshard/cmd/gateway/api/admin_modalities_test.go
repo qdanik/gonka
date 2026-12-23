@@ -15,6 +15,7 @@ const (
 	imagesOffJSON = `{"enabled":false,"max_files":600,"max_pixels":178956970,"tokens_cap":4096}`
 	videosOffJSON = `{"enabled":false,"max_files":10,"tokens_estimate":8192}`
 	audioOffJSON  = videosOffJSON
+	filesOffJSON  = `{"enabled":false,"max_files":10}`
 )
 
 type modalityEntryResponse struct {
@@ -25,6 +26,7 @@ type modalityEntryResponse struct {
 	Image            json.RawMessage `json:"image"`
 	Video            json.RawMessage `json:"video"`
 	Audio            json.RawMessage `json:"audio"`
+	File             json.RawMessage `json:"file"`
 	VideoGeneration  json.RawMessage `json:"video_generation"`
 }
 
@@ -58,26 +60,27 @@ func TestModalitiesAreSwitchedPerModel(t *testing.T) {
 }
 
 // Test flow:
-//  1. Read a model's audio setting, turn it on with its own limits, then turn it off again.
-//  2. Assert each answer shows the defaults, the switch and both limits, and names audio as an input exactly while it is on.
+//  1. Read a model's audio and file settings, turn each on with its own limits, then turn both off again.
+//  2. Assert each answer shows the defaults, the switches and the limits, and names a kind as an input exactly while it is on.
 //  3. Assert the filters API shows the same values as the model's effective filters.
-func TestAudioIsSwitchedPerModel(t *testing.T) {
+func TestAudioAndFilesAreSwitchedPerModel(t *testing.T) {
 	live := newFiltersHarness(t)
 	for _, step := range []struct {
-		method, body, audio string
-		input               []string
+		method, body, audio, file string
+		input                     []string
 	}{
-		{http.MethodGet, "", audioOffJSON, []string{"text"}},
-		{http.MethodPatch, `{"audio":{"enabled":true,"max_files":3,"tokens_estimate":5000}}`, `{"enabled":true,"max_files":3,"tokens_estimate":5000}`, []string{"text", "audio"}},
-		{http.MethodPatch, `{"audio":{"enabled":false}}`, `{"enabled":false,"max_files":3,"tokens_estimate":5000}`, []string{"text"}},
+		{http.MethodGet, "", audioOffJSON, filesOffJSON, []string{"text"}},
+		{http.MethodPatch, `{"audio":{"enabled":true,"max_files":3,"tokens_estimate":5000}}`, `{"enabled":true,"max_files":3,"tokens_estimate":5000}`, filesOffJSON, []string{"text", "audio"}},
+		{http.MethodPatch, `{"file":{"enabled":true,"max_files":4}}`, `{"enabled":true,"max_files":3,"tokens_estimate":5000}`, `{"enabled":true,"max_files":4}`, []string{"text", "audio", "file"}},
+		{http.MethodPatch, `{"audio":{"enabled":false},"file":{"enabled":false}}`, `{"enabled":false,"max_files":3,"tokens_estimate":5000}`, `{"enabled":false,"max_files":4}`, []string{"text"}},
 	} {
 		entry := modalitiesOf(t, live, step.method, filtersQwenModel, step.body)
-		if !slices.Equal(entry.InputModalities, step.input) || string(entry.Audio) != step.audio {
-			t.Errorf("%s %s: input %v, audio %s; want %v, %s", step.method, step.body, entry.InputModalities, entry.Audio, step.input, step.audio)
+		if !slices.Equal(entry.InputModalities, step.input) || string(entry.Audio) != step.audio || string(entry.File) != step.file {
+			t.Errorf("%s %s: input %v, audio %s, file %s; want %v, %s, %s", step.method, step.body, entry.InputModalities, entry.Audio, entry.File, step.input, step.audio, step.file)
 		}
 	}
 	filters := live.request(t, http.MethodGet, "/v1/admin/filters/"+filtersQwenModel, "", adminHeaders()).Body.String()
-	for _, want := range []string{`"audio":"reject"`, `"audio_max_count":3`, `"audio_tokens_estimate":5000`} {
+	for _, want := range []string{`"audio":"reject"`, `"audio_max_count":3`, `"audio_tokens_estimate":5000`, `"files":"reject"`, `"files_max_count":4`} {
 		if strings.Count(filters, want) != 2 {
 			t.Errorf("filters answer = %s, want %s both stored and effective", filters, want)
 		}

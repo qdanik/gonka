@@ -92,8 +92,10 @@ func (cut *mediaCut) normalize(options Options) (Result, bool) {
 	for _, piece := range cut.restored(canonical) {
 		hash.Write(piece)
 	}
-	result.promptHash, result.textBody = hash.Sum(nil), result.Body
-	result.Body = bytes.Join(cut.restored(result.Body), nil)
+	result.promptHash = hash.Sum(nil)
+	if pieces := cut.restored(result.Body); len(pieces) > 1 {
+		result.textBody, result.Body = result.Body, bytes.Join(pieces, nil)
+	}
 	result.Shape = document.shape
 	return result, true
 }
