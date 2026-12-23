@@ -12,7 +12,7 @@ import (
 // Test flow:
 //  1. Build a successful race with a silent cancelled loser that missed its first-token deadline.
 //  2. Vary the deadline, the media the request carries, progress, winner, client, phase and local-fault facts.
-//  3. Record only a proven silent loser as an unresponsive sample and keep the other exemptions; a first-token deadline set by an estimate of media proves nothing alone.
+//  3. Record only a proven silent loser as an unresponsive sample and keep the other exemptions, with media as with text.
 func TestACancelledSilentLoserKeepsItsDeadlineFailure(t *testing.T) {
 	base := AttemptOutcome{
 		Participant: "silent", Nonce: 1, SendTime: testEpoch,
@@ -30,7 +30,7 @@ func TestACancelledSilentLoserKeepsItsDeadlineFailure(t *testing.T) {
 			a.FirstTokenDeadlineMissed, a.ReceiptDeadlineMissed = false, true
 			a.ReceiptTime = time.Time{}
 		}, true},
-		{"media, first-token deadline", func(o *RaceOutcome, _ *AttemptOutcome) { o.Media = modalities.Usage{Images: 1} }, false},
+		{"media, first-token deadline", func(o *RaceOutcome, _ *AttemptOutcome) { o.Media = modalities.Usage{Images: 1} }, true},
 		{"media, receipt deadline", func(o *RaceOutcome, a *AttemptOutcome) {
 			o.Media = modalities.Usage{Images: 1}
 			a.FirstTokenDeadlineMissed, a.ReceiptDeadlineMissed = false, true
@@ -102,30 +102,46 @@ func TestSilentCancelledLosersReachTheHealthDetector(t *testing.T) {
 
 // Test flow:
 //  1. Register five healthy hosts with the production perf thresholds and ejection cap.
-//  2. Report as many successful races with media as would eject a host, each with the same loser past its first-token deadline alone.
-//  3. Assert the loser is neither degraded nor ejected, so a slow answer to media costs it no text traffic.
-func TestAHostSlowOverMediaStaysHealthy(t *testing.T) {
-	cfg := config.Defaults()
-	tracker := perf.NewTracker(config.NewHolder(&cfg), func() time.Time { return testEpoch })
-	for _, participant := range []string{"slow", "healthy-1", "healthy-2", "healthy-3", "healthy-4"} {
-		tracker.RecordSample(perf.Sample{ParticipantKey: participant, Model: testModel, Responsive: true})
-	}
+//  2. Report as many races with a picture as would eject a host, each with the same host: one that answers after 15.6 s, or one that gives no token by its deadline and loses to a rival.
+//  3. Assert every race gives the host a sample, and only the silent host is degraded and ejected.
+func TestMediaWithholdsASilentHostAndNotASlowOne(t *testing.T) {
 	attempt := AttemptOutcome{
-		Participant: "slow", Nonce: 1, SendTime: testEpoch,
+		Participant: "judged", Nonce: 1, SendTime: testEpoch,
 		ReceiptTime: testEpoch.Add(10 * time.Millisecond),
 		Completed:   testEpoch.Add(35 * time.Second),
-		Terminal:    TerminalClientCancelled, FirstTokenDeadlineMissed: true,
 	}
-	outcome := RaceOutcome{Model: testModel, WinnerNonce: 2, Succeeded: true, Media: modalities.Usage{Images: 1}}
+	slow, silent := attempt, attempt
+	slow.Terminal, slow.Confirmed, slow.NonceFinished, slow.ContentChunks = TerminalWon, true, true, 1
+	slow.FirstToken = testEpoch.Add(slowPicture)
+	silent.Terminal, silent.FirstTokenDeadlineMissed = TerminalClientCancelled, true
+	for name, testCase := range map[string]struct {
+		attempt  AttemptOutcome
+		winner   uint64
+		withheld bool
+	}{
+		"a first token before the deadline": {slow, slow.Nonce, false},
+		"no token by the deadline":          {silent, silent.Nonce + 1, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := config.Defaults()
+			tracker := perf.NewTracker(config.NewHolder(&cfg), func() time.Time { return testEpoch })
+			for _, participant := range []string{"judged", "healthy-1", "healthy-2", "healthy-3", "healthy-4"} {
+				tracker.RecordSample(perf.Sample{ParticipantKey: participant, Model: testModel, Responsive: true})
+			}
+			outcome := RaceOutcome{Model: testModel, WinnerNonce: testCase.winner, Succeeded: true, Media: modalities.Usage{Images: 1}}
 
-	for range cfg.Perf.ConsecutiveFailThreshold {
-		if sample, exemption := outcome.Sample(attempt); exemption == SampleRecorded {
-			tracker.RecordSample(sample)
-		}
-	}
+			for range cfg.Perf.ConsecutiveFailThreshold {
+				sample, exemption := outcome.Sample(testCase.attempt)
+				if exemption != SampleRecorded {
+					t.Fatalf("exemption = %v, want the host's sample recorded", exemption)
+				}
+				tracker.RecordSample(sample)
+			}
 
-	if tracker.Degraded("slow", testModel) || tracker.Ejected("slow", testModel) {
-		t.Fatal("a host was withheld for a first-token deadline the gateway guessed from media")
+			if degraded, ejected := tracker.Degraded("judged", testModel), tracker.Ejected("judged", testModel); degraded != testCase.withheld || ejected != testCase.withheld {
+				t.Fatalf("degraded = %t, ejected = %t, want both %t", degraded, ejected, testCase.withheld)
+			}
+		})
 	}
 }
 

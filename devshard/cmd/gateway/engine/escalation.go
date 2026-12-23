@@ -98,8 +98,9 @@ const (
 )
 
 type EscalationRequest struct {
-	InputTokens uint64
-	BodyTokens  uint64
+	InputTokens  uint64
+	BodyTokens   uint64
+	CarriesMedia bool
 }
 
 type EscalationAttempt struct {
@@ -235,7 +236,7 @@ func (p EscalationPolicy) triggerFor(attempt *EscalationAttempt, request Escalat
 }
 
 func (p EscalationPolicy) hedgeBefore(stage EscalationStage, judged time.Time, attempt *EscalationAttempt, request EscalationRequest) ArmedEscalation {
-	if p.HedgeFirstTokenFloor > 0 {
+	if p.HedgeFirstTokenFloor > 0 && !request.CarriesMedia {
 		hedge := attempt.ClockStart.Add(p.hedgeWait(attempt, request))
 		if hedge.Before(judged) {
 			return ArmedEscalation{Stage: StageHedge, Deadline: hedge}
@@ -283,7 +284,11 @@ func (p EscalationPolicy) receiptDeadline(attempt *EscalationAttempt, request Es
 
 // firstTokenDeadline is measured from dispatch, but the host owes a first token, not the time its receipt took.
 func (p EscalationPolicy) firstTokenDeadline(attempt *EscalationAttempt, request EscalationRequest) time.Time {
-	deadline := attempt.ClockStart.Add(p.firstTokenBudget(request.InputTokens, attempt.FirstContentP75))
+	budget := p.firstTokenBudget(request.InputTokens, attempt.FirstContentP75)
+	if request.CarriesMedia {
+		budget = max(budget, p.FirstTokenCeiling)
+	}
+	deadline := attempt.ClockStart.Add(budget)
 	if graceFromReceipt := attempt.ReceiptTime.Add(p.FirstTokenFloor); graceFromReceipt.After(deadline) {
 		return graceFromReceipt
 	}

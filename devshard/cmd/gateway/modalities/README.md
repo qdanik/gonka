@@ -60,7 +60,7 @@ The numbers come from each model's `preprocessor_config.json` on Hugging Face. T
 
 A video is a flat guess, `video_tokens_estimate`.
 
-The estimates also set how long a host may take to its first token, so a host is not marked unresponsive for missing that deadline alone ([`docs/race.md`](../docs/race.md), "The exemption ladder").
+The estimates do not set how long a host may take to its first token: a request with media waits the longest deadline the operator allows, and a host that gives no token by then and loses to another is marked unresponsive, as for text ([`docs/race.md`](../docs/race.md), "The exemption ladder").
 
 **The estimate does not price the request.** It feeds the limiter, the ledgers and, for images, the context check. The escrow still reserves one token for each byte of the body, base64 included, because a host accepts a request only when `InputLength` equals the prompt's bytes (`host/host.go`, `verifyPayloadWorkload`). A 5 MB picture so reserves about 7 million tokens for the 4096 it costs at most, and until the finish that money is held. The host is paid for the tokens it claims, up to the reserve; a claim more than three tokens above a validator's own count is voted invalid, but only a sample of the answers is validated.
 
