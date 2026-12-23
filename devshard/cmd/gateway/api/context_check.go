@@ -99,7 +99,7 @@ func (s *Server) checkContext(ctx context.Context, configuration *config.Config,
 	if s.statsTokenizerEnabled {
 		prompt.text = text
 	}
-	imageTokens := normalized.Media.ImageTokens
+	imageTokens := normalized.Media.ImageAreaTokens
 	if contextLength == config.NoContextLength || text.MaximumTokens()+imageTokens+chatTemplateMinimumTokens+normalized.MaxTokens <= contextLength {
 		return prompt, nil
 	}
@@ -125,7 +125,7 @@ func checkImages(contextLength uint64, normalized filters.Result) error {
 	if err := normalized.Media.FitsWindow(contextLength); err != nil {
 		return filters.Reject("%v", err)
 	}
-	if imageTokens := normalized.Media.ImageTokens; imageTokens+normalized.MaxTokens > contextLength {
+	if imageTokens := normalized.Media.ImageAreaTokens; imageTokens+normalized.MaxTokens > contextLength {
 		return &ContextLengthError{ContextLength: contextLength, PromptTokens: imageTokens, MaxTokens: normalized.MaxTokens}
 	}
 	return nil

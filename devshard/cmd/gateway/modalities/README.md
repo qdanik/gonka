@@ -44,11 +44,11 @@ How many images a request may carry, and how large one may be, follow from the m
 
 The count grows with the window, one image for every 2 000 tokens; the size grows up to 200 000 tokens and stops there. `images_max_count` and `images_max_pixels` hold as well, so an operator can only lower these limits for a model. A model whose context length the gateway does not know has the operator's limits alone.
 
-The images' estimated tokens ("Tokens") must also fit the context beside `max_tokens`: a request past that is the same 400 `context_length_exceeded` as a text one. A video's estimate is a flat guess, so it refuses nothing.
+The images' tokens by area alone, without the floor and the markers of "Tokens", must also fit the context beside `max_tokens`: a request past that is the same 400 `context_length_exceeded` as a text one. A video's estimate is a flat guess, so it refuses nothing.
 
 ## Tokens
 
-A picture is counted as one prompt token for every 28 × 28 pixels, rounded up, and at most `image_tokens_cap`. Its bytes do not matter: the same picture weighs several times more as a PNG than as a JPEG and costs the model the same.
+A picture is counted as one prompt token for every 28 × 28 pixels, rounded up, at least 64 and at most `image_tokens_cap`, which wins when it is lower, plus 2 tokens for the markers a model puts around it. The floor is what Qwen3-VL makes of the smallest picture: it scales anything under 256 × 256 pixels up to that size. Its bytes do not matter: the same picture weighs several times more as a PNG than as a JPEG and costs the model the same.
 
 | Model | Pixels per token | Most tokens for one picture | Read from |
 | --- | --- | --- | --- |
@@ -56,13 +56,13 @@ A picture is counted as one prompt token for every 28 × 28 pixels, rounded up, 
 | Qwen2.5-VL | 28 × 28 | 16 384 | `patch_size` 14, `merge_size` 2, `max_pixels` 12 845 056 |
 | Qwen3-VL | 32 × 32 | 16 384 | `patch_size` 16, `merge_size` 2, `size.longest_edge` 16 777 216 |
 
-The numbers come from each model's `preprocessor_config.json` on Hugging Face. The default cap is Kimi's; set 16384 for a Qwen model. The count is an estimate: a model rounds the sides, pads them, and adds a few marker tokens of its own. For a model with 32 × 32 patches it is about 30% too high, so a request that nearly fills the context with images may be refused although it would fit.
+The numbers come from each model's `preprocessor_config.json` on Hugging Face. The default cap is Kimi's; set 16384 for a Qwen model. The count is an estimate: a model rounds the sides and pads them. For a model with 32 × 32 patches it is about 30% too high, so a request that nearly fills the context with images may be refused although it would fit.
 
 A video is a flat guess, `video_tokens_estimate`.
 
 The estimates do not set how long a host may take to its first token: a request with media waits the longest deadline the operator allows, and a host that gives no token by then and loses to another is marked unresponsive, as for text ([`docs/race.md`](../docs/race.md), "The exemption ladder").
 
-**The estimate does not price the request.** It feeds the limiter, the ledgers and, for images, the context check. The escrow still reserves one token for each byte of the body, base64 included, because a host accepts a request only when `InputLength` equals the prompt's bytes (`host/host.go`, `verifyPayloadWorkload`). A 5 MB picture so reserves about 7 million tokens for the 4096 it costs at most, and until the finish that money is held. The host is paid for the tokens it claims, up to the reserve; a claim more than three tokens above a validator's own count is voted invalid, but only a sample of the answers is validated.
+**The estimate does not price the request.** It feeds the limiter and the ledgers; the context check reads an image's area tokens alone. The escrow still reserves one token for each byte of the body, base64 included, because a host accepts a request only when `InputLength` equals the prompt's bytes (`host/host.go`, `verifyPayloadWorkload`). A 5 MB picture so reserves about 7 million tokens for the 4096 it costs at most, and until the finish that money is held. The host is paid for the tokens it claims, up to the reserve; a claim more than three tokens above a validator's own count is voted invalid, but only a sample of the answers is validated.
 
 The accepted formats, the 200:1 limit on a picture's sides and the pixels a byte may stand for are constants: they follow from vLLM and from how a host is paid, not from the model.
 
