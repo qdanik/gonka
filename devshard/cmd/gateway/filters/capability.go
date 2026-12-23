@@ -29,7 +29,7 @@ func CapabilityLimits(message string) (contextLimit, contextRequested uint64) {
 	return uintAfterPhrase(message, contextLimitPhrase), requestedTokens(message)
 }
 
-// MediaUnsupported reports a vLLM refusal of images or videos as such, not of the files a request carries.
+// MediaUnsupported reports a vLLM refusal of images, videos or audio as such, not of the files a request carries.
 func MediaUnsupported(message string) bool {
 	return slices.ContainsFunc(mediaUnsupportedPhrases, func(phrase string) bool { return strings.Contains(message, phrase) })
 }

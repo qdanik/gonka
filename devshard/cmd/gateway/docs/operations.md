@@ -56,7 +56,7 @@ Every filter a built-in preset uses is a knob; [`filters/README.md`](../filters/
 | `template_kwargs` | `{forced: {...}, denied: [...]}` | kwargs the template always gets, or never sees |
 | `tools`, `parallel_tool_calls`, `reject_json_schema` | `allow`/`reject`, `keep`/`strip`, bool | for a model served without tool calling or schema-guided decoding |
 | `force_zero_penalties`, `reject_structured_outputs`, `allow_safety_identifier`, `keep_reasoning_split`, `default_reasoning_split`, `output_tokens_floor` | as named | Kimi's and MiniMax's deltas, open to any model |
-| `images`, `videos`, `images_max_count`, `videos_max_count`, `images_max_pixels`, `image_tokens_cap`, `video_tokens_estimate` | `allow`/`reject`, integers | whether a request may carry images or video, off for every model, and how much of them; `/v1/admin/modalities` sets the same filters under shorter names ("Images and video") |
+| `images`, `videos`, `audio`, `files`, `images_max_count`, `videos_max_count`, `audio_max_count`, `files_max_count`, `images_max_pixels`, `image_tokens_cap`, `video_tokens_estimate`, `audio_tokens_estimate` | `allow`/`reject`, integers | whether a request may carry images, video, audio or text files, off for every model, and how much of them; `/v1/admin/modalities` sets the same filters under shorter names ("Media and text files") |
 | `video_generation`, `video_generation_max_per_host`, `video_generation_max_tokens` | `allow`/`reject`, integers | whether the model generates videos through `/v1/videos`, off for every model, how many one host makes at once and the dearest one ("Video generation") |
 | `tools_max_count`, `pattern_budget_bytes` | integers, 1 to 256 and 1 to 8192 | how many entries `tools` may carry (default 256) and how many bytes of distinct regular-expression text one request's schemas may carry (default 4096); any value from 1 up to the ceiling is accepted and a value outside that range is a 400; a setting that stores either knob is unreadable to a gateway release that predates it, which runs the model's built-in filters instead |
 
@@ -82,9 +82,9 @@ The entry also shows the model's token limits under `limits`, with `"source": "m
 
 A PUT or PATCH checks that the chain registers the model. An unknown model answers 404 `model_not_on_chain`, and a gateway that has not read the chain's model list yet answers 503 `chain_models_unavailable`. `?allow_off_chain=true` skips the check, for a model that is not registered yet; the answer then carries `on_chain: false`. A setting with `thinking_token_budget` or `empty_answer_counts_tokens` is refused off chain even with the flag, and its audit line carries `engine_crash_risk=true` when the model has no built-in budget. A model that leaves the chain keeps its setting.
 
-#### Images and video
+#### Media and text files
 
-Images and video are off for every model until an operator turns them on, one model and one kind at a time. `/v1/admin/modalities` does that; a change applies to the next request, without a restart, and is kept across one.
+Images, video, audio and text files are off for every model until an operator turns them on, one model and one kind at a time. `/v1/admin/modalities` does that; a change applies to the next request, without a restart, and is kept across one.
 
 ```sh
 # what every model takes
@@ -112,6 +112,8 @@ curl -X PATCH -H "Authorization: Bearer $DEVSHARD_ADMIN_API_KEY" \
   "context_window": {"tokens": 262144, "max_images": 131, "max_pixels_per_image": 64000000},
   "image": {"enabled": true, "max_files": 8, "max_pixels": 178956970, "tokens_cap": 4096},
   "video": {"enabled": false, "max_files": 10, "tokens_estimate": 8192},
+  "audio": {"enabled": false, "max_files": 10, "tokens_estimate": 8192},
+  "file": {"enabled": false, "max_files": 10},
   "video_generation": {"enabled": false, "max_running_per_host": 2, "max_tokens": 500000}
 }
 ```
@@ -120,11 +122,12 @@ curl -X PATCH -H "Authorization: Bearer $DEVSHARD_ADMIN_API_KEY" \
 
 | Field | Filter it sets | Default | Range | What it does |
 | --- | --- | --- | --- | --- |
-| `image.enabled`, `video.enabled` | `images`, `videos`: `allow` or `reject` | `false` | | a request with a kind that is off is a 400 |
-| `image.max_files`, `video.max_files` | `images_max_count`, `videos_max_count` | 600, 10 | 1 to 999 | the most files of the kind in one request |
+| `image.enabled`, `video.enabled`, `audio.enabled`, `file.enabled` | `images`, `videos`, `audio`, `files`: `allow` or `reject` | `false` | | a request with a kind that is off is a 400 |
+| `image.max_files`, `video.max_files`, `audio.max_files`, `file.max_files` | `images_max_count`, `videos_max_count`, `audio_max_count`, `files_max_count` | 600, 10, 10, 10 | 1 to 999 | the most files of the kind in one request |
 | `image.max_pixels` | `images_max_pixels` | 178 956 970 | 1 to 178 956 970 | the most pixels the images of one request have together, which bounds the memory a host decodes them in |
 | `image.tokens_cap` | `image_tokens_cap` | 4096 | 1 to 1 048 576 | the most prompt tokens the limiters and the ledgers count for one image, marked `media_estimate`, before its 2 marker tokens; a smaller image counts one token per 28 × 28 pixels, at least 64. 4096 is Kimi-K2.6's limit; set 16384 for a Qwen vision model |
 | `video.tokens_estimate` | `video_tokens_estimate` | 8192 | 1 to 1 048 576 | the prompt tokens one video is counted as in the same places. Neither estimate prices the request, and this one refuses nothing |
+| `audio.tokens_estimate` | `audio_tokens_estimate` | 8192 | 1 to 1 048 576 | the same for one audio clip |
 
 `context_window` is read-only: what the model's context length leaves to images. The lower of it and `max_files` holds, and one image may have at most `max_pixels_per_image`; a request past either is a 400 that names the limit. It is absent when the gateway does not know the model's context length. The rule and a table by context length: [`modalities/README.md`](../modalities/README.md), "The context window".
 
@@ -135,14 +138,19 @@ These are the model's filters under shorter names, one stored setting: a change 
 - the model reads that kind of file, and its hosts run vLLM 0.28.0 or later. On an older one an image that came with a refused request fails when it is sent again (CVE-2026-105753), and the gateway cannot prevent that;
 - its hosts run devshard v6.2.0 or later. On an older build the executor signs no finish for a file its ML node refuses, so an honest host is charged a miss for a client's unreadable picture ([`docs/race.md`](./race.md), "Error misses");
 - its hosts take the kind at all. A host that answers it takes none is passed over for another, and the client gets its 400 only when every host asked said the same; `media_refusals` in `/v1/admin/hosts` counts those answers per host;
+- every host's vLLM can decode audio, checked with one clip per host before `audio` is turned on: a host that answers with a 5xx instead of a refusal takes a miss for each such request, and `media_refusals` does not count it;
 - one real request is answered, and the validation verdicts on it are clean;
 - the model tells pictures apart: [`modalities/evals/images`](../modalities/evals/images/README.md) asks a live gateway's model whether statements about a golden set of pictures are true, false or undecidable, and scores it.
 
 **Leave video off for clients you do not trust.** The gateway bounds a video's bytes and count, never its length or dimensions, which it cannot read without decoding, so a small file can cost a host a lot of memory. vLLM bounds that memory for one request only from 0.35.0 (GHSA-7rxr-ww25-94x6, GHSA-f5pj-75hm-7f5c), so hosts on 0.30 are still exposed.
 
+**Leave audio off for clients you do not trust, and try the model first.** No real audio model has been tried with this gateway. A clip's length is not read, so a small MP3 can hold hours of sound that a host decodes; vLLM's main branch bounds that with `VLLM_MAX_AUDIO_DECODE_DURATION_S` and `VLLM_MAX_AUDIO_DECODE_BYTES`, which the hosts set, not the gateway; check that their release has them.
+
 What a client may send, and what it costs:
 
 - Files come inside the request, as `data:image/png;base64,...`; a remote URL is a 400.
+- Audio comes as `{"type":"input_audio","input_audio":{"data":"<base64>","format":"wav"}}`, WAV or MP3, with no `data:` prefix; `audio_url` is a 400.
+- A text file comes as `{"type":"file","file":{"filename":"notes.md","file_data":"data:text/markdown;base64,..."}}`: plain text, Markdown, CSV, JSON, source code, anything that is UTF-8. A PDF or another binary file is a 400, and so is `file_id`. The gateway puts the file's name and text into the message, so any model reads it, it needs nothing of the hosts, and it counts, costs and is refused as the same text pasted. A capture of a request whose attempts all failed holds that text, as it holds pasted text ([`api/README.md`](../api/README.md), "Request capture").
 - Images are PNG, JPEG, WebP or GIF, 200:1 in sides at most; videos are MP4 or WebM. A file that is cut off or malformed is a 400 ([`modalities/README.md`](../modalities/README.md), "Files").
 - A picture may have at most 784 pixels for each byte of its file, because a host is paid at most for the request's bytes. Photos and screenshots pass; a nearly blank page at a high resolution is a 400 that asks for a smaller one.
 - The whole request must fit about 9.4 MB, so a file is at most about 7 MB.
@@ -342,7 +350,7 @@ Signing keys are addressed **by the name of the variable that holds them**, neve
 | `GATEWAY_RESERVED_BUFFERED_REQUEST_BYTES` | 32 MiB | the last part of `GATEWAY_MAX_BUFFERED_REQUEST_BYTES` that only a request that is its caller's only body in flight may fill, so one caller's further bodies cannot reach into it, though distinct callers sending one body each can still fill it and then only the admin key passes the full budget; a body that would reach into it otherwise is answered 503; it never leaves less than one caller's share outside it; 0 turns it off ([`request.md`](request.md), "Order of operations") |
 | `GATEWAY_MAX_CONCURRENT_NORMALIZATIONS` | 64 | how many chat bodies may be normalised at once across all callers; one past it is answered 503 with `Retry-After` at once instead of waiting, except for the admin key, which is never turned away; 0 means unlimited ([`request.md`](request.md), "Order of operations") |
 | `GATEWAY_MAX_QUEUED_REQUEST_BYTES` | 4 GiB | the normalised bodies of **every** request waiting in the admission queue, at once, across all models and callers, with no share per caller: a request is charged its body when it starts waiting and gives it back when its wait ends, admitted or not, and a request that does not wait is never charged; a request that would pass it is refused at once with 503, `Retry-After: 1`, the text "the gateway is holding as many queued request bodies as it can" and the rejection label `queue_bytes`, and a full queue (`GATEWAY_ADMISSION_QUEUE_PER_SLOT`) is judged first; the default holds 2,680 waiting bodies of 1,602,104 bytes (400k tokens), 1,073 of 4,002,104 bytes (1M tokens) or 455 of the largest body a host takes (9,435,136 bytes); between 10 MiB, so one largest body can always wait, and 1 TiB; retuned live ([`request.md`](request.md), "Order of operations") |
-| `GATEWAY_MAX_MEDIA_REQUEST_BYTES` | 256 MiB | the normalised bodies of **every** request with an image or a video, at once, from before the limiter until the race has reported and no refusal vote still needs the prompt; text requests never count; a request past it is answered 503 with `Retry-After`, and one caller past half of it, or past one largest body when that is more, is answered 429, the admin key excepted; hosts are sent copies, so the heap this bounds is a multiple of it; at least 10 MiB; retuned live ("Images and video") |
+| `GATEWAY_MAX_MEDIA_REQUEST_BYTES` | 256 MiB | the normalised bodies of **every** request with an image, a video or audio, at once, from before the limiter until the race has reported and no refusal vote still needs the prompt; text requests never count; a request past it is answered 503 with `Retry-After`, and one caller past half of it, or past one largest body when that is more, is answered 429, the admin key excepted; hosts are sent copies, so the heap this bounds is a multiple of it; at least 10 MiB; retuned live ("Media and text files") |
 | `GATEWAY_MIN_CLIENT_READ_BYTES_PER_SECOND` | 64 KiB/s | the slowest average a client may read one reply at, after a 30-second allowance, before its write fails; between 1 B/s and 1 GiB/s ([`api/README.md`](../api/README.md), "Streaming the reply") |
 | `DEVSHARD_CHAT_CACHE_MAX_BYTES` | 256 MiB | the response cache |
 | `GATEWAY_DEFAULT_MAX_TOKENS` / `GATEWAY_MAX_TOKENS_CAP` | from `filters` | the output budget a request gets and may ask for |
@@ -357,10 +365,10 @@ Signing keys are addressed **by the name of the variable that holds them**, neve
 | `GATEWAY_CHAIN_VERSIONS_POLL_INTERVAL_SECONDS` | 15 | how often each candidate host's `/v1/versions` is polled for PoC-validation capability; 1 to 86 400; a host's last good answer lives three intervals |
 | `GATEWAY_ENGINE_RECEIPT_TIMEOUT_MS` | 5 000 | receipt deadline; doubled when the body's byte estimate is above 100 000 tokens |
 | `GATEWAY_ENGINE_FIRST_TOKEN_FLOOR_MS` | 6 000 | lower bound on the first-token curve |
-| `GATEWAY_ENGINE_FIRST_TOKEN_CEILING_MS` | 30 000 | upper bound, whatever the host's own p75 asks for; the first-token deadline itself for a request with images or video, so a higher value makes such a request wait that long for a silent host |
+| `GATEWAY_ENGINE_FIRST_TOKEN_CEILING_MS` | 30 000 | upper bound, whatever the host's own p75 asks for; the first-token deadline itself for a request with images, video or audio, so a higher value makes such a request wait that long for a silent host |
 | `GATEWAY_ENGINE_INTER_CHUNK_STALL_MS` | 30 000 | silence after first content before an attempt is stalled |
 | `GATEWAY_ENGINE_LOSER_GRACE_MS` | 600 000 | how long a loser may keep running after the crown |
-| `GATEWAY_ENGINE_HEDGE_FIRST_TOKEN_FLOOR_MS` | 1 500 | lower bound on the slow-start hedge that starts a second attempt before the judged deadline; never for a request with images or video; `0` turns it off |
+| `GATEWAY_ENGINE_HEDGE_FIRST_TOKEN_FLOOR_MS` | 1 500 | lower bound on the slow-start hedge that starts a second attempt before the judged deadline; never for a request with images, video or audio; `0` turns it off |
 | `GATEWAY_ENGINE_MAX_STARTED_ATTEMPTS_PER_REQUEST` | 3 | attempts one request may start in all, hedges and retries included; past it no hedge or retry starts, and the request is answered overloaded when no attempt of it is alive; `0` never caps ([`routing.md`](routing.md), "The burn cap of a request") |
 | `GATEWAY_ENGINE_MAX_ATTEMPTS_PER_REQUEST` | 2 | attempts one request may make at a host group's slots; `0` bounds it only by the group |
 | `GATEWAY_DRAIN_TIMEOUT_SECONDS` | 2 400 | bound on a race after its client leaves; at least 1 200, the streaming hard timeout |
@@ -426,7 +434,7 @@ These are read the same way and rarely need changing. Where a knob has a longer 
 | `GATEWAY_FORCE_UPSTREAM_STREAMING` | true | whether a non-streaming request is still streamed from the host and assembled by the gateway ([`request.md`](request.md)) |
 | `GATEWAY_LOGPROBS_OPTIMIZATION_OVERRIDE` | unset | forces the hosts' logprobs optimization on or off for every inference; unset leaves each host on its own default (`DEVSHARD_LOGPROBS_OPTIMIZATION_ENABLED`, on). The admin override `logprobs_optimization` takes precedence, and removing it falls back to this value |
 | `GATEWAY_REQUESTS_RETENTION_HOURS` / `GATEWAY_REQUESTS_RETENTION_MAX_ROWS` | 168 / 1 000 000 | how long and how many request records are kept; neither may be zero |
-| `DEVSHARD_REQUEST_CAPTURE_ENABLED` | false | whether sampled requests are written to capture files, each without its body when it carries an image or a video ([`api/README.md`](../api/README.md), "Request capture") |
+| `DEVSHARD_REQUEST_CAPTURE_ENABLED` | false | whether sampled requests are written to capture files, each without its body when it carries an image, a video or audio ([`api/README.md`](../api/README.md), "Request capture") |
 | `DEVSHARD_REQUEST_CAPTURE_DIR` | `<storage dir>/captured-requests` | where the capture files go |
 | `GATEWAY_CAPTURE_SAMPLE_RATE` | 0.01 | the share of requests captured, from `0` (none) to `1` (every one), taken as a fixed stride rather than at random |
 | `GATEWAY_CAPTURE_MAX_BYTES` | 1 GiB | what the capture directory may hold; nothing deletes capture files, so at the cap capture stops until the directory is emptied |
@@ -802,7 +810,7 @@ How each escrow reaches its hosts is in two series: `devshard_gateway_escrow_ses
 | hosts the gateway distrusts | `GET /v1/admin/suspicious-hosts` |
 | the client API keys, without their values | `GET /v1/admin/api-keys` |
 | which filters each model runs, and where they come from | `GET /v1/admin/filters` |
-| which models take images or video or generate videos, and how much | `GET /v1/admin/modalities` |
+| which models take images, video, audio or text files, or generate videos, and how much | `GET /v1/admin/modalities` |
 | why one host is or is not taking work | `GET /v1/admin/hosts` |
 | how many more tokens each host, model and the network can take | `GET /v1/admin/capacity` |
 

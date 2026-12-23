@@ -113,6 +113,8 @@ CREATE TABLE IF NOT EXISTS accounting_media (
 	image_tokens            INTEGER NOT NULL,
 	video_requests          INTEGER NOT NULL,
 	videos                  INTEGER NOT NULL,
+	audio_requests          INTEGER NOT NULL DEFAULT 0,
+	audio_clips             INTEGER NOT NULL DEFAULT 0,
 	generated_videos        INTEGER NOT NULL,
 	generated_video_seconds INTEGER NOT NULL,
 	failed_videos           INTEGER NOT NULL,
@@ -180,6 +182,8 @@ var (
 	addedColumns = []struct{ table, column, definition, storedRowsValue string }{
 		{"accounting_money", "tokenized_input", "INTEGER", "0"},
 		{"accounting_money", "tokenized_error", "INTEGER", "0"},
+		{"accounting_media", "audio_requests", "INTEGER NOT NULL DEFAULT 0", "0"},
+		{"accounting_media", "audio_clips", "INTEGER NOT NULL DEFAULT 0", "0"},
 	}
 	escrowTables = []string{
 		"accounting_input_counts",

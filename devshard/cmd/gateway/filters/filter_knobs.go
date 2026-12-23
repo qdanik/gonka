@@ -41,6 +41,11 @@ type FilterKnobs struct {
 	Videos                    *modalities.Policy       `json:"videos,omitempty"`
 	VideosMaxCount            *int                     `json:"videos_max_count,omitempty"`
 	VideoTokensEstimate       *uint64                  `json:"video_tokens_estimate,omitempty"`
+	Audio                     *modalities.Policy       `json:"audio,omitempty"`
+	AudioMaxCount             *int                     `json:"audio_max_count,omitempty"`
+	AudioTokensEstimate       *uint64                  `json:"audio_tokens_estimate,omitempty"`
+	Files                     *modalities.Policy       `json:"files,omitempty"`
+	FilesMaxCount             *int                     `json:"files_max_count,omitempty"`
 	VideoGeneration           *modalities.Policy       `json:"video_generation,omitempty"`
 	VideoGenerationMaxPerHost *int                     `json:"video_generation_max_per_host,omitempty"`
 	VideoGenerationMaxTokens  *uint64                  `json:"video_generation_max_tokens,omitempty"`
@@ -77,6 +82,11 @@ func (knobs FilterKnobs) applyTo(profile *Profile) {
 	setIfPresent(&profile.Modalities.Videos.Policy, knobs.Videos)
 	setIfPresent(&profile.Modalities.Videos.MaxCount, knobs.VideosMaxCount)
 	setIfPresent(&profile.Modalities.Videos.TokensEstimate, knobs.VideoTokensEstimate)
+	setIfPresent(&profile.Modalities.Audio.Policy, knobs.Audio)
+	setIfPresent(&profile.Modalities.Audio.MaxCount, knobs.AudioMaxCount)
+	setIfPresent(&profile.Modalities.Audio.TokensEstimate, knobs.AudioTokensEstimate)
+	setIfPresent(&profile.Modalities.Files.Policy, knobs.Files)
+	setIfPresent(&profile.Modalities.Files.MaxCount, knobs.FilesMaxCount)
 	setIfPresent(&profile.Modalities.VideoGeneration.Policy, knobs.VideoGeneration)
 	setIfPresent(&profile.Modalities.VideoGeneration.MaxPerHost, knobs.VideoGenerationMaxPerHost)
 	setIfPresent(&profile.Modalities.VideoGeneration.MaxTokens, knobs.VideoGenerationMaxTokens)

@@ -1,6 +1,6 @@
 # `filters` — the request and response boundary
 
-Everything a client sends is normalised here before it reaches a host, and everything a host returns is folded and stripped here before it reaches a client. It depends on no other layer of the gateway but [`modalities`](../modalities/README.md), which checks images and video: it is pure, and its behaviour is pinned byte-for-byte against the goldens in `testdata/`.
+Everything a client sends is normalised here before it reaches a host, and everything a host returns is folded and stripped here before it reaches a client. It depends on no other layer of the gateway but [`modalities`](../modalities/README.md), which checks images, video, audio and text files: it is pure, and its behaviour is pinned byte-for-byte against the goldens in `testdata/`.
 
 ## What it owns
 
@@ -8,7 +8,7 @@ Everything a client sends is normalised here before it reaches a host, and every
 - `table.go` — one rule table, one row per top-level chat-completion parameter, each naming the stage it runs in and what it does. A parameter absent from the table is rejected: the gateway does not forward what it has not been taught.
 - `presets/*.json` — the built-in presets and the models they bind; `presets.go` loads them and composes settings; `merge_patch.go` — an operator's patch over a stored setting; `filter_knobs.go`, `template_kwargs.go` — the knobs and their bounds; `profiles.go` — the `Profile` every rule reads; `profile_set.go` — the operator's bindings the request path reads; `rules_sampling.go` — the per-model sampling limits.
 - `rules_*.go` — the rule bodies: types, ranges, arrays, schemas, token budgets, reasoning controls.
-- `messages.go`, `messages_validate.go` — message hygiene, which is separate from parameter rules because a message is a nested document: one file rewrites the array, the other decides whether what is left is admissible. `media.go` hands the image and video parts of a message to `modalities` before either runs.
+- `messages.go`, `messages_validate.go` — message hygiene, which is separate from parameter rules because a message is a nested document: one file rewrites the array, the other decides whether what is left is admissible. `media.go` hands the image, video, audio and file parts of a message to `modalities` before either runs.
 
 **The response side.**
 - `fold.go` — `BodyFolder` folds the host's SSE stream into one JSON body **as chunks arrive**, stripping the fields the client must not see before merging rather than after. A client that did not ask for logprobs never accumulates them. `fold_template.go` appends the text of a chunk that differs from the last merged one only in its content, without decoding it.
@@ -34,7 +34,7 @@ Everything a client sends is normalised here before it reaches a host, and every
 2. Unwrap `extra_body`.
 3. Reject any parameter absent from the table.
 4. Run every `StagePreValidation` rule.
-5. Check the images and videos the model takes, normalise the messages, then validate them.
+5. Check the images, videos and audio the model takes, turn its text files into text, normalise the messages, then validate them.
 6. Decode the typed `requestView`: `model`, `stream`, `max_tokens`, `max_completion_tokens`, `n`.
 7. Resolve the output-token limits and write them back into the document.
 8. Read the client's `LogprobIntent`.
@@ -80,12 +80,12 @@ The same pass is where the request record's `nodes` and `max_members` come from 
 
 ## Files are cut out before the decode
 
-Parsing, encoding and hashing a body each copy it, and the base64 of a picture or a video is nearly all of it. So `cutMedia` (`media_cut.go`) first replaces every quoted data URL of at least `mediaCutFloor` (4 KiB) with a short mark, the pipeline runs over the small body that is left, and the files are put back into one buffer of the final size. The prompt hash is taken over the same pieces, so `Result.PromptHash` answers without reading the body again, and `Result.TextBody` is the small body for a reader that needs only the text.
+Parsing, encoding and hashing a body each copy it, and the base64 of a picture, a video or audio is nearly all of it. So `cutMedia` (`media_cut.go`) first replaces every quoted data URL of at least `mediaCutFloor` (4 KiB), and every string as long under a `"data"` key, which is where audio has its base64, with a short mark, the pipeline runs over the small body that is left, and the files are put back into one buffer of the final size. The prompt hash is taken over the same pieces, so `Result.PromptHash` answers without reading the body again, and `Result.TextBody` is the small body for a reader that needs only the text.
 
 - **The answer is the one the whole body gives, or it is thrown away.** The cut stands only when nothing was refused and every mark was accepted as a file in a user message. A file in any other place, a repeated key, an unsupported file or broken JSON is normalised whole, so every refusal keeps its text. Such a body costs a second full parse when files are only a small part of it, because the cut body is then nearly as long as the whole one. A body over `MaxBodyBytes` is not cut; the whole path refuses it.
-- **Only a URL that JSON never escapes is cut**: letters, digits and `+/=:;,.-`. One with escaped slashes is normalised whole.
+- **Only a file that JSON never escapes is cut**: letters, digits and `+/=:;,.-`. One with escaped slashes is normalised whole.
 - **A mark cannot be forged.** It starts with 128 random bits drawn for the request.
-- **Nothing keeps the received body.** The `Result` holds the final body, the small one and the hash.
+- **Nothing keeps the received body.** The `Result` holds the final body, the small one and the hash. A body whose cut files were all text files has no mark left, so it is the final one and is held once.
 
 ## Which JSON decoder, and why
 
@@ -188,11 +188,13 @@ Every built-in preset is a JSON file in [`presets/`](./presets), embedded into t
 | `tools` | `allow`, `reject` | `allow` | `tools` is a 400 when rejected |
 | `parallel_tool_calls` | `keep`, `strip` | `keep` | `parallel_tool_calls` |
 | `reject_json_schema` | bool | false | `response_format` of type `json_schema` is a 400 |
-| `images`, `videos` | `allow`, `reject` | `reject` | `image_url` and `video_url` content parts ("Media parts") |
-| `images_max_count`, `videos_max_count` | 1 to 999 | 600, 10 | the most files of a kind one request may carry; for images the model's context window sets a limit of its own ([`modalities/README.md`](../modalities/README.md), "The context window") |
+| `images`, `videos`, `audio` | `allow`, `reject` | `reject` | `image_url`, `video_url` and `input_audio` content parts ("Media parts") |
+| `files` | `allow`, `reject` | `reject` | `file` content parts that hold text ("Media parts") |
+| `images_max_count`, `videos_max_count`, `audio_max_count`, `files_max_count` | 1 to 999 | 600, 10, 10, 10 | the most files of a kind one request may carry; for images the model's context window sets a limit of its own ([`modalities/README.md`](../modalities/README.md), "The context window") |
 | `images_max_pixels` | 1 to 178 956 970 | 178 956 970 | the most pixels the images of one request may have together |
 | `image_tokens_cap` | 1 to 1 048 576 | 4096 | the most prompt tokens one image is counted as, for the limiters and the ledgers; a smaller one counts a token per 28 × 28 pixels, at least 64, and every image 2 marker tokens on top |
 | `video_tokens_estimate` | 1 to 1 048 576 | 8192 | the prompt tokens one video is counted as, for the same two |
+| `audio_tokens_estimate` | 1 to 1 048 576 | 8192 | the prompt tokens one audio clip is counted as, for the same two |
 | `video_generation` | `allow`, `reject` | `reject` | `POST /v1/videos` for the model ([`videos/README.md`](../videos/README.md)); no part of a chat request |
 | `video_generation_max_per_host` | 1 to 64 | 2 | how many videos one host makes for this gateway at once |
 | `video_generation_max_tokens` | 1 to 235 929 600 | 500 000 | the dearest video a client may order, in tokens |
@@ -312,11 +314,16 @@ Content is accepted as a non-blank string, or as a non-empty array of `{type: "t
 
 ### Media parts
 
-`acceptMedia` (`media.go`) runs before the normalisation chain. In a `role: "user"` message it hands each content part to the model's `modalities.Settings`, which checks an image or a video of a kind that is on and gives back a `modalities.Part`. The later rules pass that type alone, so a part of a kind that is off, or in any other role, is refused by the same rule as an unknown part type. A content array that carries media keeps its parts and their order; one of text alone is still flattened. What a part and its file must be, and why: [`modalities/README.md`](../modalities/README.md).
+`acceptMedia` (`media.go`) runs before the normalisation chain. In a `role: "user"` message it hands each content part to the model's `modalities.Settings`, which checks an image, a video or audio of a kind that is on and gives back a `modalities.Part`. The later rules pass that type alone, so a part of a kind that is off, or in any other role, is refused by the same rule as an unknown part type. A content array that carries media keeps its parts and their order; one of text alone is still flattened. What a part and its file must be, and why: [`modalities/README.md`](../modalities/README.md).
 
-`Result.Media` counts the files, the images' pixels, the bytes of the files' URLs and the tokens they are estimated at. `Result.EstimatedTextTokens` leaves the URL bytes out, `EstimatedMediaTokens` is that estimate, and `EstimatedInputTokens` is their sum.
+A `file` part goes another way: `modalities.Settings.ReadTextFile` gives its text and `acceptMedia` puts a plain `text` part in its place, so no later rule can tell it from a paste and `Result.Media` does not count it ([`modalities/README.md`](../modalities/README.md), "Text files"). Two limits hold it before that:
 
-Special-token literals in text are not removed: the crash they cause in a vision model (CVE-2026-44222) is fixed in vLLM 0.20.0, older than any release media may be turned on for ([`docs/operations.md`](../docs/operations.md), "Images and video").
+- **The request as it arrives fits `MaxBodyBytes`**, like any other: which parts a body has is known only once it is parsed. Base64 takes a third more than the file, so this limit is never looser than for a paste, except for text JSON has to escape.
+- **The text of all files together fits `MaxBodyBytes` once escaped** (`encodedTextBytes`), or the request is a 413. A control byte is one byte of a file and six of a body, so without this a 10 MiB request could grow to 45 MiB before the limit on what a host is sent refuses it.
+
+`Result.Media` counts the media files, the images' pixels, the bytes the files take in the body and the tokens they are estimated at. `Result.EstimatedTextTokens` leaves those bytes out, `EstimatedMediaTokens` is that estimate, and `EstimatedInputTokens` is their sum.
+
+Special-token literals in text are not removed: the crash they cause in a vision model (CVE-2026-44222) is fixed in vLLM 0.20.0, older than any release media may be turned on for ([`docs/operations.md`](../docs/operations.md), "Media and text files").
 
 ## Response stripping
 
@@ -384,7 +391,7 @@ Reading the choices is what the answer costs: the walk is about 1.6 times the pr
 
 ### Capability errors
 
-`CapabilityLimits` parses vLLM's context-window refusal for the host's limit and the tokens the request needed, and `ToolChoiceUnsupportedMessage` is the tool-choice refusal verbatim. `MediaUnsupported` reads a build that takes no images or no videos: `At most 0 image(s) may be provided in one prompt.` from `vllm/multimodal/processing/context.py`, where a model that reads both kinds as one says `vision_chunk(s)` (`vllm/entrypoints/chat_utils.py`), and `{model} is not a multimodal model` from `vllm/multimodal/registry.py`, the same in vLLM 0.25.1 and 0.28.0. A limit above 0 counts the request's own files, and a file that is broken or too large is the request's fault too, so neither is read as one. These phrases are matched here and nowhere else.
+`CapabilityLimits` parses vLLM's context-window refusal for the host's limit and the tokens the request needed, and `ToolChoiceUnsupportedMessage` is the tool-choice refusal verbatim. `MediaUnsupported` reads a build that takes no images, no videos or no audio: `At most 0 image(s) may be provided in one prompt.` from `vllm/multimodal/processing/context.py`, where a model that reads both kinds as one says `vision_chunk(s)` (`vllm/entrypoints/chat_utils.py`), and `{model} is not a multimodal model` from `vllm/multimodal/registry.py`, the same in vLLM 0.25.1 and 0.28.0. A limit above 0 counts the request's own files, and a file that is broken or too large is the request's fault too, so neither is read as one. These phrases are matched here and nowhere else.
 
 A prompt with media is measured only after its files are read, by `v1/engine/input_processor.py`: `The decoder prompt (length {input}) is longer than the maximum model length of {limit}`, or `… plus the number of requested output tokens (at least 1) is longer than …`. Both read as the same refusal, over text alone too, so neither claims a miss.
 

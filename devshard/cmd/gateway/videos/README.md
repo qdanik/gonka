@@ -18,7 +18,7 @@ The routes are in [`api/videos.go`](../api/videos.go), the records in [`store/vi
 
 | Field | Values | Default |
 | --- | --- | --- |
-| `model` | a model with video generation on | required |
+| `model` | a model with video generation on; at most 256 letters, digits and `._-/`, and a refusal of any other name does not repeat it | required |
 | `prompt` | text | required |
 | `negative_prompt` | text | none |
 | `size` | `<width>x<height>`, each side 16 to 4096 | `1280x720` |
@@ -53,7 +53,7 @@ These are the host's own bounds. A model takes less than that: when its node ref
 
 The limit is per host and not per caller, so one caller can take every place there is.
 
-**What a video stays out of.** It takes no slot of the gateway's token limiter and books no tokens in its host's congestion windows (`RequestProfile.OutsideWindows`), so one video leaves room for the next and for chats; a host that is cut off, or full of chats, is still passed over. Its result reaches neither the congestion windows nor the host-health tracker, no failure quarantines a host, and nothing of it is cached. The nonce ledger files it under the terminal `video`, which the per-host findings leave out, and counts it in `generated_videos` or `failed_videos` ([`docs/accounting.md`](../docs/accounting.md), "Images and video").
+**What a video stays out of.** It takes no slot of the gateway's token limiter and books no tokens in its host's congestion windows (`RequestProfile.OutsideWindows`), so one video leaves room for the next and for chats; a host that is cut off, or full of chats, is still passed over. Its result reaches neither the congestion windows nor the host-health tracker, no failure quarantines a host, and nothing of it is cached. The nonce ledger files it under the terminal `video`, which the per-host findings leave out, and counts it in `generated_videos` or `failed_videos` ([`docs/accounting.md`](../docs/accounting.md), "Media").
 
 ## Restart
 

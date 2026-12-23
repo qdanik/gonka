@@ -1,6 +1,6 @@
 package accounting
 
-// MediaTotals counts the images and videos of the requests a host answered for the client, and the videos it was asked to generate. See docs/accounting.md, "Images and video".
+// MediaTotals counts the images, videos and audio clips of the requests a host answered for the client, and the videos it was asked to generate. See docs/accounting.md, "Media".
 type MediaTotals struct {
 	ImageRequests         uint64 `json:"image_requests"`
 	Images                uint64 `json:"images"`
@@ -8,6 +8,8 @@ type MediaTotals struct {
 	ImageTokens           uint64 `json:"image_tokens"`
 	VideoRequests         uint64 `json:"video_requests"`
 	Videos                uint64 `json:"videos"`
+	AudioRequests         uint64 `json:"audio_requests"`
+	AudioClips            uint64 `json:"audio_clips"`
 	GeneratedVideos       uint64 `json:"generated_videos"`
 	GeneratedVideoSeconds uint64 `json:"generated_video_seconds"`
 	FailedVideos          uint64 `json:"failed_videos"`
@@ -20,6 +22,8 @@ func (t *MediaTotals) add(other MediaTotals) {
 	t.ImageTokens += other.ImageTokens
 	t.VideoRequests += other.VideoRequests
 	t.Videos += other.Videos
+	t.AudioRequests += other.AudioRequests
+	t.AudioClips += other.AudioClips
 	t.GeneratedVideos += other.GeneratedVideos
 	t.GeneratedVideoSeconds += other.GeneratedVideoSeconds
 	t.FailedVideos += other.FailedVideos

@@ -1,4 +1,4 @@
-// Package modalities says what a model takes beside text and checks the images and video a request carries. See README.md.
+// Package modalities says what a model takes beside text and checks the images, video, audio and text files a request carries. See README.md.
 package modalities
 
 import (
@@ -19,6 +19,8 @@ const (
 type Settings struct {
 	Images          ImageSettings
 	Videos          VideoSettings
+	Audio           AudioSettings
+	Files           FileSettings
 	VideoGeneration VideoGenerationSettings
 }
 
@@ -35,6 +37,19 @@ type VideoSettings struct {
 	Policy         Policy
 	MaxCount       int
 	TokensEstimate uint64
+}
+
+// AudioSettings is a model's audio switch, its limit over one whole request, and the prompt tokens one clip is estimated at.
+type AudioSettings struct {
+	Policy         Policy
+	MaxCount       int
+	TokensEstimate uint64
+}
+
+// FileSettings is a model's switch for text files and its limit over one whole request.
+type FileSettings struct {
+	Policy   Policy
+	MaxCount int
 }
 
 // VideoGenerationSettings is a model's switch for making videos, how many one host makes at once, and the most tokens one video may cost.
@@ -62,17 +77,23 @@ func (settings Settings) Input() []string {
 	if settings.Videos.Policy == Allow {
 		taken = append(taken, Video)
 	}
+	if settings.Audio.Policy == Allow {
+		taken = append(taken, Audio)
+	}
+	if settings.Files.Policy == Allow {
+		taken = append(taken, File)
+	}
 	return taken
 }
 
-// AllowsAny reports a model that takes some kind of media.
+// AllowsAny reports a model that takes something beside text parts.
 func (settings Settings) AllowsAny() bool {
-	return settings.Images.Policy == Allow || settings.Videos.Policy == Allow
+	return settings.Images.Policy == Allow || settings.Videos.Policy == Allow || settings.Audio.Policy == Allow || settings.Files.Policy == Allow
 }
 
 // Validate refuses an unknown switch and a limit outside its ceiling, naming the filter knob that set it.
 func (settings Settings) Validate() error {
-	images, videos, generation := settings.Images, settings.Videos, settings.VideoGeneration
+	images, videos, audio, files, generation := settings.Images, settings.Videos, settings.Audio, settings.Files, settings.VideoGeneration
 	return errors.Join(
 		images.Policy.validate("images"),
 		validateLimit("images_max_count", images.MaxCount, MaxFiles),
@@ -81,6 +102,11 @@ func (settings Settings) Validate() error {
 		videos.Policy.validate("videos"),
 		validateLimit("videos_max_count", videos.MaxCount, MaxFiles),
 		validateLimit("video_tokens_estimate", videos.TokensEstimate, MaxTokensEstimate),
+		audio.Policy.validate("audio"),
+		validateLimit("audio_max_count", audio.MaxCount, MaxFiles),
+		validateLimit("audio_tokens_estimate", audio.TokensEstimate, MaxTokensEstimate),
+		files.Policy.validate("files"),
+		validateLimit("files_max_count", files.MaxCount, MaxFiles),
 		generation.Policy.validate("video_generation"),
 		validateLimit("video_generation_max_per_host", generation.MaxPerHost, MaxVideosPerHost),
 		validateLimit("video_generation_max_tokens", generation.MaxTokens, MaxVideoTokens),

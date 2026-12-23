@@ -13,6 +13,8 @@ func TestSettingsStayInsideTheirCeilings(t *testing.T) {
 	atCeilings := Settings{
 		Images: ImageSettings{Policy: Allow, MaxCount: MaxFiles, MaxPixels: MaxPixels, TokensCap: MaxTokensEstimate},
 		Videos: VideoSettings{Policy: Reject, MaxCount: MaxFiles, TokensEstimate: MaxTokensEstimate},
+		Audio:  AudioSettings{Policy: Reject, MaxCount: MaxFiles, TokensEstimate: MaxTokensEstimate},
+		Files:  FileSettings{Policy: Allow, MaxCount: MaxFiles},
 
 		VideoGeneration: VideoGenerationSettings{Policy: Allow, MaxPerHost: MaxVideosPerHost, MaxTokens: MaxVideoTokens},
 	}
@@ -27,6 +29,11 @@ func TestSettingsStayInsideTheirCeilings(t *testing.T) {
 		"videos \"\"":           func(settings *Settings) { settings.Videos.Policy = "" },
 		"videos_max_count":      func(settings *Settings) { settings.Videos.MaxCount = MaxFiles + 1 },
 		"video_tokens_estimate": func(settings *Settings) { settings.Videos.TokensEstimate = MaxTokensEstimate + 1 },
+		"audio \"on\"":          func(settings *Settings) { settings.Audio.Policy = "on" },
+		"audio_max_count":       func(settings *Settings) { settings.Audio.MaxCount = MaxFiles + 1 },
+		"audio_tokens_estimate": func(settings *Settings) { settings.Audio.TokensEstimate = 0 },
+		"files \"yes\"":         func(settings *Settings) { settings.Files.Policy = "yes" },
+		"files_max_count":       func(settings *Settings) { settings.Files.MaxCount = 0 },
 
 		"video_generation \"on\"":       func(settings *Settings) { settings.VideoGeneration.Policy = "on" },
 		"video_generation_max_per_host": func(settings *Settings) { settings.VideoGeneration.MaxPerHost = 0 },
@@ -41,21 +48,23 @@ func TestSettingsStayInsideTheirCeilings(t *testing.T) {
 }
 
 // Test flow:
-//  1. List what a model takes under each combination of the two switches.
+//  1. List what a model takes under combinations of the switches.
 //  2. Assert text always comes first and each kind is named exactly when its switch allows it.
 func TestInputNamesWhatTheSwitchesAllow(t *testing.T) {
 	for _, testCase := range []struct {
-		images, videos Policy
-		want           []string
+		images, videos, audio, files Policy
+		want                         []string
 	}{
-		{Reject, Reject, []string{"text"}},
-		{Allow, Reject, []string{"text", "image"}},
-		{Reject, Allow, []string{"text", "video"}},
-		{Allow, Allow, []string{"text", "image", "video"}},
+		{Reject, Reject, Reject, Reject, []string{"text"}},
+		{Allow, Reject, Reject, Reject, []string{"text", "image"}},
+		{Reject, Allow, Reject, Reject, []string{"text", "video"}},
+		{Reject, Reject, Allow, Reject, []string{"text", "audio"}},
+		{Reject, Reject, Reject, Allow, []string{"text", "file"}},
+		{Allow, Allow, Allow, Allow, []string{"text", "image", "video", "audio", "file"}},
 	} {
-		settings := Settings{Images: ImageSettings{Policy: testCase.images}, Videos: VideoSettings{Policy: testCase.videos}}
+		settings := Settings{Images: ImageSettings{Policy: testCase.images}, Videos: VideoSettings{Policy: testCase.videos}, Audio: AudioSettings{Policy: testCase.audio}, Files: FileSettings{Policy: testCase.files}}
 		if got := settings.Input(); !slices.Equal(got, testCase.want) || settings.AllowsAny() != (len(testCase.want) > 1) {
-			t.Errorf("images %s, videos %s: Input() = %v, AllowsAny() = %t; want %v", testCase.images, testCase.videos, got, settings.AllowsAny(), testCase.want)
+			t.Errorf("images %s, videos %s, audio %s, files %s: Input() = %v, AllowsAny() = %t; want %v", testCase.images, testCase.videos, testCase.audio, testCase.files, got, settings.AllowsAny(), testCase.want)
 		}
 	}
 }

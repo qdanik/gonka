@@ -19,7 +19,7 @@ graph TD
     subgraph boundary["boundary"]
         API["api<br/>HTTP, auth, admission, cache"]
         FIL["filters<br/>request rules, response fold"]
-        MOD["modalities<br/>images and video"]
+        MOD["modalities<br/>images, video, audio, text files"]
         VID["videos<br/>generated videos"]
     end
     subgraph routing["routing and execution"]

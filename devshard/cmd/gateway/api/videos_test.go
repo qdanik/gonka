@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"devshard/cmd/gateway/config"
+	"devshard/cmd/gateway/internal/logcapture"
 	"devshard/cmd/gateway/internal/logkey"
 	"devshard/cmd/gateway/store"
 	"devshard/cmd/gateway/videos"
@@ -118,6 +119,7 @@ func TestAVideoIsOrderedAndReadBack(t *testing.T) {
 // Test flow:
 //  1. Order a video that must be refused before it costs a nonce: by the body, the model, the caller, the price, the switch, or the chain.
 //  2. Assert the status, a message that names the reason, and no order.
+//  3. Assert an order without a valid model name gets a short answer and one refusal line that names no model.
 func TestAVideoIsRefusedBeforeItCostsANonce(t *testing.T) {
 	body := func(changes string) string { return `{"model":"qwen","prompt":"a cat"` + changes + `}` }
 	for _, testCase := range []struct {
@@ -126,12 +128,15 @@ func TestAVideoIsRefusedBeforeItCostsANonce(t *testing.T) {
 		headers map[string]string
 		tune    func(*config.Config)
 		off     bool
+		noModel bool
 		want    int
 		says    string
 	}{
 		{name: "an unknown field", body: body(`,"lora":"/etc/passwd"`), want: http.StatusBadRequest, says: "lora"},
 		{name: "no prompt", body: `{"model":"qwen"}`, want: http.StatusBadRequest, says: "prompt is required"},
-		{name: "no model", body: `{"prompt":"a cat"}`, want: http.StatusBadRequest, says: "model is required"},
+		{name: "no model", body: `{"prompt":"a cat"}`, noModel: true, want: http.StatusBadRequest, says: "model is required"},
+		{name: "a model name too long", body: `{"model":"` + strings.Repeat("m", 300) + `","prompt":"a cat"}`, noModel: true, want: http.StatusBadRequest, says: "at most 256"},
+		{name: "a model name with a line break", body: `{"model":"qwen\nother","prompt":"a cat"}`, noModel: true, want: http.StatusBadRequest, says: "at most 256"},
 		{name: "a model nobody serves", body: `{"model":"other","prompt":"a cat"}`, headers: adminHeaders(), want: http.StatusBadRequest, says: "unsupported model"},
 		{name: "a model closed to the caller", body: body(""), tune: func(next *config.Config) {
 			grantAccess(next, map[string]string{"qwen": config.ModelAccessAPIKey, "other": config.ModelAccessOpen})
@@ -145,6 +150,7 @@ func TestAVideoIsRefusedBeforeItCostsANonce(t *testing.T) {
 			if tune == nil {
 				tune = func(*config.Config) {}
 			}
+			lines := logcapture.Install(t)
 			live := newVideoHarness(t, tune)
 			if testCase.off {
 				live = newHarness(t)
@@ -152,6 +158,12 @@ func TestAVideoIsRefusedBeforeItCostsANonce(t *testing.T) {
 			got := live.request(t, http.MethodPost, "/v1/videos", testCase.body, testCase.headers)
 			if got.Code != testCase.want || !strings.Contains(got.Body.String(), testCase.says) {
 				t.Errorf("POST = %d %s, want %d naming %q", got.Code, got.Body.String(), testCase.want, testCase.says)
+			}
+			if testCase.noModel {
+				refused := refusalLines(t, live, lines, refusedLineMessage)
+				if len(refused) != 1 || logcapture.Field(refused[0], logkey.Model) != nil || got.Body.Len() >= 1<<10 {
+					t.Errorf("refusal lines = %+v, answer of %d bytes; want one line without a model and under 1 KiB", refused, got.Body.Len())
+				}
 			}
 			if len(live.videos.orders) != 0 {
 				t.Errorf("orders = %+v, want none", live.videos.orders)

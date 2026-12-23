@@ -36,11 +36,16 @@ func cutMedia(body []byte) *mediaCut {
 	secret, files := rand.Text(), map[string][]byte{}
 	kept, at := 0, 0
 	for {
-		found := bytes.Index(body[at:], []byte(quotedDataURL))
+		found := bytes.Index(body[at:], []byte(quotedData))
 		if found < 0 {
 			break
 		}
-		start := at + found + 1
+		at += found
+		start, mayBeFile := fileStart(body, at)
+		if !mayBeFile {
+			at += len(quotedData)
+			continue
+		}
 		at = start
 		for at < len(body) && plainURLBytes[body[at]] {
 			at++
@@ -57,6 +62,16 @@ func cutMedia(body []byte) *mediaCut {
 		return nil
 	}
 	return &mediaCut{body: bytes.Join(append(pieces, body[kept:]), nil), secret: []byte(secret), files: files}
+}
+
+func fileStart(body []byte, quote int) (start int, mayBeFile bool) {
+	if bytes.HasPrefix(body[quote:], []byte(quotedDataURL)) {
+		return quote + 1, true
+	}
+	afterKey, isKey := bytes.CutPrefix(body[quote:], []byte(quotedDataKey))
+	value, hasValue := bytes.CutPrefix(bytes.TrimLeft(afterKey, jsonWhitespace), []byte(":"))
+	text, isText := bytes.CutPrefix(bytes.TrimLeft(value, jsonWhitespace), []byte(`"`))
+	return len(body) - len(text), isKey && hasValue && isText
 }
 
 func (cut *mediaCut) normalize(options Options) (Result, bool) {
@@ -77,8 +92,10 @@ func (cut *mediaCut) normalize(options Options) (Result, bool) {
 	for _, piece := range cut.restored(canonical) {
 		hash.Write(piece)
 	}
-	result.promptHash, result.textBody = hash.Sum(nil), result.Body
-	result.Body = bytes.Join(cut.restored(result.Body), nil)
+	result.promptHash = hash.Sum(nil)
+	if pieces := cut.restored(result.Body); len(pieces) > 1 {
+		result.textBody, result.Body = result.Body, bytes.Join(pieces, nil)
+	}
 	result.Shape = document.shape
 	return result, true
 }

@@ -3,6 +3,7 @@ package filters
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/json"
 	"image"
 	"image/png"
 	"slices"
@@ -44,6 +45,24 @@ func mediaKnobs(images, videos modalities.Policy) FilterKnobs {
 	return FilterKnobs{Images: &images, Videos: &videos}
 }
 
+func knobsOfEveryKind(policy modalities.Policy) FilterKnobs {
+	knobs := mediaKnobs(policy, policy)
+	knobs.Audio, knobs.Files = &policy, &policy
+	return knobs
+}
+
+func wavSample(samples string) string {
+	return "RIFF\xff\xff\xff\xffWAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x80\x3e\x00\x00\x00\x7d\x00\x00\x02\x00\x10\x00data\xff\xff\xff\xff" + samples
+}
+
+func audioPartJSON(file string) string {
+	return audioPart(base64.StdEncoding.EncodeToString([]byte(file)))
+}
+
+func filePartJSON(name, url string) string {
+	return `{"type":"file","file":{"filename":"` + name + `","file_data":"` + url + `"}}`
+}
+
 func normalizeMessagesWithKnobs(t *testing.T, knobs FilterKnobs, messages string) (Result, error) {
 	t.Helper()
 	profile := composeForTest(t, presetsTestQwenModel, ModelSetting{Filters: knobs})
@@ -74,6 +93,118 @@ func TestMediaPartsFollowTheirOwnSwitch(t *testing.T) {
 					t.Errorf("images %s, videos %s: %s error = %v, want a 400 naming it", images, videos, partType, err)
 				}
 			}
+		}
+	}
+}
+
+// Test flow:
+//  1. Send an audio part to a model that takes audio alone, to one that takes everything else, and in the messages of the other roles.
+//  2. Assert only the user's part under its own switch passes, and every other is a 400 naming the part type.
+//  3. Assert an audio_url part is refused with every switch on.
+func TestAudioFollowsItsOwnSwitch(t *testing.T) {
+	audio, allow, reject := audioPartJSON(wavSample("samples!")), modalities.Allow, modalities.Reject
+	audioAlone, allButAudio := FilterKnobs{Audio: &allow}, knobsOfEveryKind(allow)
+	allButAudio.Audio = &reject
+	if result, err := normalizeMessagesWithKnobs(t, audioAlone, userContentJSON(audio)); err != nil || !modalities.CarriesFile(result.Body) {
+		t.Errorf("audio on: error = %v, body %s; want the clip in it", err, result.Body)
+	}
+	for name, testCase := range map[string]struct {
+		knobs         FilterKnobs
+		message, want string
+	}{
+		"audio off":         {allButAudio, userContentJSON(audio), `messages[0].content[0].type has unsupported value "input_audio"`},
+		"system message":    {audioAlone, `{"role":"system","content":[` + audio + `]}`, `messages[0].content[0].type has unsupported value "input_audio"`},
+		"assistant message": {audioAlone, `{"role":"assistant","content":[` + audio + `]}`, `messages[0].content[0].type has unsupported value "input_audio"`},
+		"audio by url":      {knobsOfEveryKind(allow), userContentJSON(`{"type":"audio_url","audio_url":{"url":"data:audio/wav;base64,UklG"}}`), `messages[0].content[0].type has unsupported value "audio_url"`},
+	} {
+		if _, err := normalizeMessagesWithKnobs(t, testCase.knobs, testCase.message); ErrorStatus(err, 0) != 400 || err.Error() != testCase.want {
+			t.Errorf("%s: error = %v, want a 400 %q", name, err, testCase.want)
+		}
+	}
+}
+
+// Test flow:
+//  1. Send a text file to a model that takes files alone, to one that takes everything else, and in the messages of the other roles.
+//  2. Assert only the user's part under its own switch passes, and every other is a 400 naming the part type.
+func TestFilesFollowTheirOwnSwitch(t *testing.T) {
+	const want = `messages[0].content[0].type has unsupported value "file"`
+	file, allow, reject := textFilePart("hello"), modalities.Allow, modalities.Reject
+	filesAlone, allButFiles := FilterKnobs{Files: &allow}, knobsOfEveryKind(allow)
+	allButFiles.Files = &reject
+	if _, err := normalizeMessagesWithKnobs(t, filesAlone, userContentJSON(file)); err != nil {
+		t.Errorf("files on: error = %v, want nil", err)
+	}
+	for name, testCase := range map[string]struct {
+		knobs   FilterKnobs
+		message string
+	}{
+		"files off":         {allButFiles, userContentJSON(file)},
+		"system message":    {filesAlone, `{"role":"system","content":[` + file + `]}`},
+		"assistant message": {filesAlone, `{"role":"assistant","content":[` + file + `]}`},
+	} {
+		if _, err := normalizeMessagesWithKnobs(t, testCase.knobs, testCase.message); ErrorStatus(err, 0) != 400 || err.Error() != want {
+			t.Errorf("%s: error = %v, want a 400 %q", name, err, want)
+		}
+	}
+}
+
+// Test flow:
+//  1. Send a file beside a question, alone, and beside a picture, and each time the same request with the file's text pasted in its place.
+//  2. Assert both give the same Result: body, prompt text, estimates and media, and the same prompt hash.
+func TestAFileIsWorthItsPastedText(t *testing.T) {
+	content := "name,\"value\"\n<b>\t\u2028\x07\x7fконец " + strings.Repeat("0123456789", 2*mediaCutFloor)
+	pasted, err := json.Marshal("File \"a.csv\":\n" + content)
+	if err != nil {
+		t.Fatalf("json.Marshal(): %v", err)
+	}
+	file, paste := filePartJSON("a.csv", mediaDataURL("text/csv", content)), `{"type":"text","text":`+string(pasted)+`}`
+	question, picture := `{"type":"text","text":"sum it up"}`, imagePartJSON(mediaDataURL("image/png", pngSample(t)))
+	for name, beside := range map[string][]string{"alone": nil, "beside a question": {question}, "beside a picture": {question, picture}} {
+		got, gotErr := normalizeMessagesWithKnobs(t, knobsOfEveryKind(modalities.Allow), userContentJSON(append(beside, file)...))
+		want, wantErr := normalizeMessagesWithKnobs(t, knobsOfEveryKind(modalities.Allow), userContentJSON(append(beside, paste)...))
+		if gotErr != nil || wantErr != nil {
+			t.Fatalf("%s: file error = %v, paste error = %v, want none", name, gotErr, wantErr)
+		}
+		gotHash, _ := got.PromptHash()
+		wantHash, _ := want.PromptHash()
+		if !bytes.Equal(got.Body, want.Body) || !bytes.Equal(got.TextBody(), want.TextBody()) || !bytes.Equal(gotHash, wantHash) ||
+			got.EstimatedInputTokens() != want.EstimatedInputTokens() || got.Media != want.Media {
+			t.Errorf("%s: a file gives %d bytes, %d tokens, %+v; its paste %d, %d, %+v", name, len(got.Body), got.EstimatedInputTokens(), got.Media, len(want.Body), want.EstimatedInputTokens(), want.Media)
+		}
+	}
+}
+
+// Test flow:
+//  1. Measure each ASCII byte and some longer characters as encoded text, and assert the size is what the body's encoder writes.
+//  2. Send files whose control bytes fit the request but grow past the body limit once encoded, in one file and in two, and assert a 413.
+//  3. Assert a file as many bytes long whose text needs no escapes passes.
+func TestFilesCannotOutgrowTheBodyLimit(t *testing.T) {
+	characters := "я😀\u2028\u2029"
+	for char := range 0x80 {
+		characters += string(rune(char))
+	}
+	for _, char := range characters {
+		character := string(char)
+		encoded, err := (&Document{raw: map[string]any{"a": character}}).Marshal()
+		if err != nil {
+			t.Fatalf("Marshal(): %v", err)
+		}
+		if got, want := encodedTextBytes(character), len(encoded)-len(`{"a":""}`); got != want {
+			t.Errorf("encodedTextBytes(%q) = %d, want %d", character, got, want)
+		}
+	}
+	whole, half := strings.Repeat("\x01", MaxBodyBytes/6), strings.Repeat("\x01", MaxBodyBytes/12)
+	for name, testCase := range map[string]struct {
+		files  []string
+		status int
+	}{
+		"one file":     {[]string{textFilePart(whole)}, 413},
+		"two together": {[]string{textFilePart(half), textFilePart(half)}, 413},
+		"half of it":   {[]string{textFilePart(half)}, 0},
+		"plain text":   {[]string{textFilePart(strings.Repeat("a", MaxBodyBytes/6))}, 0},
+	} {
+		if _, err := normalizeMessagesWithKnobs(t, knobsOfEveryKind(modalities.Allow), userContentJSON(testCase.files...)); ErrorStatus(err, 0) != testCase.status {
+			t.Errorf("%s: error = %v, want status %d", name, err, testCase.status)
 		}
 	}
 }
@@ -112,7 +243,7 @@ func TestMediaPartsKeepTheirOrderAndLoseUnknownFields(t *testing.T) {
 	if !strings.Contains(string(result.Body), want) {
 		t.Errorf("body = %s\nwant it to contain %s", result.Body, want)
 	}
-	if wantUsage := (modalities.Usage{Images: 1, Videos: 1, Pixels: 1, LargestImagePixels: 1, URLBytes: len(imageURL) + len(videoURL), ImageTokens: wantImageTokens, ImageAreaTokens: 1, VideoTokens: wantVideoTokens}); result.Media != wantUsage {
+	if wantUsage := (modalities.Usage{Images: 1, Videos: 1, Pixels: 1, LargestImagePixels: 1, EncodedBytes: len(imageURL) + len(videoURL), ImageTokens: wantImageTokens, ImageAreaTokens: 1, VideoTokens: wantVideoTokens}); result.Media != wantUsage {
 		t.Errorf("Media = %+v, want %+v", result.Media, wantUsage)
 	}
 }

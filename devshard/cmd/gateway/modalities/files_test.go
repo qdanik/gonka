@@ -96,6 +96,19 @@ func jpegWithSecondFrame(t *testing.T) string {
 	return photo[:2] + "\xff\xc0\x00\x0b\x08\xfd\xe8\xfd\xe8\x01\x01\x11\x00" + photo[2:]
 }
 
+func jpegWithHeader(t *testing.T, header string) string {
+	t.Helper()
+	photo := jpegFile(t, 16, 16)
+	return photo[:2] + header + photo[2:]
+}
+
+func jpegHidingFrame(marker, segment string) string {
+	return "\xff\xd8\xff\xe0\x00\x10\x4a\x46\x49\x46\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00" +
+		"\xff\xc0\x00\x0b\x08\x00\x40\x00\x40\x01\x01\x11\x00" +
+		"\xff" + marker + segment +
+		"\xff\xda\x00\x08\x01\x01\x00\x00\x3f\x00\x00\x00\xff\xd9"
+}
+
 func gifClaimingFrame(t *testing.T, width, height uint16) string {
 	t.Helper()
 	file := []byte(gifFile(t))
@@ -189,6 +202,46 @@ func TestWholeMediaFilesAreAccepted(t *testing.T) {
 	for name, file := range videos {
 		if _, err := checkVideoFile([]byte(file)); err != nil {
 			t.Errorf("%s: checkVideoFile() = %v, want nil", name, err)
+		}
+	}
+}
+
+// Test flow:
+//  1. Check JPEGs with each segment an ordinary file carries before its scan: a progressive frame, EXIF, XMP, ICC, Photoshop, a comment, a restart interval and fill bytes.
+//  2. Assert each is accepted.
+//  3. Check a 64 by 64 JPEG with an 18000 by 18000 frame inside a segment Pillow does not skip by its length, and ones with a marker Pillow does not know or the standard ends the picture at.
+//  4. Assert each is refused.
+func TestOnlyJPEGMarkersPillowReadsAlikeAreAccepted(t *testing.T) {
+	for name, file := range map[string]string{
+		"progressive":      strings.Replace(jpegFile(t, 16, 16), "\xff\xc0", "\xff\xc2", 1),
+		"exif":             jpegWithHeader(t, "\xff\xe1\x00\x08Exif\x00\x00"),
+		"xmp":              jpegWithHeader(t, "\xff\xe1\x00\x1fhttp://ns.adobe.com/xap/1.0/\x00"),
+		"icc":              jpegWithHeader(t, "\xff\xe2\x00\x10ICC_PROFILE\x00\x01\x01"),
+		"photoshop":        jpegWithHeader(t, "\xff\xed\x00\x10Photoshop 3.0\x00"),
+		"comment":          jpegWithHeader(t, "\xff\xfe\x00\x07hello"),
+		"restart interval": jpegWithHeader(t, "\xff\xdd\x00\x04\x00\x01"),
+		"fill bytes":       jpegWithHeader(t, "\xff\xff\xff"),
+	} {
+		if _, err := checkImageFile([]byte(file)); err != nil {
+			t.Errorf("%s: checkImageFile() = %v, want nil", name, err)
+		}
+	}
+
+	const (
+		hiddenFrame  = "\x00\x0f\xff\xc0\x00\x0b\x08\x46\x50\x46\x50\x01\x01\x11\x00"
+		hiddenHeader = "\x00\x0b\x08\x46\x50\x46\x50\x01\x01\x11\x00"
+	)
+	for name, file := range map[string]string{
+		"extension C8":    jpegHidingFrame("\xc8", hiddenFrame),
+		"extension F0":    jpegHidingFrame("\xf0", hiddenFrame),
+		"extension FD":    jpegHidingFrame("\xfd", hiddenFrame),
+		"hierarchical DE": jpegHidingFrame("\xde", hiddenHeader),
+		"reserved 02":     jpegHidingFrame("\x02", hiddenFrame),
+		"temporary 01":    jpegHidingFrame("\x01", ""),
+		"end of image D9": jpegHidingFrame("\xd9", ""),
+	} {
+		if _, err := checkImageFile([]byte(file)); err == nil {
+			t.Errorf("%s: checkImageFile() = nil, want a refusal", name)
 		}
 	}
 }
