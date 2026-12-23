@@ -12,6 +12,7 @@ func openSettings() Settings {
 		Images: ImageSettings{Policy: Allow, MaxCount: 100, MaxPixels: MaxPixels, TokensCap: 4096},
 		Videos: VideoSettings{Policy: Allow, MaxCount: 10, TokensEstimate: 8192},
 		Audio:  AudioSettings{Policy: Allow, MaxCount: 10, TokensEstimate: 8192},
+		Files:  FileSettings{Policy: Allow, MaxCount: 10},
 	}
 }
 

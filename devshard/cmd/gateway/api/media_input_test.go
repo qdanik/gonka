@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
@@ -78,6 +79,73 @@ func TestAudioIsCarriedAsMedia(t *testing.T) {
 	if held := budget.Held(); held != 0 {
 		t.Errorf("the media budget holds %d bytes after the race, want 0", held)
 	}
+}
+
+// Test flow:
+//  1. Send a file to a model that takes none, and assert the 400 names the part and no host is asked.
+//  2. Turn files on under a 20 000-token context the tokenizer counts, and send a file and a paste of the same text, both within the context, past it, and past what a host's request holds.
+//  3. Assert both get the same status and the same error, and the same raced body, counts and source, with no media in either.
+func TestAFileMeetsEveryLimitItsPastedTextMeets(t *testing.T) {
+	forFiles, forPastes := newHarness(t, pinContextLength(mediaContextLength), enableStatsTokenizer), newHarness(t, pinContextLength(mediaContextLength), enableStatsTokenizer)
+	ask := func(live *harness, part string) *httptest.ResponseRecorder {
+		live.inference.raced.Store(nil)
+		return live.request(t, http.MethodPost, "/v1/chat/completions", `{"model":"`+mediaChatModel+`","max_tokens":100,"messages":[{"role":"user","content":[`+part+`]}]}`, nil)
+	}
+	fileOf := func(text string) string {
+		return `{"type":"file","file":{"filename":"a.txt","file_data":"data:text/plain;base64,` + base64.StdEncoding.EncodeToString([]byte(text)) + `"}}`
+	}
+	if off := ask(forFiles, fileOf("hello")); off.Code != http.StatusBadRequest || !strings.Contains(off.Body.String(), `has unsupported value \"file\"`) || forFiles.inference.raced.Load() != nil {
+		t.Fatalf("files off: status = %d, body %s; want a 400 that names the part, and no race", off.Code, off.Body.String())
+	}
+	patchFilters(t, forFiles, mediaChatModel, `{"filters":{"files":"allow"}}`)
+
+	for name, testCase := range map[string]struct {
+		text   string
+		tokens uint64
+		status int
+	}{
+		"within the context":  {strings.Repeat("a line of text ", 1000), 4_000, http.StatusOK},
+		"past the context":    {strings.Repeat("a line of text ", 10_000), 40_000, http.StatusBadRequest},
+		"past a host's limit": {strings.Repeat("\"", 4_800_000), 4_000, http.StatusRequestEntityTooLarge},
+	} {
+		for _, live := range []*harness{forFiles, forPastes} {
+			live.server.promptTokens = &fakePromptTokens{tokens: testCase.tokens, known: true}
+		}
+		file := ask(forFiles, fileOf(testCase.text))
+		racedFile := forFiles.inference.raced.Load()
+		paste := ask(forPastes, `{"type":"text","text":"File \"a.txt\":\n`+strings.ReplaceAll(testCase.text, `"`, `\"`)+`"}`)
+		racedPaste := forPastes.inference.raced.Load()
+
+		if file.Code != testCase.status || paste.Code != testCase.status || (racedFile != nil) != (testCase.status == http.StatusOK) {
+			t.Fatalf("%s: file = %d (%s), paste = %d; want %d", name, file.Code, file.Body.String(), paste.Code, testCase.status)
+		}
+		if testCase.status != http.StatusOK {
+			if gotError, wantError := errorMessageOf(t, file), errorMessageOf(t, paste); gotError != wantError {
+				t.Errorf("%s: file error %q, paste error %q", name, gotError, wantError)
+			}
+			continue
+		}
+		got, want := racedFile.Params.(user.InferenceParams), racedPaste.Params.(user.InferenceParams)
+		if !bytes.Equal(got.Prompt, want.Prompt) || !bytes.Equal(got.PromptHash, want.PromptHash) || got.InputLength != want.InputLength {
+			t.Errorf("%s: a file races %d bytes at length %d, its paste %d at %d", name, len(got.Prompt), got.InputLength, len(want.Prompt), want.InputLength)
+		}
+		if racedFile.InputTokens != racedPaste.InputTokens || racedFile.InputTokensSource != racedPaste.InputTokensSource || !racedFile.Media.IsEmpty() {
+			t.Errorf("%s: a file counts %d tokens from %q with media %+v, its paste %d from %q", name, racedFile.InputTokens, racedFile.InputTokensSource, racedFile.Media, racedPaste.InputTokens, racedPaste.InputTokensSource)
+		}
+	}
+}
+
+func errorMessageOf(t *testing.T, recorder *httptest.ResponseRecorder) string {
+	t.Helper()
+	var refusal struct {
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &refusal); err != nil || refusal.Error.Message == "" {
+		t.Fatalf("refusal %s holds no message: %v", recorder.Body.String(), err)
+	}
+	return refusal.Error.Message
 }
 
 // Test flow:
@@ -239,8 +307,8 @@ func TestTheModelListReportsMediaInput(t *testing.T) {
 	if got := architecture(); got.Modality != "text->text" || !slices.Equal(got.InputModalities, []string{"text"}) {
 		t.Errorf("before: %+v", got)
 	}
-	patchFilters(t, live, mediaChatModel, `{"filters":{"images":"allow","videos":"allow","audio":"allow"}}`)
-	if got := architecture(); got.Modality != "text+image+video+audio->text" || !slices.Equal(got.InputModalities, []string{"text", "image", "video", "audio"}) {
+	patchFilters(t, live, mediaChatModel, `{"filters":{"images":"allow","videos":"allow","audio":"allow","files":"allow"}}`)
+	if got := architecture(); got.Modality != "text+image+video+audio+file->text" || !slices.Equal(got.InputModalities, []string{"text", "image", "video", "audio", "file"}) {
 		t.Errorf("after: %+v", got)
 	}
 }

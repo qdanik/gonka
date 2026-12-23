@@ -1,6 +1,6 @@
 # `modalities` — what a model takes and makes beside text
 
-A request may carry images, video and audio when its model's profile allows them, and a model may be set to generate videos, which [`videos`](../videos/README.md) then orders from its hosts. This package holds the switches and limits of one model (`Settings`), checks each file a client sends (`Settings.Accept`) and counts what a request carries (`Usage`). It knows nothing about messages or HTTP, and of the filters only their knobs' names, which `Settings.Validate` refuses a value under: [`filters`](../filters/README.md) walks a request's messages and hands each content part here, and the admin API reads and writes the settings through a model's filters. How an operator turns a kind on: [`docs/operations.md`](../docs/operations.md), "Images and video".
+A request may carry images, video, audio and text files when its model's profile allows them, and a model may be set to generate videos, which [`videos`](../videos/README.md) then orders from its hosts. This package holds the switches and limits of one model (`Settings`), checks each file a client sends (`Settings.Accept`) and counts what a request carries (`Usage`). It knows nothing about messages or HTTP, and of the filters only their knobs' names, which `Settings.Validate` refuses a value under: [`filters`](../filters/README.md) walks a request's messages and hands each content part here, and the admin API reads and writes the settings through a model's filters. How an operator turns a kind on: [`docs/operations.md`](../docs/operations.md), "Media and text files".
 
 | File | What it holds |
 | --- | --- |
@@ -9,6 +9,7 @@ A request may carry images, video and audio when its model's profile allows them
 | `parts.go` | one content part: its shape, its `data:` URL, its media type |
 | `files.go` | which format a file is, and what a picture must weigh |
 | `image_formats.go`, `video_formats.go`, `audio_formats.go` | the form of each format |
+| `text_files.go` | the text that takes the place of a file part |
 | `usage.go` | what one request carries, held against the model's limits |
 | `window.go` | the image limits a model's context window sets |
 | [`evals/images`](./evals/images/README.md) | a golden set that shows whether a live model tells pictures apart; the gateway binary does not import it |
@@ -19,7 +20,7 @@ Every field is a filter knob, so it has a default in `filters/presets/default.js
 
 | Setting | Knob | Default | Ceiling | Why it is per model |
 | --- | --- | --- | --- | --- |
-| `Images.Policy`, `Videos.Policy`, `Audio.Policy` | `images`, `videos`, `audio` | `reject` | | only some models read a kind, and only some of their hosts are ready for it |
+| `Images.Policy`, `Videos.Policy`, `Audio.Policy`, `Files.Policy` | `images`, `videos`, `audio`, `files` | `reject` | | only some models read a kind, and only some of their hosts are ready for it |
 | `Images.MaxCount` | `images_max_count` | 600 | 999 | a host's `--limit-mm-per-prompt`; the context window usually sets a lower limit ("The context window") |
 | `Images.MaxPixels` | `images_max_pixels` | 178 956 970 | 178 956 970 | the memory the model's hosts have to decode one request |
 | `Images.TokensCap` | `image_tokens_cap` | 4096 | 1 048 576 | each vision model scales a large picture down to its own limit |
@@ -27,6 +28,7 @@ Every field is a filter knob, so it has a default in `filters/presets/default.js
 | `Videos.TokensEstimate` | `video_tokens_estimate` | 8192 | 1 048 576 | a video's frames and dimensions are not read, so every video is counted the same |
 | `Audio.MaxCount` | `audio_max_count` | 10 | 999 | as for images |
 | `Audio.TokensEstimate` | `audio_tokens_estimate` | 8192 | 1 048 576 | a clip's length is not read, so every clip is counted the same |
+| `Files.MaxCount` | `files_max_count` | 10 | 999 | how many files a client may put into one prompt; their size is bounded as text is |
 | `VideoGeneration.Policy` | `video_generation` | `reject` | | only a video model generates videos, on hosts that run its node |
 | `VideoGeneration.MaxPerHost` | `video_generation_max_per_host` | 2 | 64 | how many videos the model's nodes make at once |
 | `VideoGeneration.MaxTokens` | `video_generation_max_tokens` | 500 000 | 235 929 600 | the most one video may cost; the ceiling is the largest video a host accepts |
@@ -78,6 +80,20 @@ The accepted formats, the 200:1 limit on a picture's sides and the pixels a byte
 - **The media type is a bare one from a fixed list.** vLLM splits the URL at its first `;`, so `image/png;charset=utf-8;base64,` is a 501 there, and it reads `video/jpeg` as a list of JPEG frames.
 - **A part is rebuilt from `url`, and `detail` for an image.** Anything else is dropped: vLLM reads a `uuid` there as a media cache key, which a client must not choose.
 - **Audio comes as `input_audio` alone**, with `data`, base64 without a `data:` prefix, and `format`, `wav` or `mp3`; the part is rebuilt from those two. `audio_url` is refused, so a clip has one form.
+
+## Text files
+
+vLLM has no file part, so a `file` part never reaches a host. `ReadTextFile` takes `{"type":"file","file":{"filename":"notes.md","file_data":"data:text/markdown;base64,..."}}` and gives back the text that stands in its place:
+
+```text
+File "notes.md":
+<the file's text, unchanged>
+```
+
+- **From there on it is text.** The caller puts it in as an ordinary `text` part, so it is in no `Usage`, and the context check, the token count, the price, the prompt hash and the body limits treat it as if the client had pasted it.
+- **The content decides, not the media type or the name.** A file is text when it is valid UTF-8 without NUL bytes, whatever type its URL claims. A PDF may be written in ASCII alone, so it is refused by its signature. Every binary file gets the same refusal, and an empty file has one of its own.
+- **The name is the client's, so it is held to one line.** It is 1 to 255 bytes, and Go's `strconv.Quote` escapes the quotes, line breaks and control characters in it. The text itself may say anything, as pasted text may.
+- **`file_id` is refused.** The gateway stores no files.
 
 ## Files
 

@@ -32,7 +32,7 @@ The slot outlives the handler when the race does. A race whose client left, or w
 1. `unwrapExtraBody` — hoist `extra_body` into the top level.
 2. `rejectUnknownParameters` — a parameter absent from the table is refused. The gateway does not forward what it has not been taught.
 3. `applyStage(StagePreValidation)` — type and range checks, strips; then `validateStopTokenIDs` against the model's vocabulary.
-4. `acceptMedia` → `normalizeMessages` → `validateMessages` — message hygiene, separate because a message is a nested document. `acceptMedia` checks the images, videos and audio the model takes; the rules after it refuse any other part that is not text.
+4. `acceptMedia` → `normalizeMessages` → `validateMessages` — message hygiene, separate because a message is a nested document. `acceptMedia` checks the images, videos and audio the model takes and puts the text of its text files in their place, so every step after it reads a file as pasted text; the rules after it refuse any other part that is not text.
 5. `decodeRequestView` — the typed view of what the client asked for.
 6. `applyOutputTokenLimits` — default and cap, per model.
 7. `decodeLogprobIntent` — **read here, before the next stage**, because `StagePostLimits` caps `top_logprobs` and afterwards the document says the width that goes on the wire, not the one the client asked for.
@@ -147,7 +147,7 @@ The "always stripped" list is **derived** from the two above, not written out a 
 
 | Bound | Value | What it bounds |
 | --- | --- | --- |
-| `chatIngestLimit` | 10 MiB | one request body as it arrives |
+| `chatIngestLimit` | 10 MiB | one request body as it arrives, and the escaped text of its `file` parts together before they are put into the body |
 | `transport.MaxHostRequestBytes` | 10 MiB | one request body as a host receives it |
 | `hostCatchUpReserveBytes` | 1 MiB | the room inside that body kept for the escrow's catch-up |
 | `MaxStreamCarryBytes` | 32 MiB | one unterminated SSE event |
