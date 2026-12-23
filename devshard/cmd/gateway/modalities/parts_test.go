@@ -51,7 +51,7 @@ func TestAcceptedPartsAreRebuiltAndCounted(t *testing.T) {
 		}
 	}
 	urlBytes := len(dataURL("image/png", pngFile(t, 16, 8))) + len(dataURL("video/webm", webmFile()))
-	if want := (Usage{Images: 1, Videos: 1, Pixels: 128, LargestImagePixels: 128, URLBytes: urlBytes, ImageTokens: 1, VideoTokens: 8192}); usage != want {
+	if want := (Usage{Images: 1, Videos: 1, Pixels: 128, LargestImagePixels: 128, URLBytes: urlBytes, ImageTokens: 66, ImageAreaTokens: 1, VideoTokens: 8192}); usage != want {
 		t.Errorf("usage = %+v, want %+v", usage, want)
 	}
 }

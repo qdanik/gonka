@@ -10,10 +10,12 @@ import (
 
 // What a picture costs, what it must weigh and how far its sides may differ. See README.md, "Tokens" and "Files".
 const (
-	pixelsPerToken   = 28 * 28
-	maxPixelsPerByte = pixelsPerToken
-	maxAspectRatio   = 200
-	noPixels         = 0
+	pixelsPerToken       = 28 * 28
+	leastTokensPerImage  = 64
+	markerTokensPerImage = 2
+	maxPixelsPerByte     = pixelsPerToken
+	maxAspectRatio       = 200
+	noPixels             = 0
 )
 
 var (

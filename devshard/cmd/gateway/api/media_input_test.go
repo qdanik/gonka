@@ -23,7 +23,7 @@ import (
 const (
 	mediaChatModel     = "qwen"
 	mediaContextLength = 20_000
-	wantImageTokens    = 64
+	wantImageTokens    = 66
 )
 
 func imageChatBody(t *testing.T, appendedBytes int) string {
@@ -116,7 +116,7 @@ func manyImagesChatBody(t *testing.T, count, side, maxTokens int) string {
 
 // Test flow:
 //  1. Pin a 4 000-token context, which leaves room for 2 images of at most 1 280 000 pixels, and turn images on.
-//  2. Send requests exactly at each limit and one step past it: the count, the size of one image, and the images' tokens beside max_tokens.
+//  2. Send requests exactly at each limit and one step past it: the count, the size of one image, and the images' tokens beside max_tokens, for large images and for ones under the estimate's floor.
 //  3. Assert the first are served and the others are refused before the race, with the limit in the message.
 func TestImagesAreHeldToTheContextWindow(t *testing.T) {
 	const contextLength = 4_000
@@ -130,6 +130,8 @@ func TestImagesAreHeldToTheContextWindow(t *testing.T) {
 		"too large":                 {count: 1, side: 1132, maxTokens: 100, want: "at most 1280000 in one image"},
 		"beside the output":         {count: 2, side: 1120, maxTokens: 800},
 		"no room beside the output": {count: 2, side: 1120, maxTokens: 801, want: "maximum context length is 4000 tokens"},
+		"small beside the output":   {count: 2, side: 28, maxTokens: 3_998},
+		"small without room":        {count: 2, side: 28, maxTokens: 3_999, want: "maximum context length is 4000 tokens"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			live := newHarness(t, pinContextLength(contextLength))
@@ -145,6 +147,38 @@ func TestImagesAreHeldToTheContextWindow(t *testing.T) {
 			}
 			if recorder.Code != http.StatusBadRequest || !strings.Contains(recorder.Body.String(), testCase.want) || live.inference.raced.Load() != nil {
 				t.Fatalf("status = %d, body %s, want a 400 naming %q before the race", recorder.Code, recorder.Body.String(), testCase.want)
+			}
+		})
+	}
+}
+
+// Test flow:
+//  1. Pin a 4 000-token context, turn images on and send two small images beside a text whose tokenizer count leaves room for the images' area tokens, the template allowance and max_tokens to the token.
+//  2. Send the same with one text token more.
+//  3. Assert the first is served, so the floor and the markers of the estimate refuse nothing, and the second is refused.
+func TestSmallImagesBesideATokenizedTextAreHeldToTheirAreaAlone(t *testing.T) {
+	const (
+		contextLength = 4_000
+		maxTokens     = 100
+		areaTokens    = 2
+		fits          = contextLength - maxTokens - areaTokens - chatTemplateMinimumTokens
+	)
+	for name, step := range map[string]struct {
+		textTokens uint64
+		status     int
+	}{
+		"exact fit":      {fits, http.StatusOK},
+		"one token over": {fits + 1, http.StatusBadRequest},
+	} {
+		t.Run(name, func(t *testing.T) {
+			live := newHarness(t, pinContextLength(contextLength))
+			live.server.promptTokens = &fakePromptTokens{tokens: step.textTokens, known: true}
+			patchFilters(t, live, mediaChatModel, `{"filters":{"images":"allow"}}`)
+
+			recorder := live.request(t, http.MethodPost, "/v1/chat/completions", manyImagesChatBody(t, 2, 28, maxTokens), nil)
+
+			if recorder.Code != step.status {
+				t.Fatalf("status = %d (%s), want %d", recorder.Code, recorder.Body.String(), step.status)
 			}
 		})
 	}

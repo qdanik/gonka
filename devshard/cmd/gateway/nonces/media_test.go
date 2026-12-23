@@ -14,7 +14,7 @@ import (
 func TestOnlyTheHostWhoseAnswerWonIsCountedForTheRequestsMedia(t *testing.T) {
 	t.Parallel()
 	ledger := newOpenedLedger(t, newLiveEscrow(t, 3))
-	request := modalities.Usage{Images: 2, Pixels: 1_000_000, ImageTokens: 1_276, Videos: 1, VideoTokens: 4_000}
+	request := modalities.Usage{Images: 2, Pixels: 1_000_000, ImageTokens: 1_276, ImageAreaTokens: 1_272, Videos: 1, VideoTokens: 4_000}
 	race := func(succeeded bool, winner uint64, media modalities.Usage, nonces ...uint64) {
 		outcome := engine.RaceOutcome{RequestID: "request-1", EscrowID: tokenEscrowID, Media: media, Succeeded: succeeded, WinnerNonce: winner}
 		for _, nonce := range nonces {
