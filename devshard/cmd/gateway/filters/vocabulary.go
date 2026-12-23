@@ -47,6 +47,8 @@ var (
 	}
 )
 
+const quotedDataURL = `"data:`
+
 // InputTokensSource names where the gateway's count of a request's prompt tokens came from.
 type InputTokensSource = tokensource.Source
 

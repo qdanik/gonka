@@ -92,7 +92,7 @@ func (s *Server) checkContext(ctx context.Context, configuration *config.Config,
 	if contextLength == config.NoContextLength && !s.statsTokenizerEnabled {
 		return prompt, nil
 	}
-	text, known := s.promptTokens.Prompt(normalized.Model, normalized.Body)
+	text, known := s.promptTokens.Prompt(normalized.Model, normalized.TextBody())
 	if !known {
 		return prompt, nil
 	}

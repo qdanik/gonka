@@ -30,7 +30,7 @@ func expectedProfile(adjust func(*Profile)) Profile {
 	return profile
 }
 
-func composeForTest(t *testing.T, model string, setting ModelSetting) *Profile {
+func composeForTest(t testing.TB, model string, setting ModelSetting) *Profile {
 	t.Helper()
 	profile, err := ComposeProfile(model, setting)
 	if err != nil {

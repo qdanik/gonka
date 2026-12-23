@@ -452,7 +452,7 @@ func (s *Server) race(w http.ResponseWriter, r *http.Request, requestID, apiKeyI
 		Params: user.InferenceParams{
 			Model:                        normalized.Model,
 			Prompt:                       normalized.Body,
-			PromptHash:                   promptHashOf(normalized.Body),
+			PromptHash:                   promptHashOf(normalized),
 			InputLength:                  uint64(len(normalized.Body)),
 			MaxTokens:                    outputTokens,
 			StartedAt:                    s.now().Unix(),
