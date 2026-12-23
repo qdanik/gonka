@@ -656,8 +656,8 @@ func TestAFailedPickLeavesNothingBehind(t *testing.T) {
 }
 
 // Test flow:
-//  1. Delete a video still being made, one the host has, one the host already removed, and a finished and a failed one whose host does not answer.
-//  2. Assert only the running one is refused outright, a file whose host is silent keeps its record so it can be deleted later, and the rest are gone, a failed video too although its host is silent.
+//  1. Delete a video still being made, one the host has, one the host already removed, and a finished and a failed one whose host does not answer, or says it is still making it.
+//  2. Assert the running one is refused outright, a file whose host is silent or busy with it keeps its record so it can be deleted later, and the rest are gone, a failed video too whatever its host says.
 func TestAVideoIsDeletedOnTheHostFirst(t *testing.T) {
 	for _, testCase := range []struct {
 		name   string
@@ -670,7 +670,9 @@ func TestAVideoIsDeletedOnTheHostFirst(t *testing.T) {
 		{"finished", store.VideoCompleted, nil, nil, false},
 		{"already gone", store.VideoFailed, ErrNotOnHost, nil, false},
 		{"host silent", store.VideoCompleted, errUnreachable, ErrHostUnreachable, true},
+		{"finished, host still busy", store.VideoCompleted, ErrStillRunning, ErrStillRunning, true},
 		{"failed, host silent", store.VideoFailed, errUnreachable, nil, false},
+		{"failed, host still busy", store.VideoFailed, ErrStillRunning, nil, false},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			around := newWorld("host-a")

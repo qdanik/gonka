@@ -281,14 +281,14 @@ func (s *Service) Refusal(ctx context.Context, video store.VideoRecord) (string,
 	return state.Error.Message, true
 }
 
-// Delete removes a finished video from its host, then its record. A failed one has no file, so its host may be out of reach.
+// Delete removes a finished video from its host, then its record. A failed one has no file, so whatever its host answers does not keep the record.
 func (s *Service) Delete(ctx context.Context, video store.VideoRecord) error {
 	hasFile := video.Status == store.VideoCompleted
 	if !hasFile && video.Status != store.VideoFailed {
 		return ErrStillRunning
 	}
 	switch err := s.deps.Hosts.Delete(ctx, video); {
-	case errors.Is(err, ErrStillRunning):
+	case hasFile && errors.Is(err, ErrStillRunning):
 		return err
 	case hasFile && err != nil && !errors.Is(err, ErrNotOnHost):
 		return inPlainWords(ErrHostUnreachable, video.ID, err)
