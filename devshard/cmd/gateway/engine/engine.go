@@ -353,10 +353,14 @@ func (e *Engine) classify(model string, emptyAnswerCountsTokens bool) func(strin
 	}
 }
 
-// latencyPressure reads how far a host sits above its own best, in the windows' vocabulary. See capacity.md, "The participant limiter: IOCW".
-func latencyPressure(tracker hostPerf, participant, model string) limits.Pressure {
-	observed := tracker.Pressure(participant, model)
-	return limits.Pressure{Input: observed.FirstContent, Output: observed.Decode}
+// latencyPressure reads how far a host sits above its own best, in the windows' vocabulary; the first-content baseline is text's, so an answer over media is not read against it. See capacity.md, "The participant limiter: IOCW".
+func latencyPressure(tracker hostPerf, participant string, outcome RaceOutcome) limits.Pressure {
+	observed := tracker.Pressure(participant, outcome.Model)
+	pressure := limits.Pressure{Output: observed.Decode}
+	if outcome.Media.IsEmpty() {
+		pressure.Input = observed.FirstContent
+	}
+	return pressure
 }
 
 // record translates one outcome into every consumer's vocabulary, applying the exemption ladder once. See rules.md, "2. Exactly one outcome and exactly one winner per race, on every path".
@@ -375,7 +379,7 @@ func (e *Engine) record(outcome RaceOutcome, params any, registration *raceRegis
 				Model:       outcome.Model,
 				Verdict:     verdict,
 				Carried:     limits.TokenCost{Input: int64(outcome.InputTokens), Output: int64(outcome.OutputTokens)},
-				Pressure:    latencyPressure(e.deps.Perf, attempt.Participant, outcome.Model),
+				Pressure:    latencyPressure(e.deps.Perf, attempt.Participant, outcome),
 				LaunchedAt:  attempt.LaunchedAt,
 			})
 		}

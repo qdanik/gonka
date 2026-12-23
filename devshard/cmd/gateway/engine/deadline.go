@@ -345,7 +345,11 @@ func (attempt *liveAttempt) clockStart() time.Time {
 }
 
 func (c *raceCoordinator) escalationRequest() EscalationRequest {
-	return EscalationRequest{InputTokens: c.request.InputTokensFromBytes, BodyTokens: filters.EstimatedPromptTokens(int(c.request.InputBytes))}
+	return EscalationRequest{
+		InputTokens:  c.request.InputTokensFromBytes,
+		BodyTokens:   filters.EstimatedPromptTokens(int(c.request.InputBytes)),
+		CarriesMedia: !c.request.Media.IsEmpty(),
+	}
 }
 
 func (c *raceCoordinator) abandonCancelled() {
