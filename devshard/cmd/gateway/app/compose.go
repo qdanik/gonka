@@ -126,7 +126,8 @@ func run(ctx context.Context) error {
 	}
 	gateway, err := compose(ctx, values, storageDir, gatewayStore, chainBackedSessions(gatewayStore, storageDir))
 	if err != nil {
-		return errors.Join(err, gatewayStore.Close())
+		failure := bootFailure(ctx, err)
+		return errors.Join(failure, gatewayStore.Close())
 	}
 	return gateway.serve(ctx)
 }

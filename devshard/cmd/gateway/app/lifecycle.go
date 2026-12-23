@@ -28,10 +28,8 @@ func (g *gateway) serve(ctx context.Context) error {
 	configuration := g.config.Load()
 	var started bootState
 	if err := startAll(g.bootSteps(g, ctx, backgroundCtx, configuration, &started)); err != nil {
-		if ctx.Err() != nil && errors.Is(err, context.Canceled) {
-			err = nil
-		}
-		return errors.Join(err, stopThenShutDown(stopBackground, g.shutdown))
+		failure := bootFailure(ctx, err)
+		return errors.Join(failure, stopThenShutDown(stopBackground, g.shutdown))
 	}
 	engine := configuration.Engine
 	logging.Info("gateway started",
@@ -60,6 +58,14 @@ func (g *gateway) serve(ctx context.Context) error {
 	}
 	logging.Info("gateway stopped")
 	return shutdownErr
+}
+
+func bootFailure(ctx context.Context, err error) error {
+	if ctx.Err() == nil || !errors.Is(err, context.Canceled) {
+		return err
+	}
+	logging.Warn("gateway stopped before its boot was over", logkey.Subsystem, "gateway", logkey.Error, err)
+	return nil
 }
 
 func stopThenShutDown(stopBackground context.CancelFunc, shutdown func(time.Duration) error) error {
