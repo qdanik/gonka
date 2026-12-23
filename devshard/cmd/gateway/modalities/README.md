@@ -102,7 +102,7 @@ A host answers a file it cannot open with an error, after it spent a nonce on it
 | Format | What is checked |
 | --- | --- |
 | PNG | every chunk up to `IEND` is whole and matches its checksum; one header, at least one pixel chunk |
-| JPEG | one frame header before the first scan, and an end marker after that scan starts, so a thumbnail's own end does not pass for the photo's; what follows the photo, such as a phone's motion clip, is not read |
+| JPEG | before the first scan one frame header, baseline to progressive (`FFC0` to `FFC2`), and otherwise only tables, a restart interval, application segments, comments and restart markers, because Pillow reads some other markers differently and may open another size than the one checked; and an end marker after that scan starts, so a thumbnail's own end does not pass for the photo's; what follows the photo, such as a phone's motion clip, is not read |
 | GIF | the trailer closes the file, and the first frame lies inside the screen |
 | WebP | the RIFF length fits the file; a lossy or lossless frame opens with its signature, and an extended file holds a frame |
 | MP4 | the top-level boxes fill the file, and `moov` holds a track with a video handler, which also leaves out sound, HEIC and AVIF |

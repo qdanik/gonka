@@ -18,7 +18,7 @@ The routes are in [`api/videos.go`](../api/videos.go), the records in [`store/vi
 
 | Field | Values | Default |
 | --- | --- | --- |
-| `model` | a model with video generation on | required |
+| `model` | a model with video generation on; at most 256 letters, digits and `._-/`, and a refusal of any other name does not repeat it | required |
 | `prompt` | text | required |
 | `negative_prompt` | text | none |
 | `size` | `<width>x<height>`, each side 16 to 4096 | `1280x720` |

@@ -28,13 +28,15 @@ const (
 	jpegMarkerPrefix    = 0xff
 	jpegScanMarker      = 0xda
 	jpegFirstFrame      = 0xc0
-	jpegLastFrame       = 0xcf
+	jpegLastFrame       = 0xc2
 	jpegHuffmanTables   = 0xc4
-	jpegExtension       = 0xc8
-	jpegArithmeticTable = 0xcc
-	jpegFirstStandalone = 0xd0
-	jpegLastStandalone  = 0xd9
-	jpegTemporary       = 0x01
+	jpegFirstRestart    = 0xd0
+	jpegLastRestart     = 0xd7
+	jpegQuantTables     = 0xdb
+	jpegRestartInterval = 0xdd
+	jpegFirstApp        = 0xe0
+	jpegLastApp         = 0xef
+	jpegComment         = 0xfe
 	jpegStuffedByte     = 0x00
 	jpegNoFrames        = 0
 
@@ -128,11 +130,13 @@ func jpegFramesBeforeScan(segments []byte) (frames int, scans []byte) {
 			continue
 		case marker == jpegScanMarker:
 			return frames, segments
-		case marker == jpegStuffedByte || marker == jpegTemporary || marker >= jpegFirstStandalone && marker <= jpegLastStandalone:
+		case marker == jpegStuffedByte || marker >= jpegFirstRestart && marker <= jpegLastRestart:
 			segments = segments[jpegMarkerBytes:]
 			continue
-		case marker >= jpegFirstFrame && marker <= jpegLastFrame && marker != jpegHuffmanTables && marker != jpegExtension && marker != jpegArithmeticTable:
+		case marker >= jpegFirstFrame && marker <= jpegLastFrame:
 			frames++
+		case !isJPEGSkippedSegment(marker):
+			return jpegNoFrames, nil
 		}
 		segmentBytes := jpegMarkerBytes + int(binary.BigEndian.Uint16(segments[jpegMarkerBytes:]))
 		if segmentBytes > len(segments) {
@@ -141,6 +145,14 @@ func jpegFramesBeforeScan(segments []byte) (frames int, scans []byte) {
 		segments = segments[segmentBytes:]
 	}
 	return jpegNoFrames, nil
+}
+
+func isJPEGSkippedSegment(marker byte) bool {
+	switch marker {
+	case jpegHuffmanTables, jpegQuantTables, jpegRestartInterval, jpegComment:
+		return true
+	}
+	return marker >= jpegFirstApp && marker <= jpegLastApp
 }
 
 func readGIFSize(file []byte) (image.Config, error) {
