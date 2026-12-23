@@ -3,7 +3,6 @@ package engine
 import (
 	"slices"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -37,10 +36,18 @@ func (p *sheddingPoster) WithoutPrompt(nonces []uint64) (TimeoutPoster, bool) {
 	return p.bare, true
 }
 
-func countedPromptHold(held *atomic.Int64) func() func() {
+func countedPromptHold(counts chan<- int64) func() func() {
+	var mu sync.Mutex
+	var held int64
+	change := func(by int64) {
+		mu.Lock()
+		defer mu.Unlock()
+		held += by
+		counts <- held
+	}
 	return func() func() {
-		held.Add(1)
-		return func() { held.Add(-1) }
+		change(1)
+		return func() { change(-1) }
 	}
 }
 
@@ -48,20 +55,23 @@ func shedderOwing(dueIn map[uint64]time.Duration, started ...uint64) *sheddingPo
 	return &sheddingPoster{deadlinePoster: deadlinePoster{dueIn: dueIn}, started: started, bare: &deadlinePoster{dueIn: dueIn}}
 }
 
-func settleHoldingPrompt(t *testing.T, poster *sheddingPoster, outcome RaceOutcome) (harness *queueHarness, registration *raceRegistration, held *atomic.Int64) {
+func settleHoldingPrompt(t *testing.T, poster *sheddingPoster, outcome RaceOutcome) (harness *queueHarness, registration *raceRegistration, held <-chan int64) {
 	t.Helper()
+	const mostHoldChanges = 8
 	races, harness := retryEngine(t, poster)
 	poster.settledAt, poster.bare.settledAt = harness.now(), harness.now()
-	held = &atomic.Int64{}
+	counts := make(chan int64, mostHoldChanges)
 	registration = races.admit()
-	registration.holdPrompt = countedPromptHold(held)
+	registration.holdPrompt = countedPromptHold(counts)
 	races.settle(outcome, nil, registration)
-	return harness, registration, held
+	return harness, registration, counts
 }
 
-func awaitHolds(t *testing.T, held *atomic.Int64, want int64, message string) {
+func wantHolds(t *testing.T, held <-chan int64, message string, counts ...int64) {
 	t.Helper()
-	require.Eventually(t, func() bool { return held.Load() == want }, 2*time.Second, time.Millisecond, message)
+	for _, count := range counts {
+		require.Equal(t, count, waitForValue(t, held, "a change of the holds on the prompt"), message)
+	}
 }
 
 func raceOwingAnExecutionVote() RaceOutcome {
@@ -79,12 +89,12 @@ func TestOnlyARefusalVoteHoldsThePrompt(t *testing.T) {
 	poster := shedderOwing(map[uint64]time.Duration{refusedNonce: refusalVoteDue, executedNonce: executionVoteDue}, executedNonce)
 	harness, registration, held := settleHoldingPrompt(t, poster, raceOwingTwoDeadlines())
 	awaitScheduled(t, harness, 2)
-	require.Equal(t, int64(1), held.Load(), "holds while both votes are owed")
+	wantHolds(t, held, "the refusal alone holds the prompt while both votes are owed", 1)
 
 	harness.advance(refusalVoteDue)
 	harness.fire(slices.Index(harness.scheduledDelays(), PromptRecheckDelay))
 	awaitPosts(t, &poster.failingPoster, 1)
-	awaitHolds(t, held, 0, "the posted refusal gives the prompt back")
+	wantHolds(t, held, "the posted refusal gives the prompt back", 0)
 	require.False(t, registration.released.Load(), "the execution vote is still owed")
 
 	harness.advance(executionVoteDue)
@@ -102,17 +112,18 @@ func TestAWaitingVoteLetsThePromptGoOnceItsNonceIsStarted(t *testing.T) {
 	poster := shedderOwing(map[uint64]time.Duration{executedNonce: executionVoteDue})
 	harness, registration, held := settleHoldingPrompt(t, poster, raceOwingAnExecutionVote())
 	require.Equal(t, []time.Duration{PromptRecheckDelay}, harness.scheduledDelays())
+	wantHolds(t, held, "a waiting vote holds the prompt", 1)
 
 	harness.advance(PromptRecheckDelay)
 	harness.fire(0)
 	awaitScheduled(t, harness, 2)
-	awaitHolds(t, held, 1, "a nonce that never started may still be voted refused")
+	wantHolds(t, held, "a nonce that never started may still be voted refused, so the next wait takes its hold before this one ends", 2, 1)
 
 	poster.start(executedNonce)
 	harness.advance(PromptRecheckDelay)
 	harness.fire(1)
 	awaitScheduled(t, harness, 3)
-	awaitHolds(t, held, 0, "an execution vote reads no prompt")
+	wantHolds(t, held, "an execution vote reads no prompt", 0)
 	require.Equal(t, executionVoteDue-2*PromptRecheckDelay, harness.scheduledDelays()[2])
 	require.Zero(t, poster.postCount())
 
@@ -134,7 +145,7 @@ func TestAVoteOnANonceThatNeverStartedKeepsThePrompt(t *testing.T) {
 	harness.fire(0)
 	awaitPosts(t, &poster.failingPoster, 1)
 	awaitReleased(t, registration)
-	awaitHolds(t, held, 0, "the posted vote gives the prompt back")
+	wantHolds(t, held, "one hold, given back by the posted vote", 1, 0)
 	require.Zero(t, poster.bare.postCount())
 }
 

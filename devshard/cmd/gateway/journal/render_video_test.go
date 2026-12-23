@@ -2,6 +2,7 @@ package journal
 
 import (
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -29,9 +30,9 @@ func TestVideoLinesNameTheOutcomeAndItsReason(t *testing.T) {
 		result videos.Result
 		want   logcapture.Entry
 	}{
-		{"made", with(store.VideoCompleted, store.VideoFailureNone, nil), logcapture.Entry{Level: "info", Msg: "video generated", Fields: append(common[:len(common):len(common)], "output_tokens", uint64(86_400))}},
-		{"refused", with(store.VideoFailed, store.VideoFailureHostBusy, nil), logcapture.Entry{Level: "warn", Msg: "video not generated", Fields: append(common[:len(common):len(common)], "reason", "host_busy")}},
-		{"unanswered", with(store.VideoFailed, store.VideoFailureHostSilent, unreachable), logcapture.Entry{Level: "warn", Msg: "video not generated", Fields: append(common[:len(common):len(common)], "reason", "host_unavailable", "error", unreachable.Error())}},
+		{"made", with(store.VideoCompleted, store.VideoFailureNone, nil), logcapture.Entry{Level: "info", Msg: "video generated", Fields: append(slices.Clip(common), "output_tokens", uint64(86_400))}},
+		{"refused", with(store.VideoFailed, store.VideoFailureHostBusy, nil), logcapture.Entry{Level: "warn", Msg: "video not generated", Fields: append(slices.Clip(common), "reason", "host_busy")}},
+		{"unanswered", with(store.VideoFailed, store.VideoFailureHostSilent, unreachable), logcapture.Entry{Level: "warn", Msg: "video not generated", Fields: append(slices.Clip(common), "reason", "host_unavailable", "error", unreachable.Error())}},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			lines := &logcapture.Recorder{}

@@ -5,7 +5,7 @@ import "fmt"
 // NoTokens is the estimate of a request without media.
 const NoTokens uint64 = 0
 
-// Usage is the media one request carries: how many files of each kind, the pixels of its images, the bytes of the files' URLs and the prompt tokens each kind is estimated at. See README.md, "Tokens".
+// Usage is the media one request carries: how many files of each kind, the pixels of its images, the bytes of the files' URLs and the prompt tokens each kind is estimated at; ImageAreaTokens leaves out the floor and the markers. See README.md, "Tokens".
 type Usage struct {
 	Images             int
 	Videos             int
@@ -13,6 +13,7 @@ type Usage struct {
 	LargestImagePixels int
 	URLBytes           int
 	ImageTokens        uint64
+	ImageAreaTokens    uint64
 	VideoTokens        uint64
 }
 
@@ -27,7 +28,9 @@ func (usage Usage) withImage(settings ImageSettings, pixels, urlBytes int) (Usag
 	usage.Pixels += pixels
 	usage.LargestImagePixels = max(usage.LargestImagePixels, pixels)
 	usage.URLBytes += urlBytes
-	usage.ImageTokens += min(tokensOf(pixels), settings.TokensCap)
+	areaTokens := tokensOf(pixels)
+	usage.ImageTokens += min(max(areaTokens, leastTokensPerImage), settings.TokensCap) + markerTokensPerImage
+	usage.ImageAreaTokens += min(areaTokens, settings.TokensCap)
 	if usage.Images > settings.MaxCount {
 		return usage, fmt.Errorf("%s is past the %d images this model takes in one request", partTypeImage, settings.MaxCount)
 	}

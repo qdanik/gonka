@@ -95,7 +95,7 @@ The non-test imports between gateway packages, as `go list -f '{{.ImportPath}} {
 
 - `accounting` imports `engine`, `filters`, `scheduler`
 - `api` imports `accounting`, `chain`, `config`, `engine`, `env`, `escrow`, `filters`, `internal/logkey`, `internal/safemath`, `internal/strictjson`, `journal`, `limits`, `modalities`, `perf`, `registry`, `scheduler`, `store`, `tokenizer`, `videos`
-- `app` imports `accounting`, `api`, `chain`, `config`, `engine`, `env`, `escrow`, `filters`, `heights`, `hostping`, `internal/logkey`, `internal/strictjson`, `journal`, `limits`, `metrics`, `nonces`, `perf`, `registry`, `scheduler`, `shadow`, `store`, `tokenizer`, `videos`, `warmup`
+- `app` imports `accounting`, `api`, `chain`, `config`, `engine`, `env`, `escrow`, `filters`, `heights`, `hostping`, `internal/logkey`, `internal/strictjson`, `journal`, `limits`, `metrics`, `modalities`, `nonces`, `perf`, `registry`, `scheduler`, `shadow`, `store`, `tokenizer`, `videos`, `warmup`
 - `chain` imports `internal/safemath`, `internal/strictjson`
 - `config` imports `chain`, `env`, `filters`, `internal/logkey`
 - `engine` imports `chain`, `config`, `filters`, `internal/strictjson`, `limits`, `modalities`, `perf`, `quorum`, `scheduler`
@@ -127,8 +127,8 @@ The non-test imports between gateway packages, as `go list -f '{{.ImportPath}} {
 - `shadow` imports `accounting`, `config`, `engine`, `filters`, `registry`, `scheduler`, `warmup`
 - `store` imports `config`, `internal/tokensource`
 - `tokenizer` imports `internal/logkey`
-- `videos` imports `accounting`, `engine`, `internal/logkey`, `internal/strictjson`, `registry`, `scheduler`, `store`
-- `warmup` imports `accounting`, `chain`, `config`, `engine`, `registry`
+- `videos` imports `accounting`, `engine`, `filters`, `internal/logkey`, `internal/strictjson`, `registry`, `scheduler`, `store`
+- `warmup` imports `accounting`, `chain`, `config`, `engine`, `modalities`, `registry`
 - `(root)` imports `app`
 
 ## One request

@@ -15,14 +15,15 @@ const contextEstimateMargin = 2
 
 type CapabilitySignal struct {
 	ToolsUnsupported   bool
+	MediaUnsupported   bool
 	VersionUnsupported bool
 	ContextLimit       uint64
 	ContextRequested   uint64
 }
 
-// Retriable reports a refusal another host may not repeat: a tool call or protocol version the answering host's build lacks.
+// Retriable reports a refusal another host may not repeat: a tool call, media or protocol version the answering host's build lacks.
 func (s CapabilitySignal) Retriable() bool {
-	return s.ToolsUnsupported || s.VersionUnsupported
+	return s.ToolsUnsupported || s.MediaUnsupported || s.VersionUnsupported
 }
 
 // ServableByALongerHost reports a context-length refusal from a host running shorter than the model, for a request the model's full length would take.
@@ -55,6 +56,9 @@ func ParseCapabilityError(message string) CapabilitySignal {
 	if strings.Contains(message, filters.ToolChoiceUnsupportedMessage) {
 		return CapabilitySignal{ToolsUnsupported: true}
 	}
+	if filters.MediaUnsupported(message) {
+		return CapabilitySignal{MediaUnsupported: true}
+	}
 	contextLimit, contextRequested := filters.CapabilityLimits(message)
 	if contextLimit == 0 {
 		return CapabilitySignal{}
@@ -85,8 +89,8 @@ func rulesOutRetry(attempt AttemptOutcome, modelContextLength, estimatedTokens u
 	return answersForEveryHost(attempt) && !CapabilityOf(attempt).servableElsewhere(modelContextLength, estimatedTokens)
 }
 
-func estimateAgainstRefusal(source filters.InputTokensSource, inputTokens, outputTokens uint64) uint64 {
-	if source.CountsMedia() {
+func estimateAgainstRefusal(carriesMedia bool, inputTokens, outputTokens uint64) uint64 {
+	if carriesMedia {
 		return noTokenEstimate
 	}
 	return inputTokens + outputTokens
@@ -111,16 +115,22 @@ func rejectsRequest(attempt AttemptOutcome) bool {
 		filters.IsCacheableUpstreamError(http.StatusBadRequest, []byte(attempt.ErrorPayload))
 }
 
+func refusesMedia(attempt AttemptOutcome) bool { return CapabilityOf(attempt).MediaUnsupported }
+
 func errorBlamesHost(attempt AttemptOutcome) bool {
-	if attempt.Terminal != TerminalErrorStream || attempt.ContentSource != "" {
+	if attempt.ContentSource != "" {
 		return false
 	}
-	return (&HostApplicationError{Code: attempt.ErrorCode, Type: attempt.ErrorType}).BlamesHost()
+	if refusesMedia(attempt) {
+		return true
+	}
+	return attempt.Terminal == TerminalErrorStream && (&HostApplicationError{Code: attempt.ErrorCode, Type: attempt.ErrorType}).BlamesHost()
 }
 
 type CapabilityRecorder interface {
 	RecordContextLimit(participant, model string, maxTokens uint64)
 	RecordToolUnsupported(participant, model string)
+	RecordMediaUnsupported(participant, model string)
 	RecordVersionUnsupported(participant string)
 }
 
@@ -131,6 +141,8 @@ func RecordCapability(recorder CapabilityRecorder, participant, model string, si
 	switch {
 	case signal.ToolsUnsupported:
 		recorder.RecordToolUnsupported(participant, model)
+	case signal.MediaUnsupported:
+		recorder.RecordMediaUnsupported(participant, model)
 	case signal.VersionUnsupported:
 		recorder.RecordVersionUnsupported(participant)
 	case signal.ContextLimit > 0:

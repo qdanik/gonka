@@ -68,20 +68,6 @@ func (f fakeSession) SnapshotStateNoInferences() types.EscrowState {
 	return types.EscrowState{Config: types.SessionConfig{ExecutionTimeout: int64(executionTimeout / time.Second), RefusalTimeout: int64(refusalTimeout / time.Second)}}
 }
 
-type fakeGroup struct{ hosts []string }
-
-func (g fakeGroup) Advance(func(scheduler.HostBinding) scheduler.NonceIntent) (scheduler.Prepared, error) {
-	return nil, nil
-}
-func (g fakeGroup) ParticipantKeys() []string   { return g.hosts }
-func (g fakeGroup) SlotParticipants() []string  { return g.hosts }
-func (g fakeGroup) GroupSize() int              { return len(g.hosts) }
-func (g fakeGroup) LatestNonce() uint64         { return 0 }
-func (g fakeGroup) Balance() uint64             { return 0 }
-func (g fakeGroup) TokenPrice() uint64          { return 0 }
-func (g fakeGroup) FeePerNonce() uint64         { return 0 }
-func (g fakeGroup) ChatBudgetSpent(string) bool { return false }
-
 // world is every neighbour of the service: the scheduler, the escrows, the store, the hosts and the ledger.
 type world struct {
 	mu       sync.Mutex
@@ -125,10 +111,6 @@ func (w *world) releaseSlot() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.slots--
-}
-
-func (w *world) Candidates(string) []scheduler.Escrow {
-	return []scheduler.Escrow{{ID: videoEscrow, Model: videoModel, Session: fakeGroup{w.hosts}}}
 }
 
 func (w *world) AcquireCommitted(string) (registry.EscrowSession, func(), bool) {
@@ -310,7 +292,7 @@ func TestAVideoIsMadeWithOneNonce(t *testing.T) {
 		if video := around.of("video-1"); video.Status != store.VideoCompleted || video.Progress != 100 || video.Failure != store.VideoFailureNone {
 			t.Errorf("at the end: %+v", video)
 		}
-		if len(around.picked) != 1 || !around.picked[0].StrictExclude || around.picked[0].Burns == nil || around.picked[0].OutputTokens != 86_400 || around.sends != 2 || len(around.votes) != 0 {
+		if len(around.picked) != 1 || !around.picked[0].StrictExclude || !around.picked[0].OutsideWindows || around.picked[0].Burns == nil || around.picked[0].OutputTokens != 86_400 || around.sends != 2 || len(around.votes) != 0 {
 			t.Errorf("picks = %+v, sends = %d, votes = %v", around.picked, around.sends, around.votes)
 		}
 		if len(around.attempts) != 1 || around.attempts[0].Terminal != accounting.TerminalVideo || around.attempts[0].Usage != accounting.UsageWinner || around.attempts[0].OutputTokens != 86_400 || around.attempts[0].Media != (accounting.MediaTotals{GeneratedVideos: 1, GeneratedVideoSeconds: defaultSeconds}) {
@@ -656,8 +638,8 @@ func TestAFailedPickLeavesNothingBehind(t *testing.T) {
 }
 
 // Test flow:
-//  1. Delete a video still being made, one the host has, one the host already removed, and a finished and a failed one whose host does not answer.
-//  2. Assert only the running one is refused outright, a file whose host is silent keeps its record so it can be deleted later, and the rest are gone, a failed video too although its host is silent.
+//  1. Delete a video still being made, one the host has, one the host already removed, and a finished and a failed one whose host does not answer, or says it is still making it.
+//  2. Assert the running one is refused outright, a file whose host is silent or busy with it keeps its record so it can be deleted later, and the rest are gone, a failed video too whatever its host says.
 func TestAVideoIsDeletedOnTheHostFirst(t *testing.T) {
 	for _, testCase := range []struct {
 		name   string
@@ -670,7 +652,9 @@ func TestAVideoIsDeletedOnTheHostFirst(t *testing.T) {
 		{"finished", store.VideoCompleted, nil, nil, false},
 		{"already gone", store.VideoFailed, ErrNotOnHost, nil, false},
 		{"host silent", store.VideoCompleted, errUnreachable, ErrHostUnreachable, true},
+		{"finished, host still busy", store.VideoCompleted, ErrStillRunning, ErrStillRunning, true},
 		{"failed, host silent", store.VideoFailed, errUnreachable, nil, false},
+		{"failed, host still busy", store.VideoFailed, ErrStillRunning, nil, false},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			around := newWorld("host-a")

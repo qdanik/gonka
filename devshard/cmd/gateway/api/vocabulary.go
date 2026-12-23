@@ -84,7 +84,6 @@ const (
 
 type captureOmission string
 
-// Why a capture has no body. A user's picture or video is never written to disk.
 const captureOmittedMedia captureOmission = "media"
 
 // How a chain inference record reads in an admin answer, one name per protocol status.

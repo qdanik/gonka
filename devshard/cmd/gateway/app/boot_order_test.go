@@ -190,6 +190,37 @@ func TestABootCutShortByAStopIsNoFailure(t *testing.T) {
 }
 
 // Test flow:
+//  1. Start run() with a context already cancelled, so the stop comes while the gateway is still being composed.
+//  2. Assert run returns nil.
+func TestAStopWhileComposingIsNotAFailure(t *testing.T) {
+	gatewayEnvironment(t)
+	ctx, stop := context.WithCancel(t.Context())
+	stop()
+
+	if err := run(ctx); err != nil {
+		t.Fatalf("run() = %v, want nil", err)
+	}
+}
+
+// Test flow:
+//  1. Compose a gateway whose boot step fails with a cancellation nobody asked for, and cancel its context once the shutdown stops the http server.
+//  2. Serve it.
+//  3. Assert serve still returns the step's error: a stop after the failure does not hide it.
+func TestAStopAfterAFailedBootKeepsTheFailure(t *testing.T) {
+	composed := servableGateway(t, freePort(t))
+	composed.bootSteps = func(*gateway, context.Context, context.Context, *config.Config, *bootState) []bootStep {
+		return []bootStep{{name: "a step", start: func() error { return context.Canceled }}}
+	}
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	composed.server.RegisterOnShutdown(stop)
+
+	if err := composed.serve(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("serve() = %v, want %v", err, context.Canceled)
+	}
+}
+
+// Test flow:
 //  1. Hold a port, compose a gateway listening on it, and record the background context serve hands its boot steps.
 //  2. Serve it with a live context, so every boot step runs and the http listener fails.
 //  3. Assert the background context was already cancelled when the shutdown's first step stopped the http server.

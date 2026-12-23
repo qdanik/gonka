@@ -24,6 +24,7 @@ func ShedPrompt(poster TimeoutPoster, nonces ...uint64) (lightest TimeoutPoster,
 
 type raceVoter struct {
 	poster     TimeoutPoster
+	mediaBytes int
 	holdPrompt func() (release func())
 }
 

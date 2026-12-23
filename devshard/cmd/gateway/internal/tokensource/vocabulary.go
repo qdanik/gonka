@@ -16,10 +16,7 @@ func (s Source) Tokenized() bool {
 	return s == TokenizerExact || s == TokenizerSampled
 }
 
-// CountsMedia reports a request with images or videos, whose tokens are partly a guess.
-func (s Source) CountsMedia() bool { return s == MediaEstimate }
-
 // OutranksBytes reports whether the count is kept with a nonce, whose recorded body length alone would give another; the unset source is the byte estimate.
 func (s Source) OutranksBytes() bool {
-	return s.Tokenized() || s.CountsMedia()
+	return s.Tokenized() || s == MediaEstimate
 }

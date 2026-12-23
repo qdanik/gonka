@@ -13,13 +13,13 @@ import (
 )
 
 const (
-	wantImageTokens = 1
+	wantImageTokens = 66
 	wantVideoTokens = 8192
 
 	webmSample = "\x1a\x45\xdf\xa3\x84webm\x18\x53\x80\x67\x16\x54\xae\x6btracks\x1f\x43\xb6\x75frames"
 )
 
-func pngSample(t *testing.T) string {
+func pngSample(t testing.TB) string {
 	t.Helper()
 	var file bytes.Buffer
 	if err := png.Encode(&file, image.NewGray(image.Rect(0, 0, 1, 1))); err != nil {
@@ -112,7 +112,7 @@ func TestMediaPartsKeepTheirOrderAndLoseUnknownFields(t *testing.T) {
 	if !strings.Contains(string(result.Body), want) {
 		t.Errorf("body = %s\nwant it to contain %s", result.Body, want)
 	}
-	if wantUsage := (modalities.Usage{Images: 1, Videos: 1, Pixels: 1, LargestImagePixels: 1, URLBytes: len(imageURL) + len(videoURL), ImageTokens: wantImageTokens, VideoTokens: wantVideoTokens}); result.Media != wantUsage {
+	if wantUsage := (modalities.Usage{Images: 1, Videos: 1, Pixels: 1, LargestImagePixels: 1, URLBytes: len(imageURL) + len(videoURL), ImageTokens: wantImageTokens, ImageAreaTokens: 1, VideoTokens: wantVideoTokens}); result.Media != wantUsage {
 		t.Errorf("Media = %+v, want %+v", result.Media, wantUsage)
 	}
 }

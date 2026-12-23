@@ -277,8 +277,8 @@ func TestAVideosFileIsPassedOnAsAVideoOnly(t *testing.T) {
 }
 
 // Test flow:
-//  1. Ask for the file of a video still being made, of one its host has removed, and of one whose host is unreachable; delete one still being made; read with the store broken.
-//  2. Assert 409, 404, 502, 409 and 500.
+//  1. Ask for the file of a video still being made, of one its host has removed, and of one whose host is unreachable; delete a failed one and one still being made; read with the store broken.
+//  2. Assert 409, 404, 502, 200, 409 and 500.
 func TestAVideosTroubleHasItsOwnStatus(t *testing.T) {
 	live := newHarness(t)
 	live.videos.records["running"] = aVideo("running", callerAnonymous, store.VideoInProgress)
@@ -295,6 +295,10 @@ func TestAVideosTroubleHasItsOwnStatus(t *testing.T) {
 	live.videos.file = func(string) (*http.Response, error) { return nil, videos.ErrHostUnreachable }
 	if got := ask(http.MethodGet, "/v1/videos/made/content"); got != http.StatusBadGateway {
 		t.Errorf("a host out of reach = %d, want 502", got)
+	}
+	live.videos.records["failed"] = aVideo("failed", callerAnonymous, store.VideoFailed)
+	if got := ask(http.MethodDelete, "/v1/videos/failed"); got != http.StatusOK {
+		t.Errorf("deleting a failed video = %d, want 200", got)
 	}
 	live.videos.deleteErr = videos.ErrStillRunning
 	if got := ask(http.MethodDelete, "/v1/videos/running"); got != http.StatusConflict {

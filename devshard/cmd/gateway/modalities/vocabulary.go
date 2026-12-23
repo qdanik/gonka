@@ -15,8 +15,21 @@ const (
 	Reject Policy = "reject"
 )
 
-// The type a content part of a message names itself by.
+// The names a content part and its file go by in a body, and how the file's URL is written. See README.md, "Parts".
 const (
 	partTypeImage = "image_url"
 	partTypeVideo = "video_url"
+	partTypeAudio = "input_audio"
+	fileDataField = "file_data"
+
+	dataURLScheme       = "data:"
+	dataURLBase64Marker = ";base64,"
+	encodedFileURL      = `"url":"` + dataURLScheme
+)
+
+var (
+	imageDetails = map[string]struct{}{"auto": {}, "low": {}, "high": {}}
+
+	imageMediaTypes = []string{"image/png", "image/jpeg", "image/jpg", "image/webp", "image/gif"}
+	videoMediaTypes = []string{"video/mp4", "video/webm"}
 )

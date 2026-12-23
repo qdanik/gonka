@@ -9,6 +9,7 @@ const (
 	mp4BoxTypeOffset     = 4
 	mp4BoxToTheEnd       = 0
 	mp4BoxHasLargeLength = 1
+	mp4UnknownLength     = 0
 	mp4FileType          = "ftyp"
 	mp4MovieBox          = "moov"
 	mp4TrackBox          = "trak"
@@ -41,7 +42,7 @@ func isWholeMP4(file []byte) bool {
 
 func mp4BoxLength(file []byte) (length uint64, known bool) {
 	if len(file) < mp4BoxHeader {
-		return 0, false
+		return mp4UnknownLength, false
 	}
 	header := uint64(mp4BoxHeader)
 	length = uint64(binary.BigEndian.Uint32(file))
@@ -50,7 +51,7 @@ func mp4BoxLength(file []byte) (length uint64, known bool) {
 		return uint64(len(file)), true
 	case mp4BoxHasLargeLength:
 		if len(file) < mp4LargeBoxHeader {
-			return 0, false
+			return mp4UnknownLength, false
 		}
 		header, length = mp4LargeBoxHeader, binary.BigEndian.Uint64(file[mp4BoxHeader:])
 	}

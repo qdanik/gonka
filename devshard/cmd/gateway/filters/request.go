@@ -29,6 +29,9 @@ type Result struct {
 	EmptyAnswerCountsTokens bool
 	Shape                   Shape
 	Media                   modalities.Usage
+
+	textBody   []byte
+	promptHash []byte
 }
 
 // EstimatedInputTokens is the input size read from the body's bytes, with an estimate in place of each media file's base64.
@@ -48,6 +51,15 @@ func (result Result) EstimatedMediaTokens() uint64 {
 
 // NormalizeRequest returns the Result's Shape counted so far even when it rejects the request.
 func NormalizeRequest(body []byte, options Options) (Result, error) {
+	if cut := cutMedia(body); cut != nil {
+		if result, isWhole := cut.normalize(options); isWhole {
+			return result, nil
+		}
+	}
+	return normalizeWhole(body, options)
+}
+
+func normalizeWhole(body []byte, options Options) (Result, error) {
 	document, shape, err := parseDocument(body)
 	if err != nil {
 		return Result{Shape: shape}, err

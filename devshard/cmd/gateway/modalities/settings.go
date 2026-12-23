@@ -1,3 +1,4 @@
+// Package modalities says what a model takes beside text and checks the images and video a request carries. See README.md.
 package modalities
 
 import (
@@ -11,7 +12,7 @@ const (
 	MaxFiles          = 999
 	MaxTokensEstimate = 1 << 20
 	MaxVideosPerHost  = 64
-	MaxVideoTokens    = 235_929_600
+	MaxVideoTokens    = 4096 * 4096 * 120 * 120 / 1024
 )
 
 // Settings is what one model takes beside text, and whether it makes videos. See README.md, "Settings".
@@ -64,8 +65,8 @@ func (settings Settings) Input() []string {
 	return taken
 }
 
-// AllowAny reports a model that takes some kind of media.
-func (settings Settings) AllowAny() bool {
+// AllowsAny reports a model that takes some kind of media.
+func (settings Settings) AllowsAny() bool {
 	return settings.Images.Policy == Allow || settings.Videos.Policy == Allow
 }
 

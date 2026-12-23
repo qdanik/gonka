@@ -2,6 +2,7 @@ package engine
 
 import (
 	"slices"
+	"time"
 
 	"devshard/cmd/gateway/limits"
 	"devshard/cmd/gateway/perf"
@@ -106,7 +107,7 @@ func (o RaceOutcome) sampleExemption(a AttemptOutcome) SampleExemption {
 	return SampleRecorded
 }
 
-// silentPastDeadline is a loser of a served race that missed an unexcused deadline with no token before the race cancelled it; the cancellation does not excuse that miss.
+// silentPastDeadline is a loser of a served race that missed an unexcused deadline with no token before the race cancelled it; the cancellation does not excuse that miss. See race.md, "The exemption ladder".
 func (o RaceOutcome) silentPastDeadline(a AttemptOutcome) bool {
 	return o.Succeeded && !o.Lifecycle.ClientGone && !o.PoCBypassActive && !o.IsWinner(a) &&
 		!a.NonceFinished && a.FirstToken.IsZero() && a.missedADeadline()
@@ -120,11 +121,18 @@ func (o RaceOutcome) Sample(a AttemptOutcome) (perf.Sample, SampleExemption) {
 		ParticipantKey: a.Participant,
 		Model:          o.Model,
 		Responsive:     o.responsive(a),
-		FirstContent:   a.FirstContentDelay(),
+		FirstContent:   o.sampledFirstContent(a),
 
 		TimePerOutputToken: TimePerOutputToken(a),
 		LaunchedAt:         a.LaunchedAt,
 	}, SampleRecorded
+}
+
+func (o RaceOutcome) sampledFirstContent(a AttemptOutcome) time.Duration {
+	if !o.Media.IsEmpty() {
+		return NoFirstContent
+	}
+	return a.FirstContentDelay()
 }
 
 func (o RaceOutcome) Verdict(a AttemptOutcome) (limits.Verdict, bool) {

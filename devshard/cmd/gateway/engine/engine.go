@@ -83,6 +83,8 @@ type Deps struct {
 	Timeouts  func(escrowID string, params any) (TimeoutPoster, bool)
 	OwedVotes owedVoteBook
 
+	MediaVotes *MediaVotes
+
 	Now   func() time.Time
 	Timer func() raceTimer
 
@@ -120,6 +122,7 @@ type Engine struct {
 	crown          *crownStrikes
 	lookups        *lookupRefusals
 	settles        *settleQueue
+	mediaSettles   *settleQueue
 	heldWinners    *heldWinners
 	stopping       context.Context
 	cancelStopping context.CancelFunc
@@ -149,6 +152,9 @@ func NewEngine(deps Deps) (*Engine, error) {
 	if clock == nil {
 		clock = time.Now
 	}
+	if deps.MediaVotes == nil {
+		deps.MediaVotes = NewMediaVotes()
+	}
 	stopping, cancelStopping := context.WithCancel(context.Background())
 	return &Engine{
 		deps:           deps,
@@ -158,6 +164,7 @@ func NewEngine(deps Deps) (*Engine, error) {
 		crown:          newCrownStrikes(deps.Journal),
 		lookups:        newLookupRefusals(),
 		settles:        newSettleQueue(clock),
+		mediaSettles:   newSettleQueue(clock),
 		heldWinners:    newHeldWinners(),
 		stopping:       stopping,
 		cancelStopping: cancelStopping,
@@ -173,6 +180,7 @@ func (e *Engine) Run(ctx context.Context, request Request, client io.Writer) (Ra
 		return RaceOutcome{}, ErrStopped
 	}
 	registration.holdPrompt = request.HoldPrompt
+	registration.mediaBytes = request.mediaBytes()
 	// A panicking race still owes the barrier its release. See race.md, "Stop".
 	defer func() {
 		if panicked := recover(); panicked != nil {
@@ -197,7 +205,7 @@ func finishOnce(finished func()) func() {
 }
 
 // OwedTimeoutVotes reports the votes taken and not yet posted. See race.md, "The timeout-vote queue".
-func (e *Engine) OwedTimeoutVotes() int64 { return e.settles.Owed() }
+func (e *Engine) OwedTimeoutVotes() int64 { return e.settles.Owed() + e.mediaSettles.Owed() }
 
 // ResetLookupRefusals forgets every host's run of escrow-lookup refusals, as a restart does.
 func (e *Engine) ResetLookupRefusals() { e.lookups.reset() }
@@ -230,6 +238,7 @@ func (e *Engine) admit() *raceRegistration {
 type raceRegistration struct {
 	engine     *Engine
 	holdPrompt func() (release func())
+	mediaBytes int
 	released   atomic.Bool
 
 	mu         sync.Mutex
@@ -353,10 +362,14 @@ func (e *Engine) classify(model string, emptyAnswerCountsTokens bool) func(strin
 	}
 }
 
-// latencyPressure reads how far a host sits above its own best, in the windows' vocabulary. See capacity.md, "The participant limiter: IOCW".
-func latencyPressure(tracker hostPerf, participant, model string) limits.Pressure {
-	observed := tracker.Pressure(participant, model)
-	return limits.Pressure{Input: observed.FirstContent, Output: observed.Decode}
+// latencyPressure reads how far a host sits above its own best, in the windows' vocabulary; the first-content baseline is text's, so an answer over media is not read against it. See capacity.md, "The participant limiter: IOCW".
+func latencyPressure(tracker hostPerf, participant string, outcome RaceOutcome) limits.Pressure {
+	observed := tracker.Pressure(participant, outcome.Model)
+	pressure := limits.Pressure{Output: observed.Decode}
+	if outcome.Media.IsEmpty() {
+		pressure.Input = observed.FirstContent
+	}
+	return pressure
 }
 
 // record translates one outcome into every consumer's vocabulary, applying the exemption ladder once. See rules.md, "2. Exactly one outcome and exactly one winner per race, on every path".
@@ -375,7 +388,7 @@ func (e *Engine) record(outcome RaceOutcome, params any, registration *raceRegis
 				Model:       outcome.Model,
 				Verdict:     verdict,
 				Carried:     limits.TokenCost{Input: int64(outcome.InputTokens), Output: int64(outcome.OutputTokens)},
-				Pressure:    latencyPressure(e.deps.Perf, attempt.Participant, outcome.Model),
+				Pressure:    latencyPressure(e.deps.Perf, attempt.Participant, outcome),
 				LaunchedAt:  attempt.LaunchedAt,
 			})
 		}
@@ -400,7 +413,7 @@ func (e *Engine) settle(outcome RaceOutcome, params any, registration *raceRegis
 		registration.release()
 		return
 	}
-	voter := raceVoter{poster: e.poster(outcome.EscrowID, params), holdPrompt: registration.holdPrompt}
+	voter := raceVoter{poster: e.poster(outcome.EscrowID, params), mediaBytes: registration.mediaBytes, holdPrompt: registration.holdPrompt}
 	groups := voteGroups(outcome.TimeoutPlan(), voter.poster)
 	markPosted := afterAll(len(groups), outcome.releaseHeldFinishes)
 	markSettled := afterAll(len(groups), registration.release)
@@ -429,16 +442,17 @@ func (e *Engine) queueVotes(outcome RaceOutcome, voter raceVoter, steps []Timeou
 		deadline: func() time.Time { return group.wakesAt(recheck) },
 		post: func() {
 			defer group.releasePrompt()
-			if group.waitsWithPrompt(e.settles.now()) {
+			if group.waitsWithPrompt(e.settles.now()) || group.postsMedia() && group.waitsWithPrompt(recheck) {
 				e.queueVotes(outcome, group.raceVoter, steps, afterPost, markSettled, round)
 				return
 			}
+			defer e.holdMediaRoom(group)()
 			pass := settleSteps(settleContext(outcome.RequestID), group.poster, steps, outcome.Lifecycle.EscrowMissing, e.reportTimeout)
 			e.payRefusals(outcome.EscrowID, steps, pass.pending())
 			e.followVotes(outcome, group.raceVoter, pass, afterPost, markSettled, round)
 		},
 	}
-	e.settles.Add(task, int(e.deps.Config.Load().Engine.MaxConcurrentTimeoutVotes))
+	e.addVote(task, group.postsMedia() && !group.waitsWithPrompt(recheck))
 }
 
 func (e *Engine) followVotes(outcome RaceOutcome, voter raceVoter, pass votePass, afterPost, markSettled func(), round int) {
@@ -470,12 +484,13 @@ func (e *Engine) retryRefusedVotes(outcome RaceOutcome, voter raceVoter, steps [
 		wake:     e.stopping,
 		post: func() {
 			defer group.releasePrompt()
+			defer e.holdMediaRoom(group)()
 			pass := postTimeouts(settleContext(outcome.RequestID), group.poster, steps, outcome.Lifecycle.EscrowMissing, e.reportTimeout)
 			e.payRefusals(outcome.EscrowID, steps, pass.pending())
 			e.followVotes(outcome, group.raceVoter, pass, func() {}, markSettled, round+1)
 		},
 	}
-	e.settles.Add(task, int(e.deps.Config.Load().Engine.MaxConcurrentTimeoutVotes))
+	e.addVote(task, group.postsMedia())
 }
 
 func (e *Engine) reportTimeout(event TimeoutEvent) {

@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"devshard/cmd/gateway/filters"
+	"devshard/cmd/gateway/modalities"
 	"devshard/cmd/gateway/scheduler"
 )
 
@@ -169,7 +169,7 @@ func TestARequestWithMediaFeedsTheFleetNothing(t *testing.T) {
 	first := &liveAttempt{nonce: 1}
 	race := &raceCoordinator{
 		deps:     raceDeps{Fleet: fleet},
-		request:  raceRequest{Request: Request{InputTokensSource: filters.InputTokensMediaEstimate}},
+		request:  raceRequest{Request: Request{Media: modalities.Usage{Images: 1}}},
 		attempts: []*liveAttempt{first},
 		byNonce:  map[uint64]*liveAttempt{1: first},
 		decision: StartPrimary,

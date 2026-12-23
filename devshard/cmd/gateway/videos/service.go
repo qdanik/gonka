@@ -43,7 +43,6 @@ type Picker interface {
 
 // Escrows is the live escrow set; *registry.Registry satisfies it.
 type Escrows interface {
-	Candidates(model string) []scheduler.Escrow
 	AcquireCommitted(escrowID string) (registry.EscrowSession, func(), bool)
 	HoldForVote(escrowID string) (registry.EscrowSession, func(), bool)
 }
@@ -158,14 +157,15 @@ func (s *Service) Create(ctx context.Context, order Order) (store.VideoRecord, e
 	}
 	full := s.fullHosts(order.MaxPerHost)
 	assignment, err := s.deps.Picker.Pick(ctx, scheduler.RequestProfile{
-		RequestID:     order.ID,
-		Model:         params.Model,
-		InputBytes:    len(body),
-		OutputTokens:  int(params.MaxTokens),
-		Exclude:       full,
-		StrictExclude: true,
-		Params:        params,
-		Burns:         &scheduler.BurnTally{},
+		RequestID:      order.ID,
+		Model:          params.Model,
+		InputBytes:     len(body),
+		OutputTokens:   int(params.MaxTokens),
+		Exclude:        full,
+		StrictExclude:  true,
+		OutsideWindows: true,
+		Params:         params,
+		Burns:          &scheduler.BurnTally{},
 	})
 	if len(full) > 0 && errors.Is(err, scheduler.ErrNoAvailableHost) {
 		return store.VideoRecord{}, ErrHostsFull
@@ -280,14 +280,14 @@ func (s *Service) Refusal(ctx context.Context, video store.VideoRecord) (string,
 	return state.Error.Message, true
 }
 
-// Delete removes a finished video from its host, then its record. A failed one has no file, so its host may be out of reach.
+// Delete removes a finished video from its host, then its record. A failed one has no file, so whatever its host answers does not keep the record.
 func (s *Service) Delete(ctx context.Context, video store.VideoRecord) error {
 	hasFile := video.Status == store.VideoCompleted
 	if !hasFile && video.Status != store.VideoFailed {
 		return ErrStillRunning
 	}
 	switch err := s.deps.Hosts.Delete(ctx, video); {
-	case errors.Is(err, ErrStillRunning):
+	case hasFile && errors.Is(err, ErrStillRunning):
 		return err
 	case hasFile && err != nil && !errors.Is(err, ErrNotOnHost):
 		return inPlainWords(ErrHostUnreachable, video.ID, err)

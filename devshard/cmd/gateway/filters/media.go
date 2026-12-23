@@ -2,11 +2,9 @@ package filters
 
 import "devshard/cmd/gateway/modalities"
 
-const textPartSeparator = "\n"
-
 func acceptMedia(document *Document, settings modalities.Settings) (modalities.Usage, error) {
 	var usage modalities.Usage
-	if !settings.AllowAny() {
+	if !settings.AllowsAny() {
 		return usage, nil
 	}
 	messages, _ := document.Array("messages")
@@ -18,7 +16,7 @@ func acceptMedia(document *Document, settings modalities.Settings) (modalities.U
 		parts, _ := message["content"].([]any)
 		for partIndex, rawPart := range parts {
 			part, _ := rawPart.(map[string]any)
-			accepted, isMedia, err := settings.Accept(part, &usage)
+			accepted, isMedia, err := settings.Accept(part, &usage, document.cut.file)
 			if err != nil {
 				return usage, Reject("messages[%d].content[%d].%v", messageIndex, partIndex, err)
 			}

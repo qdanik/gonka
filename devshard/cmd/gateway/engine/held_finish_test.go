@@ -71,10 +71,8 @@ func TestAnAttemptWithNoMissToClaimReleasesItsFinish(t *testing.T) {
 //  3. Assert only the image request's 400 claims no miss and gives its Finish back: a client sends a crafted file for free, and an honest host would pay for it.
 func TestAHostIsNotChargedForAPictureItCannotOpen(t *testing.T) {
 	const (
-		unreadable  = "Failed to load image: cannot identify image file"
-		pastEncoder = "The decoder prompt contains a(n) image item with 20000 embedding tokens, which exceeds the pre-allocated encoder cache size 16384. Please reduce the input size or increase the encoder cache size by setting --limit-mm-per-prompt at startup."
-		noReleases  = int32(0)
-		oneRelease  = int32(1)
+		noReleases = int32(0)
+		oneRelease = int32(1)
 	)
 	rejection := func(message string) chunkFacts {
 		return chunkFacts{
@@ -88,8 +86,8 @@ func TestAHostIsNotChargedForAPictureItCannotOpen(t *testing.T) {
 		carriesMedia bool
 		releases     int32
 	}{
-		"an unreadable picture":      {rejection(unreadable), true, oneRelease},
-		"a picture past the encoder": {rejection(pastEncoder), true, oneRelease},
+		"an unreadable picture":      {rejection(vllmBrokenImageMessage), true, oneRelease},
+		"a picture past the encoder": {rejection(vllmOversizedImageMessage), true, oneRelease},
 		"a failure over a picture":   {failure, true, noReleases},
 		"a 400 over text":            {rejection("bad request"), false, noReleases},
 	} {

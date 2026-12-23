@@ -78,6 +78,15 @@ The same pass is where the request record's `nodes` and `max_members` come from 
 
 `MaxContainerMembers` is twice the 32,768-message limit and 64 times the `logit_bias` limit, so no container a rule bounds comes near it. It also caps the arrays no other rule counts: `stop_token_ids`, a message's content parts and its `tool_calls` carry at most 65,536 entries each. A body past it is refused with a 400 before the decode, which would otherwise build and sort one map of that size; it does not bound the total, which `MaxStructuralNodes` still does.
 
+## Files are cut out before the decode
+
+Parsing, encoding and hashing a body each copy it, and the base64 of a picture or a video is nearly all of it. So `cutMedia` (`media_cut.go`) first replaces every quoted data URL of at least `mediaCutFloor` (4 KiB) with a short mark, the pipeline runs over the small body that is left, and the files are put back into one buffer of the final size. The prompt hash is taken over the same pieces, so `Result.PromptHash` answers without reading the body again, and `Result.TextBody` is the small body for a reader that needs only the text.
+
+- **The answer is the one the whole body gives, or it is thrown away.** The cut stands only when nothing was refused and every mark was accepted as a file in a user message. A file in any other place, a repeated key, an unsupported file or broken JSON is normalised whole, so every refusal keeps its text. Such a body costs a second full parse when files are only a small part of it, because the cut body is then nearly as long as the whole one. A body over `MaxBodyBytes` is not cut; the whole path refuses it.
+- **Only a URL that JSON never escapes is cut**: letters, digits and `+/=:;,.-`. One with escaped slashes is normalised whole.
+- **A mark cannot be forged.** It starts with 128 random bits drawn for the request.
+- **Nothing keeps the received body.** The `Result` holds the final body, the small one and the hash.
+
 ## Which JSON decoder, and why
 
 The package uses two: `encoding/json` from the standard library, and `github.com/goccy/go-json`. Each site picks one for a stated reason.
@@ -182,8 +191,8 @@ Every built-in preset is a JSON file in [`presets/`](./presets), embedded into t
 | `images`, `videos` | `allow`, `reject` | `reject` | `image_url` and `video_url` content parts ("Media parts") |
 | `images_max_count`, `videos_max_count` | 1 to 999 | 600, 10 | the most files of a kind one request may carry; for images the model's context window sets a limit of its own ([`modalities/README.md`](../modalities/README.md), "The context window") |
 | `images_max_pixels` | 1 to 178 956 970 | 178 956 970 | the most pixels the images of one request may have together |
-| `image_tokens_cap` | 1 to 1 048 576 | 4096 | the most prompt tokens one image is counted as, for the limiter and the ledgers; a smaller one counts a token per 28 × 28 pixels |
-| `video_tokens_estimate` | 1 to 1 048 576 | 8192 | the prompt tokens one video is counted as |
+| `image_tokens_cap` | 1 to 1 048 576 | 4096 | the most prompt tokens one image is counted as, for the limiters and the ledgers; a smaller one counts a token per 28 × 28 pixels, at least 64, and every image 2 marker tokens on top |
+| `video_tokens_estimate` | 1 to 1 048 576 | 8192 | the prompt tokens one video is counted as, for the same two |
 | `video_generation` | `allow`, `reject` | `reject` | `POST /v1/videos` for the model ([`videos/README.md`](../videos/README.md)); no part of a chat request |
 | `video_generation_max_per_host` | 1 to 64 | 2 | how many videos one host makes for this gateway at once |
 | `video_generation_max_tokens` | 1 to 235 929 600 | 500 000 | the dearest video a client may order, in tokens |
@@ -276,7 +285,7 @@ Each constraint pairs with its own validator in a map, so a new constraint field
 
 ### `chat_template_kwargs`
 
-Forbidden keys are rejected before the object bounds run. They are the ones that override `apply_hf_chat_template`'s positional arguments instead of becoming template variables: `chat_template` (CVE-2025-61620, arbitrary Jinja template), `tokenize` (CVE-2025-62426, stalls the request handler), plus `tools`, `documents`, `conversation`, `continue_final_message`, `padding`, `truncation`, `max_length`, `return_tensors`, `return_dict`, `return_assistant_tokens_mask` and `tokenizer_kwargs`. vLLM 0.25.1 and 0.30 both tokenize inside the template call when `return_assistant_tokens_mask` is set, whatever `tokenize` says, and from 0.15.0 to before 0.35.0 nothing on the host bounds `padding` with `max_length`, so 180 bytes run its server out of memory (GHSA-6gwm-4grm-wq99). `add_generation_prompt` is not banned.
+Forbidden keys are rejected before the object bounds run. They are the ones that override `apply_hf_chat_template`'s positional arguments instead of becoming template variables: `chat_template` (CVE-2025-61620, arbitrary Jinja template), `tokenize` (CVE-2025-62426, stalls the request handler), plus `tools`, `documents`, `conversation`, `continue_final_message`, `padding`, `truncation`, `max_length`, `return_tensors`, `return_dict`, `return_assistant_tokens_mask` and `tokenizer_kwargs`. vLLM 0.25.1 and 0.30 both tokenize inside the template call when `return_assistant_tokens_mask` is set, whatever `tokenize` says, and from 0.15.0 to before 0.35.0 nothing on the host bounds `padding` with `max_length`, so 180 bytes run its server out of memory (GHSA-6gwm-4grm-wq99); `tokenizer_kwargs` hands the same tokenizer call the same options. `add_generation_prompt` is not banned.
 
 ## Message hygiene
 
@@ -375,7 +384,7 @@ Reading the choices is what the answer costs: the walk is about 1.6 times the pr
 
 ### Capability errors
 
-`CapabilityLimits` parses vLLM's context-window refusal for the host's limit and the tokens the request needed, and `ToolChoiceUnsupportedMessage` is the tool-choice refusal verbatim. These phrases are matched here and nowhere else.
+`CapabilityLimits` parses vLLM's context-window refusal for the host's limit and the tokens the request needed, and `ToolChoiceUnsupportedMessage` is the tool-choice refusal verbatim. `MediaUnsupported` reads a build that takes no images or no videos: `At most 0 image(s) may be provided in one prompt.` from `vllm/multimodal/processing/context.py`, where a model that reads both kinds as one says `vision_chunk(s)` (`vllm/entrypoints/chat_utils.py`), and `{model} is not a multimodal model` from `vllm/multimodal/registry.py`, the same in vLLM 0.25.1 and 0.28.0. A limit above 0 counts the request's own files, and a file that is broken or too large is the request's fault too, so neither is read as one. These phrases are matched here and nowhere else.
 
 A prompt with media is measured only after its files are read, by `v1/engine/input_processor.py`: `The decoder prompt (length {input}) is longer than the maximum model length of {limit}`, or `… plus the number of requested output tokens (at least 1) is longer than …`. Both read as the same refusal, over text alone too, so neither claims a miss.
 
