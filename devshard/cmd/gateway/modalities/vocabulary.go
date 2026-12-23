@@ -15,10 +15,12 @@ const (
 	Reject Policy = "reject"
 )
 
-// The type a content part of a message names itself by, and how its file's URL is written. See README.md, "Parts".
+// The names a content part and its file go by in a body, and how the file's URL is written. See README.md, "Parts".
 const (
 	partTypeImage = "image_url"
 	partTypeVideo = "video_url"
+	partTypeAudio = "input_audio"
+	fileDataField = "file_data"
 
 	dataURLScheme       = "data:"
 	dataURLBase64Marker = ";base64,"

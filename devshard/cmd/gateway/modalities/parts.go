@@ -7,11 +7,14 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
 const (
 	base64LineBreaks   = "\r\n"
 	mediaTypeSeparator = ", "
+
+	fileBase64Run = 256
 )
 
 var (
@@ -19,6 +22,13 @@ var (
 
 	imageFiles = fileKind{supported: "PNG, JPEG, WebP or GIF", check: checkImageFile, mediaTypes: imageMediaTypes}
 	videoFiles = fileKind{supported: "MP4 or WebM", check: checkVideoFile, mediaTypes: videoMediaTypes}
+
+	base64RunBytes = func() (counted [256]bool) {
+		for _, char := range []byte(`ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=-_\` + base64LineBreaks) {
+			counted[char] = true
+		}
+		return counted
+	}()
 )
 
 // Part is a checked image or video content part, rebuilt from its known fields alone.
@@ -35,11 +45,26 @@ func CarriesFile(encoded []byte) bool {
 	return bytes.Contains(encoded, []byte(encodedFileURL))
 }
 
-// MentionsMedia reports a raw request body that seems to carry a file, for a caller that must not keep one.
+// MentionsMedia reports a raw request body that seems to carry a file, by a known name, by a long run of base64 or by bytes no text has, for a caller that must not keep one.
 func MentionsMedia(body []byte) bool {
-	return slices.ContainsFunc([]string{partTypeImage, partTypeVideo, dataURLBase64Marker}, func(marker string) bool {
+	return !utf8.Valid(body) || bytes.IndexByte(body, 0) >= 0 || hasBase64Run(body) || slices.ContainsFunc([]string{partTypeImage, partTypeVideo, partTypeAudio, fileDataField, dataURLBase64Marker}, func(marker string) bool {
 		return bytes.Contains(body, []byte(marker))
 	})
+}
+
+func hasBase64Run(body []byte) bool {
+	run := 0
+	for index, char := range body {
+		rest := body[index:]
+		if !base64RunBytes[char] || bytes.HasPrefix(rest, []byte(`\u`)) && !bytes.HasPrefix(rest, []byte(`\u00`)) {
+			run = 0
+			continue
+		}
+		if run++; run == fileBase64Run {
+			return true
+		}
+	}
+	return false
 }
 
 // Accept checks one content part of a user message and counts its file into the request's usage; fileOf gives the data URL a part's url stands for. A part of another type, or of a kind the model does not take, is left for the text rules.
