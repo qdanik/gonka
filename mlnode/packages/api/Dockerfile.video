@@ -1,0 +1,25 @@
+# syntax=docker/dockerfile:1.4
+# A released MLNode image plus a second model engine for video models: vLLM-Omni with the plugin from packages/video.
+# MLNODE_VLLM_MODULE selects the engine that MLNode starts. See docs/video-node.md. Build context: mlnode/.
+ARG MLNODE_IMAGE=ghcr.io/gonka-ai/mlnode:4.0.0-sigma5-cu12@sha256:9c4604e5c52c4c32f490c601141bbbb336aee8ecd3431c40666082cf7237cf01
+FROM ${MLNODE_IMAGE}
+ARG VLLM_VERSION=0.34.0
+ARG VLLM_OMNI_VERSION=0.34.0
+ARG MLNODE_RELEASE_VERSION=4.1.0-video-rc3
+
+# The engine has its own Python environment, because it needs CUDA 13.
+RUN curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/bin sh \
+    && uv venv /opt/gonka-video/venv --python /usr/bin/python3.12 \
+    && VIRTUAL_ENV=/opt/gonka-video/venv uv pip install --no-cache --prerelease=allow --torch-backend=cu130 \
+        "vllm==${VLLM_VERSION}" "vllm-omni==${VLLM_OMNI_VERSION}" zstandard
+
+COPY packages/video /opt/gonka-video/src
+RUN VIRTUAL_ENV=/opt/gonka-video/venv uv pip install --no-cache --no-deps --no-build-isolation /opt/gonka-video/src \
+    && /opt/gonka-video/venv/bin/python -c "import gonka_video.serve, gonka_video.worker"
+
+ENV MLNODE_VLLM_MODULE=gonka_video.serve \
+    VLLM_PYTHON_PATH=/opt/gonka-video/venv/bin/python \
+    MLNODE_HANG_GRACE_SEC=0 \
+    GONKA_VIDEO_STORE=/var/lib/gonka-video/store \
+    MLNODE_RELEASE_VERSION="${MLNODE_RELEASE_VERSION}"
+LABEL org.opencontainers.image.version="${MLNODE_RELEASE_VERSION}"

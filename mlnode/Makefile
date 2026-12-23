@@ -97,6 +97,15 @@ build-release:
 		--build-arg MLNODE_RELEASE_VERSION=$(MLNODE_RELEASE_VERSION) \
 		$(PROJECT_ROOT)
 
+# MLNode for video models, see docs/video-node.md: VERSION=4.1.0-video-rc3 make build-video
+VIDEO_IMAGE_NAME ?= ghcr.io/millcreek-rd/mlnode:$(VERSION)
+build-video:
+	docker build \
+		-t $(VIDEO_IMAGE_NAME) \
+		-f packages/api/Dockerfile.video \
+		--build-arg MLNODE_RELEASE_VERSION=$(MLNODE_RELEASE_VERSION) \
+		$(PROJECT_ROOT)
+
 push-release: build-release
 	@echo "Pushing $(IMAGE_NAME)"
 	docker push $(IMAGE_NAME)
