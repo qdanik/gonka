@@ -320,6 +320,56 @@ func TestAVideoOfAnotherProcessIsLeftAlone(t *testing.T) {
 	})
 }
 
+// Test flow:
+//  1. Leave an interrupted job on disk whose files are older than the retention.
+//  2. Sweep, or make another video, and assert the job is gone and the node was asked to delete its video.
+//  3. Resume such a job instead, and assert the only delete is the one after its download.
+func TestAnExpiredInterruptedVideoLeavesTheNode(t *testing.T) {
+	expired := -2 * time.Hour
+	for name, testCase := range map[string]struct {
+		act         func(*testing.T, *Runner) error
+		wantDeletes int
+		wantFiles   []string
+	}{
+		"swept": {
+			act:         func(t *testing.T, runner *Runner) error { return runner.RemoveExpired(t.Context(), time.Now()) },
+			wantDeletes: 1,
+		},
+		"swept by another video": {
+			act: func(t *testing.T, runner *Runner) error {
+				_, err := runner.Generate(testContext(t), catTask(8), lockTestNode)
+				return err
+			},
+			wantDeletes: 2,
+			wantFiles:   []string{"42-8.json", "42-8.mp4"},
+		},
+		"resumed": {
+			act: func(t *testing.T, runner *Runner) error {
+				answer, err := runner.Generate(testContext(t), resumedCatTask(7), lockTestNode)
+				require.NotZero(t, answer.Tokens)
+				return err
+			},
+			wantDeletes: 1,
+			wantFiles:   []string{"42-7.json", "42-7.mp4"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				scripted := scriptedNode(`{"status":"completed"}`)
+				directory := t.TempDir()
+				runner, library := newTestRunner(t, scripted, directory, 1)
+				leaveJob(t, library, "video-1", time.Now().Add(expired))
+
+				require.NoError(t, testCase.act(t, runner))
+
+				_, deletes := scripted.counts()
+				require.Equal(t, testCase.wantDeletes, deletes)
+				requireKeptFiles(t, directory, testCase.wantFiles...)
+			})
+		})
+	}
+}
+
 func leaveJob(t *testing.T, library *Library, videoID string, touchedAt time.Time) {
 	t.Helper()
 	key := videoKey{testEscrow, 7}

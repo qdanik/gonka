@@ -134,11 +134,11 @@ func (l *Library) Delete(escrowID string, nonce uint64) error {
 	return errors.Join(removeIfPresent(l.path(key, fileSuffix)), removeIfPresent(l.path(key, jobSuffix)))
 }
 
-// RemoveExpired deletes everything older than the retention.
-func (l *Library) RemoveExpired(now time.Time) error {
+// removeExpired deletes everything older than the retention. It returns the interrupted jobs among it that name a video on an ML node.
+func (l *Library) removeExpired(now time.Time) (interrupted []job, err error) {
 	entries, err := os.ReadDir(l.directory)
 	if err != nil {
-		return fmt.Errorf("list videos: %w", err)
+		return nil, fmt.Errorf("list videos: %w", err)
 	}
 	var failures []error
 	for _, entry := range entries {
@@ -150,11 +150,19 @@ func (l *Library) RemoveExpired(now time.Time) error {
 			failures = append(failures, err)
 			continue
 		}
-		if now.Sub(info.ModTime()) > l.retention {
-			failures = append(failures, removeIfPresent(filepath.Join(l.directory, entry.Name())))
+		if now.Sub(info.ModTime()) <= l.retention {
+			continue
 		}
+		path := filepath.Join(l.directory, entry.Name())
+		if filepath.Ext(path) == jobSuffix {
+			// A job that cannot be read names no video, and goes like the rest.
+			if expired, err := readJob(path); err == nil && !expired.isFinished() && expired.VideoID != "" {
+				interrupted = append(interrupted, expired)
+			}
+		}
+		failures = append(failures, removeIfPresent(path))
 	}
-	return errors.Join(failures...)
+	return interrupted, errors.Join(failures...)
 }
 
 // claim takes one of the host's places. A video that already runs on the ML node never waits for one.
@@ -173,7 +181,10 @@ func (l *Library) claim(isOnNode bool) (release func(), isClaimed bool) {
 }
 
 func (l *Library) load(key videoKey) (job, error) {
-	path := l.path(key, jobSuffix)
+	return readJob(l.path(key, jobSuffix))
+}
+
+func readJob(path string) (job, error) {
 	info, err := os.Stat(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return job{}, ErrNotFound

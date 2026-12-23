@@ -365,7 +365,9 @@ The executor signs a finish with zero input and output tokens in two cases:
 
 The executor makes these checks on the canonical prompt, which is the form it stores and validators read. A key that is escaped or given twice in the raw body therefore means the same to both.
 
-The refusal is stored, relayed and hashed like any other response, so the wire format, the state root and settlement do not change. The user gets the whole reservation back. `IsTerminalErrorResponse` accepts only a streamed body, so a refusal stored as JSON cannot become `MsgErrorMiss`; one that arrives as a stream still can (§6).
+The wire format, the state root and settlement do not change, and the user gets the whole reservation back. The refusal is stored and hashed as the single error object, also when the ML node sent it as a stream. `IsTerminalErrorResponse` accepts only a streamed body, so a refusal cannot become `MsgErrorMiss` (§6). A stream that carried content before the error is no refusal and can still become a miss.
+
+vLLM 0.25.1 sends the 400 inside the stream for what its engine checks only once the stream is open, such as a `logit_bias` id outside the vocabulary or a structured-output request its grammar backend rejects. A prompt over the context length fails before the stream opens.
 
 A validator that samples a refusal repeats it instead of comparing logprobs:
 
