@@ -109,6 +109,14 @@ Fix: a validator compares the claimed tokens with the request and the stored rec
 
 Tests: TestAValidatorChecksOnlyWhatAVideoClaims, TestAHostOfAVideoModelChecksClaims.
 
+## Ordering a video that cannot be ready in time
+
+The user orders the largest video with the most steps, and the ML node cannot make it before the escrow's execution timeout. The node works on it for up to 31 minutes at the default timeout, and the user pays nothing.
+
+That is accepted, because a video that was not made claims nothing. The loss is bounded: a request has limits on size, length and steps, one process generates at most `DEVSHARD_MAX_RUNNING_VIDEOS` videos at once, 2 by default, and refuses the next one, and a minute before the timeout the host gives up and deletes the job, which stops the node's work. [Video generation](./video-generation.md#when-a-video-is-not-made).
+
+Test: TestAVideoThatCannotBeMadeCostsNothing.
+
 ## A request that reads differently to executor and validator
 
 The prompt hash covers the canonical JSON, so many raw bodies share one signature. The user writes a key as `\u0070rompt`, adds a `null` twin in another case, or sends a seed no float holds. An executor that judged the raw body and a validator that judged the stored canonical one would disagree on what was asked, and the honest executor would be voted invalid.
@@ -121,6 +129,6 @@ Tests: TestAnHonestExecutorIsNeverVotedInvalid.
 
 The user signs a start for one model and names another in the body. The executor locks a node of the signed model, that node answers 404, and the executor has nothing to finish.
 
-Fix: every host refuses such a request, which finishes it at zero cost ([inference-lifecycle.md](./inference-lifecycle.md#7-a-refused-request-finishes-at-zero-cost)).
+Fix: every host refuses such a chat request, which finishes it at zero cost; a video is always made with the signed model, whatever its body names ([inference-lifecycle.md](./inference-lifecycle.md#7-a-refused-request-finishes-at-zero-cost)).
 
 Tests: TestARequestNoHostMayRunNeverReachesTheNode, TestAValidatorChecksARefusalAgainstItsOwnNode.

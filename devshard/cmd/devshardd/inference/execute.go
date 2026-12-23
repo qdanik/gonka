@@ -79,7 +79,6 @@ func answerRequest(
 	logprobsOptimizationEnabled bool,
 	vocabularySize func() int,
 ) (*processedExecutionResponse, error) {
-	// The executor does not trust the gateway's check: an out-of-range stop id crashes the node.
 	modified, err := prepareNodeRequest(req.Prompt, req.Model, req.InferenceID, logprobsMode, vocabularySize)
 	if errors.Is(err, errRequestRefused) {
 		return refuseRequest(req, err)

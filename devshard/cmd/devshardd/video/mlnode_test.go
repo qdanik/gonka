@@ -10,7 +10,6 @@ import (
 	"time"
 )
 
-// mlNode is a scripted video API that answers without a network. Each poll answers the next status and then repeats the last one.
 type mlNode struct {
 	createStatus    int
 	createBody      string

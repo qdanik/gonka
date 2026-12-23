@@ -22,6 +22,7 @@ A request is a video request when its body has a text `prompt` and no `messages`
 
 | Field | Rule |
 | --- | --- |
+| `model` | optional; the video is made with the model the inference is signed for |
 | `prompt` | required, text |
 | `width`, `height` | required, 16 to 4096 |
 | `seconds` | required, 1 to 120 |
@@ -62,7 +63,7 @@ A host that takes a nonce and stops answering is still subject to the execution 
 | --- | --- |
 | `GET /sessions/{escrow}/videos/{nonce}` | `status`, `progress` in percent, and `bytes` and `sha256` or `error` when finished |
 | `GET /sessions/{escrow}/videos/{nonce}/content` | the MP4, whole or by `Range`; 404 until the video is finished |
-| `DELETE /sessions/{escrow}/videos/{nonce}` | 204; 409 while the video is being generated |
+| `DELETE /sessions/{escrow}/videos/{nonce}` | 204; 409 while the video is being generated, and for an `interrupted` one until its nonce is sent again and the video finishes, or its retention ends |
 
 `status` is `queued`, `in_progress`, `completed`, `failed` or `interrupted`. Only the escrow's creator gets an answer, also after settlement.
 
@@ -108,7 +109,7 @@ The host calls the video API of [vLLM-Omni](https://docs.vllm.ai/projects/vllm-o
 | `GET /v1/videos/{id}/content` | the MP4 |
 | `DELETE /v1/videos/{id}` | called after the download, and to stop a video that ran out of time |
 
-The node stays locked for the whole generation, so the node manager's lock must not expire sooner than a video takes.
+The node stays locked for the whole generation, so the node manager's lock must not expire sooner than a video takes. It expires after `NODE_MANAGER_LOCK_TTL_SECONDS`, 1200 by default, while a video may take 31 minutes at the default execution timeout. Set it to at least that timeout, 1920 seconds by default, where a node serves a video model.
 
 ## What nobody checks
 

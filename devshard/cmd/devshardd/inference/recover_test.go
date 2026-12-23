@@ -49,7 +49,6 @@ func (m *memoryPayloads) Retrieve(_ context.Context, _ string, _, epochID uint64
 	return row[0], row[1], nil
 }
 
-// recoverPrompt is canonical, as Engine.Execute passes every prompt on.
 const recoverPrompt = `{"messages":[{"content":"hi","role":"user"}],"model":"m","stream":true}`
 
 func streamedExecution(t *testing.T, store PayloadStore, epoch uint64) *devshardpkg.ExecuteResult {
