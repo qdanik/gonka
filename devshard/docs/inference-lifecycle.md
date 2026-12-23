@@ -383,3 +383,16 @@ The replay is the body the executor's ML node got, without a forced `stream` and
 The gateway and every host of a group run one version, so executor and validators always apply the same checks.
 
 A video request has rules of its own: every failure is a finish at zero cost, and validators check only the tokens it claims, with the reason `false_video_claim` ([video-generation.md](./video-generation.md)).
+
+## 8. A restarted executor rebuilds a lost finish
+
+A signed finish waits in the executor's memory until a diff carries it. A restart loses it, while the response stays in payload storage.
+
+An execution-timeout vote challenges the executor once, with no payload and no diffs, and reads the mempool of that one answer. The executor therefore rebuilds the finish before it answers. The stored prompt must match the inference's prompt hash; the response hash, the served hash and the tokens come from the stored bytes, so they are those of the lost finish. The model does not run. The voter checks the finish like any other, rejects the timeout and returns the finish to the user, who sequences it.
+
+- It works the same for chats and videos. A stored video failure gives its finish at zero cost.
+- It also works while the executor has not applied the `MsgConfirmStart` of the inference, because the voter checks the finish against its own record.
+- With nothing stored the answer has no finish and the timeout stands. The same holds when storage fails three reads in a row or the rebuild takes longer than a minute.
+- A challenge does not wait for a run that a request with the prompt started, because that run may take as long as the model needs.
+
+[attacks.md](./attacks.md#challenges-that-make-a-host-read-storage) states how much storage work a peer can cause.
