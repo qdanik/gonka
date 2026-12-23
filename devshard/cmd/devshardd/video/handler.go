@@ -36,7 +36,7 @@ func NewHandler(library *Library, owners Owners, verifier signing.Verifier) *Han
 	return &Handler{library: library, owners: owners, verifier: verifier}
 }
 
-// Register mounts the video routes on a group whose middleware checks the escrow id.
+// Register mounts the video routes. The group needs no middleware: each handler checks the signature and that its signer owns the escrow.
 func (h *Handler) Register(group *echo.Group) {
 	group.GET(videoPathPattern, h.handleState)
 	group.GET(videoPathPattern+contentSuffix, h.handleContent)

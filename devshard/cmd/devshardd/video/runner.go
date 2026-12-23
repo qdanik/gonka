@@ -149,9 +149,6 @@ func (r *Runner) Generate(ctx context.Context, task Task, lockNode LockNode) (An
 		return r.refuse(key, task, newFailure(http.StatusTooManyRequests, "the host is generating as many videos as it can"))
 	}
 	defer release()
-	if err := r.library.RemoveExpired(time.Now()); err != nil {
-		logging.Warn("expired videos were not removed", "error", err)
-	}
 	if !isKnown {
 		stored = job{Deadline: readyBy(ctx, time.Now()), State: State{Status: StatusQueued}}
 	}
@@ -203,6 +200,10 @@ func (r *Runner) run(ctx context.Context, key videoKey, request Request, stored 
 		return State{}, err
 	}
 	defer r.keepWatched(key)()
+	// Only now: saving made a resumed job fresh, so it is not among the expired.
+	if err := r.RemoveExpired(ctx, time.Now()); err != nil {
+		logging.Warn("expired videos were not removed", "error", err)
+	}
 	if stored.VideoID != "" {
 		return r.collect(ctx, key, stored)
 	}
@@ -247,6 +248,19 @@ func (r *Runner) start(ctx context.Context, key videoKey, stored *job, endpoint 
 		return State{}, err
 	}
 	return r.collect(ctx, key, stored)
+}
+
+// RemoveExpired deletes everything older than the retention, and asks the ML nodes to delete the videos of interrupted jobs. All those calls share nodeDeleteTimeout.
+func (r *Runner) RemoveExpired(ctx context.Context, now time.Time) error {
+	interrupted, err := r.library.removeExpired(now)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), nodeDeleteTimeout)
+	defer cancel()
+	for _, left := range interrupted {
+		if err := (node{r.client, left.Endpoint}).remove(ctx, left.VideoID); err != nil {
+			logging.Warn("an expired video was left on the ML node", "video_id", left.VideoID, "error", err)
+		}
+	}
+	return err
 }
 
 // keepWatched touches the job until stop is called: waiting for a free node or a slow download may outlast watcherTimeout.
