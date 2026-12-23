@@ -76,6 +76,8 @@ type AttemptSpec struct {
 	StartReason StartReason
 	Suspicious  bool
 
+	CarriesMedia bool
+
 	Nonce scheduler.Prepared
 
 	Dispatch    dispatcher
@@ -196,6 +198,9 @@ func runAttempt(ctx context.Context, spec AttemptSpec) {
 
 	releaseSlot()
 	outcome := state.outcome(spec)
+	if spec.CarriesMedia && rejectsRequest(*outcome) {
+		outcome.MissProof = nil
+	}
 	holdFinishForClaim(response, outcome)
 	spec.finish(AttemptEvent{
 		Kind:      AttemptDone,

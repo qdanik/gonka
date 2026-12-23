@@ -243,6 +243,7 @@ func (c *InProcessClient) GetSignatures(_ context.Context, nonce uint64) (map[ui
 type InferenceParams struct {
 	Model                        string
 	Prompt                       []byte
+	PromptHash                   []byte
 	InputLength                  uint64
 	MaxTokens                    uint64
 	ContextTotalHint             uint64
@@ -1818,7 +1819,10 @@ func (s *Session) PrepareInferenceFn(chooser ParamsForHost) (*PreparedInference,
 		return nil, err
 	}
 
-	promptHash, err := devshard.CanonicalPromptHash(params.Prompt)
+	promptHash := params.PromptHash
+	if len(promptHash) == 0 {
+		promptHash, err = devshard.CanonicalPromptHash(params.Prompt)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("canonical prompt hash: %w", err)
 	}

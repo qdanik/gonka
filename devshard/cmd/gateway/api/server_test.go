@@ -398,15 +398,25 @@ func (a *fakeAccounting) rowsRecorded() []store.RequestRecord {
 // fakeTelemetry records the labels registered at build time and the label the last served request was counted under.
 type fakeTelemetry struct {
 	labels []string
+
+	mu     sync.Mutex
 	served string
 }
 
 func (t *fakeTelemetry) InstrumentRoute(routeLabel string, next http.Handler) http.Handler {
 	t.labels = append(t.labels, routeLabel)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.mu.Lock()
 		t.served = routeLabel
+		t.mu.Unlock()
 		next.ServeHTTP(&instrumentedWriter{ResponseWriter: w}, r)
 	})
+}
+
+func (t *fakeTelemetry) lastServed() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.served
 }
 
 // instrumentedWriter mirrors the wrapper metrics.InstrumentRoute puts in front of every route.
@@ -453,6 +463,7 @@ type harness struct {
 	operations  *fakeOperations
 	suspicious  *fakeSuspicious
 	filters     *fakeModelFilters
+	videos      *fakeVideos
 	telemetry   *fakeTelemetry
 	rejections  *spyRejections
 	limiterBook *spyLimiterBook
@@ -492,6 +503,7 @@ func newHarness(t *testing.T, tune ...func(*config.Config)) *harness {
 		operations: &fakeOperations{},
 		suspicious: &fakeSuspicious{},
 		filters:    newFakeModelFilters(),
+		videos:     &fakeVideos{records: map[string]store.VideoRecord{}},
 		hosts:      &fakeHosts{},
 		telemetry:  &fakeTelemetry{},
 		events:     journal.New(journal.Settings{}),
@@ -512,6 +524,7 @@ func newHarness(t *testing.T, tune ...func(*config.Config)) *harness {
 		Operations:   live.operations,
 		Suspicious:   live.suspicious,
 		ModelFilters: live.filters,
+		Videos:       live.videos,
 		HostStates:   live.hosts,
 		HostWindows:  fakeHostWindows{hosts: live.hosts},
 		Telemetry:    live.telemetry,

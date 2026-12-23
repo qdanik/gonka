@@ -85,6 +85,13 @@ func rulesOutRetry(attempt AttemptOutcome, modelContextLength, estimatedTokens u
 	return answersForEveryHost(attempt) && !CapabilityOf(attempt).servableElsewhere(modelContextLength, estimatedTokens)
 }
 
+func estimateAgainstRefusal(source filters.InputTokensSource, inputTokens, outputTokens uint64) uint64 {
+	if source.CountsMedia() {
+		return noTokenEstimate
+	}
+	return inputTokens + outputTokens
+}
+
 // answersForEveryHost reports a trusted host's answer the race takes as every host's: a refusal that is not Retriable, or a rejection of the request itself.
 func answersForEveryHost(attempt AttemptOutcome) bool {
 	if attempt.Suspicious {

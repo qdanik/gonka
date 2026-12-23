@@ -27,10 +27,16 @@ func (c provingClassifier) releaseMissProof() {}
 
 func runHeldFinishAttempt(t *testing.T, facts chunkFacts) (AttemptOutcome, *atomic.Int32) {
 	t.Helper()
+	return runHeldFinishAttemptOver(t, facts, false)
+}
+
+func runHeldFinishAttemptOver(t *testing.T, facts chunkFacts, carriesMedia bool) (AttemptOutcome, *atomic.Int32) {
+	t.Helper()
 	releases := &atomic.Int32{}
 	dispatch := &fakeDispatcher{receipt: true, chunks: []string{"data: chunk\n\n"}, response: heldFinishResponse{fakeResponse: fakeResponse{confirmed: true}, releases: releases}}
 	fixture := newAttemptFixture(dispatch, &fakeClassifier{perChunk: []chunkFacts{facts}})
 	fixture.spec.Classifier = provingClassifier{fakeClassifier: fixture.classifier}
+	fixture.spec.CarriesMedia = carriesMedia
 
 	runAttempt(context.Background(), fixture.spec)
 
@@ -57,6 +63,40 @@ func TestAnAttemptWithNoMissToClaimReleasesItsFinish(t *testing.T) {
 
 	require.False(t, outcome.claimsMiss())
 	require.Equal(t, int32(1), releases.Load(), "an answered attempt's Finish must reach the next diff")
+}
+
+// Test flow:
+//  1. Answer a request with an image, and one of text alone, with a 400 about the request itself: a picture the host cannot open, an image past the host's encoder cache.
+//  2. Answer the image request with a server failure too.
+//  3. Assert only the image request's 400 claims no miss and gives its Finish back: a client sends a crafted file for free, and an honest host would pay for it.
+func TestAHostIsNotChargedForAPictureItCannotOpen(t *testing.T) {
+	const (
+		unreadable  = "Failed to load image: cannot identify image file"
+		pastEncoder = "The decoder prompt contains a(n) image item with 20000 embedding tokens, which exceeds the pre-allocated encoder cache size 16384. Please reduce the input size or increase the encoder cache size by setting --limit-mm-per-prompt at startup."
+		noReleases  = int32(0)
+		oneRelease  = int32(1)
+	)
+	rejection := func(message string) chunkFacts {
+		return chunkFacts{
+			Error: true, ErrorSource: "sse", ErrorCode: "400", ErrorType: "BadRequestError", ErrorMessage: message,
+			ErrorPayload: `{"error":{"code":400,"message":"` + message + `","type":"BadRequestError"}}`,
+		}
+	}
+	failure := chunkFacts{Error: true, ErrorSource: "sse", ErrorCode: "500", ErrorType: "InternalServerError", ErrorMessage: "boom", ErrorPayload: `{"error":{"code":500,"message":"boom","type":"InternalServerError"}}`}
+	for name, testCase := range map[string]struct {
+		facts        chunkFacts
+		carriesMedia bool
+		releases     int32
+	}{
+		"an unreadable picture":      {rejection(unreadable), true, oneRelease},
+		"a picture past the encoder": {rejection(pastEncoder), true, oneRelease},
+		"a failure over a picture":   {failure, true, noReleases},
+		"a 400 over text":            {rejection("bad request"), false, noReleases},
+	} {
+		outcome, releases := runHeldFinishAttemptOver(t, testCase.facts, testCase.carriesMedia)
+		require.Equal(t, testCase.releases == noReleases, outcome.claimsMiss(), name)
+		require.Equal(t, testCase.releases, releases.Load(), name)
+	}
 }
 
 type releaseWatchingPoster struct {

@@ -54,6 +54,7 @@ const (
 	InputTokensTokenizerExact   = tokensource.TokenizerExact
 	InputTokensTokenizerSampled = tokensource.TokenizerSampled
 	InputTokensBytesEstimate    = tokensource.BytesEstimate
+	InputTokensMediaEstimate    = tokensource.MediaEstimate
 )
 
 // PresetName names a built-in filter preset an operator binds a model to. See README.md, "Model profiles".
@@ -100,4 +101,9 @@ const (
 	ParallelToolCallsStrip ParallelToolCallsPolicy = "strip"
 )
 
-var jsonStringStart = []byte(`"`)
+const partTypeText = "text"
+
+var (
+	jsonStringStart = []byte(`"`)
+	jsonArrayStart  = []byte(`[`)
+)

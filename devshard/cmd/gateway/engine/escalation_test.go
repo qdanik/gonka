@@ -359,6 +359,21 @@ func TestReceiptTimeoutDoublesOnlyAboveTheLargeInputBoundary(t *testing.T) {
 }
 
 // Test flow:
+//  1. Read the deadlines of a race whose request is a megabyte of image, estimated at a thousand tokens.
+//  2. Assert the receipt deadline is a large body's, which the host must read before it confirms, and the first-token deadline is the thousand tokens'.
+func TestAMediaRequestOwesItsReceiptByTheBodyAndItsFirstTokenByTheEstimate(t *testing.T) {
+	media := (&raceCoordinator{request: raceRequest{Request: Request{InputTokensFromBytes: 1_024, InputBytes: 1 << 20}}}).escalationRequest()
+	attempt := dispatched(0)
+
+	if got, want := testPolicy.receiptDeadline(&attempt, media), raceStart.Add(2*testPolicy.ReceiptTimeout); !got.Equal(want) {
+		t.Errorf("receiptDeadline() = %v after the start, want %v", got.Sub(raceStart), want.Sub(raceStart))
+	}
+	if got, want := testPolicy.firstTokenDeadline(&attempt, media), testPolicy.firstTokenDeadline(&attempt, EscalationRequest{InputTokens: 1_024}); !got.Equal(want) {
+		t.Errorf("firstTokenDeadline() = %v after the start, want %v", got.Sub(raceStart), want.Sub(raceStart))
+	}
+}
+
+// Test flow:
 //  1. For each table case's policy and input token count (a curve just under, on, and just over a configured floor; an unfloored curve at zero and growing input; and a prompt so large its curve — which would otherwise reach nearly nine minutes, past the streaming backstop that cancels the attempt — is capped at the ceiling instead), call `firstTokenTimeout`.
 //  2. Assert the returned wait matches the floor, the curve, or the ceiling as the case demands.
 func TestFirstTokenTimeoutHoldsTheFloorAndGrowsWithInput(t *testing.T) {

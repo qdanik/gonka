@@ -92,6 +92,44 @@ func TestAFilterRejectedRequestIsCaptured(t *testing.T) {
 }
 
 // Test flow:
+//  1. Enable capture and send an image to a model that takes none, then turn images on and send it to hosts that all fail.
+//  2. Assert each request leaves a capture that names the failure and says its body was left out: a user's picture is never written to disk.
+func TestACaptureNeverHoldsAPicture(t *testing.T) {
+	live := newHarness(t, capturing())
+	live.inference.reply = ""
+	live.inference.err = engine.ErrStopped
+	send := func() {
+		live.request(t, http.MethodPost, "/v1/chat/completions", imageChatBody(t, 0), callerHeaders("caller-a"))
+	}
+
+	send()
+	patchFilters(t, live, mediaChatModel, `{"filters":{"images":"allow"}}`)
+	send()
+
+	for _, kind := range []string{captureFilterRejected, captureAttemptsFailed} {
+		files := capturedFiles(t, live.storageDir, kind)
+		if len(files) != 1 {
+			t.Errorf("%s: captured files = %v, want 1", kind, files)
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(live.storageDir, captureDirName, kind, files[0]))
+		if err != nil {
+			t.Fatalf("reading capture: %v", err)
+		}
+		var record capturedRequest
+		if err := json.Unmarshal(raw, &record); err != nil {
+			t.Fatalf("decoding capture: %v", err)
+		}
+		if len(record.Body) != 0 || record.BodyBase64 != "" || bytes.Contains(raw, []byte("base64,")) {
+			t.Errorf("%s: the capture holds the request body: %s", kind, raw)
+		}
+		if record.Error == "" || record.Model != mediaChatModel || record.BodyOmitted != captureOmittedMedia {
+			t.Errorf("%s: capture = %+v, want the failure and the reason the body is missing", kind, record)
+		}
+	}
+}
+
+// Test flow:
 //  1. Enable capture on a harness and send a chat completion that gets served.
 //  2. Assert no filter-rejected capture file was written.
 func TestAServedRequestIsNotCaptured(t *testing.T) {

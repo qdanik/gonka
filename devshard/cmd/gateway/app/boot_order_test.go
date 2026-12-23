@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"strconv"
 	"strings"
@@ -32,7 +33,7 @@ func TestBootStartsTheChainObserverFirstAndTheListenerLast(t *testing.T) {
 
 	want := []string{
 		"chain observer", "warmup prober", "host pings", "seed devshards", "publish escrows",
-		"nonce ledger", "owed refusal votes", "escrow lifecycle", "devshard write republish", "http listener",
+		"nonce ledger", "owed refusal votes", "unfinished videos", "escrow lifecycle", "devshard write republish", "http listener",
 	}
 	assertSame(t, "boot sequence", bootStepNames(steps), want)
 }
@@ -152,6 +153,40 @@ func TestAFailedBootCancelsTheBackgroundWorkBeforeTheShutdownSteps(t *testing.T)
 		t.Fatalf("serve() = %v, want %v", err, api.ErrInvalidEscrowID)
 	}
 	assertBackgroundCancelled(t, seen)
+}
+
+// Test flow:
+//  1. Serve a gateway whose boot step fails: because the stop came while it was reading the store, for a reason of its own during a stop, and with a cancellation nobody asked for.
+//  2. Assert only the first is a clean stop; the other two are returned.
+func TestABootCutShortByAStopIsNoFailure(t *testing.T) {
+	broken := errors.New("disk I/O error")
+	for _, testCase := range []struct {
+		name    string
+		stopped bool
+		failure error
+		want    error
+	}{
+		{"stopped while reading", true, fmt.Errorf("listing videos: %w", context.Canceled), nil},
+		{"broken during a stop", true, broken, broken},
+		{"cancelled by itself", false, context.Canceled, context.Canceled},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			composed := servableGateway(t, freePort(t))
+			ctx, stop := context.WithCancel(t.Context())
+			defer stop()
+			composed.bootSteps = func(*gateway, context.Context, context.Context, *config.Config, *bootState) []bootStep {
+				return []bootStep{{name: "a step", start: func() error {
+					if testCase.stopped {
+						stop()
+					}
+					return testCase.failure
+				}}}
+			}
+			if err := composed.serve(ctx); !errors.Is(err, testCase.want) {
+				t.Errorf("serve() = %v, want %v", err, testCase.want)
+			}
+		})
+	}
 }
 
 // Test flow:

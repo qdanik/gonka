@@ -422,15 +422,16 @@ func TestAProbeThatCannotBeBuiltHoldsTheNonceUntilItCan(t *testing.T) {
 }
 
 // Test flow:
-//  1. Build a harness with `hostB` shadowed and a prober that cannot build a probe from the request named "unbuildable", and submit that request and then a request named "fine".
+//  1. Build a harness with `hostB` shadowed and a prober that cannot build a probe from the request named "unbuildable", queue that request and then a request named "fine", and start the dispatcher.
 //  2. Await the first request's reply.
 //  3. Assert the probe was built from the second request, so the first does not hold the shadow host's nonce, nothing was burned and no hold was recorded.
 func TestAnUnbuildableHeadRequestDoesNotHoldTheShadowNonce(t *testing.T) {
 	prober := &recordingProber{skipWith: ProbeSkipNoRoom, skipParams: "unbuildable"}
-	test := newHarness(t, harnessConfig{shadowed: shadowing(hostB), prober: prober})
+	test := newHarness(t, harnessConfig{shadowed: shadowing(hostB), prober: prober, holdStart: true})
 
 	head := test.submitCosting(t, RequestProfile{Model: modelA, Params: "unbuildable"}, test.clock.Now())
 	test.submitCosting(t, RequestProfile{Model: modelA, Params: "fine"}, test.clock.Now())
+	test.dispatcher.start()
 
 	wantAssignment(t, awaitReply(t, head), hostA, 2)
 	test.dispatcher.stop()

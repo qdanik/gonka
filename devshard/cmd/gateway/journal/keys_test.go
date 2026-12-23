@@ -21,6 +21,8 @@ import (
 	"devshard/cmd/gateway/perf"
 	"devshard/cmd/gateway/scheduler"
 	"devshard/cmd/gateway/shadow"
+	"devshard/cmd/gateway/store"
+	"devshard/cmd/gateway/videos"
 	"devshard/types"
 )
 
@@ -114,6 +116,10 @@ func everyProducer() map[string]func(events *Journal) {
 				Verdict: "failed_before_first_byte", RaceErr: failure,
 			})
 			events.RequestFinished(RequestLine{RequestID: "request-3", Model: "qwen", EscrowID: "escrow-1", CacheHit: true, Bytes: 64})
+		},
+		"VideoFinished": func(events *Journal) {
+			events.VideoFinished(videos.Result{ID: "video_1", Escrow: "escrow-1", Participant: hostAlpha, Model: "wan", Nonce: 7, Status: store.VideoCompleted, Tokens: 86_400, Total: time.Minute})
+			events.VideoFinished(videos.Result{ID: "video_2", Escrow: "escrow-1", Participant: hostAlpha, Model: "wan", Nonce: 8, Status: store.VideoFailed, Failure: store.VideoFailureHostSilent, Err: failure})
 		},
 		"RequestThrottled": func(events *Journal) {
 			events.RequestThrottled(RequestLine{RequestID: "request-4", Model: "qwen", LimiterReason: "queue_depth"})

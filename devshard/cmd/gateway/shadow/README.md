@@ -19,7 +19,8 @@ The choice to probe. `scheduler` decides that a nonce bound to a shadow host is 
 - **A probe is bounded as a client attempt is.** It has no bound of its own: it is cut only where the engine cuts a client attempt, at the hard timeout (`engine.PolicyFor(...).HardTimeoutOrDefault()`, read once per probe: the streaming backstop, or the end-to-end stand's override), and a probe that runs to it fails, voted as a timeout (refused before a receipt, execution after) with the deadline as its error. A late receipt, a silent stretch between chunks and a slow decode do not end it, as they do not end a client attempt: they show as the `slow_receipts`, `slow_chunks` and `slow_decode` flags that `accounting.Attempt.WithTiming` puts on its ledger line from an `engine.StreamMeter`.
 - **A probe ends with the gateway.** Its send and its vote derive from the context passed to `Bind`.
 - **The answer is read from its end.** The capture keeps the last 64 KiB of the streamed answer, where the usage event with `completion_tokens` arrives, however long the answer.
-- **`InputLength` is the body's byte length**, which is what a host verifies.
+- **`InputLength` is the body's byte length**, which is what a host verifies. The client's `PromptHash` is dropped with the body it belonged to.
+- **A probe repeats an image or a video whole**, outside `max_media_request_bytes`: skipping such a request would leave the escrow's cursor on the shadow host's nonce. A failed probe's vote lets that body go once the nonce is started ([`docs/race.md`](../docs/race.md), "What a waiting vote holds").
 
 ## Read next
 

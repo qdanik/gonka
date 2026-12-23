@@ -99,6 +99,7 @@ const (
 
 type EscalationRequest struct {
 	InputTokens uint64
+	BodyTokens  uint64
 }
 
 type EscalationAttempt struct {
@@ -277,7 +278,7 @@ func (attempt *EscalationAttempt) owesNoDeadline() bool {
 }
 
 func (p EscalationPolicy) receiptDeadline(attempt *EscalationAttempt, request EscalationRequest) time.Time {
-	return attempt.ClockStart.Add(p.receiptTimeout(request.InputTokens))
+	return attempt.ClockStart.Add(p.receiptTimeout(request.BodyTokens))
 }
 
 // firstTokenDeadline is measured from dispatch, but the host owes a first token, not the time its receipt took.
@@ -289,8 +290,8 @@ func (p EscalationPolicy) firstTokenDeadline(attempt *EscalationAttempt, request
 	return deadline
 }
 
-func (p EscalationPolicy) receiptTimeout(inputTokens uint64) time.Duration {
-	if inputTokens > receiptTimeoutDoubleAboveTokens {
+func (p EscalationPolicy) receiptTimeout(bodyTokens uint64) time.Duration {
+	if bodyTokens > receiptTimeoutDoubleAboveTokens {
 		return receiptTimeoutLargePromptMultiplier * p.ReceiptTimeout
 	}
 	return p.ReceiptTimeout
