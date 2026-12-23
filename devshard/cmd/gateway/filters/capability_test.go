@@ -145,6 +145,7 @@ func TestContextRefusalStaysOutOfTheCacheHoweverItIsSpelled(t *testing.T) {
 		{name: "tool_choice", message: ToolChoiceUnsupportedMessage},
 		{name: "no_images", message: "At most 0 image(s) may be provided in one prompt."},
 		{name: "no_videos", message: "At most 0 video(s) may be provided in one prompt."},
+		{name: "no_audio", message: "At most 0 audio(s) may be provided in one prompt."},
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {

@@ -57,7 +57,7 @@ func TestHostTransitionsRenderTheLinesTheirProducersNarrate(t *testing.T) {
 		{
 			name:    "a host build refuses media",
 			produce: func(events *Journal) { events.HostMediaUnsupported(hostAlpha, "qwen") },
-			want: logcapture.Entry{Level: "info", Msg: "host build takes no images or no videos", Fields: []any{
+			want: logcapture.Entry{Level: "info", Msg: "host build takes no images, no videos or no audio", Fields: []any{
 				"host", "aaaaaaaa", "model", "qwen",
 			}},
 		},

@@ -264,13 +264,13 @@ func (s *Store) readResponseBuckets(ctx context.Context, escrows map[string]*Esc
 func (s *Store) readMedia(ctx context.Context, escrows map[string]*EscrowSnapshot) error {
 	return s.eachRow(ctx,
 		`SELECT escrow_id, slot_id, image_requests, images, image_pixels, image_tokens, video_requests, videos,
-		        generated_videos, generated_video_seconds, failed_videos FROM accounting_media`, "media",
+		        audio_requests, audio_clips, generated_videos, generated_video_seconds, failed_videos FROM accounting_media`, "media",
 		func(rows *sql.Rows) error {
 			var escrowID string
 			var slotID uint32
 			var media MediaTotals
 			if err := rows.Scan(&escrowID, &slotID, &media.ImageRequests, &media.Images, &media.ImagePixels, &media.ImageTokens,
-				&media.VideoRequests, &media.Videos, &media.GeneratedVideos, &media.GeneratedVideoSeconds, &media.FailedVideos); err != nil {
+				&media.VideoRequests, &media.Videos, &media.AudioRequests, &media.AudioClips, &media.GeneratedVideos, &media.GeneratedVideoSeconds, &media.FailedVideos); err != nil {
 				return err
 			}
 			if escrow, known := escrows[escrowID]; known {

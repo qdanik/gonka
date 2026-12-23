@@ -59,11 +59,11 @@ const (
 	riffSignature            = "RIFF"
 	riffSizeOffset           = 4
 	riffSizeExcludes         = 8
+	riffFormOffset           = 8
+	riffChunksOffset         = 12
 	riffChunkHeader          = 8
 	riffChunkAlignment       = 2
 	webpSignature            = "WEBP"
-	webpSignatureOffset      = 8
-	webpLayoutOffset         = 12
 	webpFrameOffset          = 20
 	webpSmallestFile         = 30
 	webpLossy                = "VP8 "
@@ -194,7 +194,7 @@ func littleEndianSide(content []byte, offset int) int {
 }
 
 func opensAsWebP(file []byte) bool {
-	return hasAt(file, 0, riffSignature) && hasAt(file, webpSignatureOffset, webpSignature)
+	return hasAt(file, 0, riffSignature) && hasAt(file, riffFormOffset, webpSignature)
 }
 
 func readWebPSize(file []byte) (image.Config, error) {
@@ -203,13 +203,13 @@ func readWebPSize(file []byte) (image.Config, error) {
 	}
 	var width, height uint32
 	switch {
-	case hasAt(file, webpLayoutOffset, webpLossy) && hasAt(file, webpLossyKeyOffset, webpLossyKeyFrame) && file[webpFrameOffset]&webpLossyInterFrame == 0:
+	case hasAt(file, riffChunksOffset, webpLossy) && hasAt(file, webpLossyKeyOffset, webpLossyKeyFrame) && file[webpFrameOffset]&webpLossyInterFrame == 0:
 		width = uint32(binary.LittleEndian.Uint16(file[webpLossyWidthOffset:])) & webpSideMask
 		height = uint32(binary.LittleEndian.Uint16(file[webpLossyHeightOffset:])) & webpSideMask
-	case hasAt(file, webpLayoutOffset, webpLossless) && hasAt(file, webpFrameOffset, webpLosslessOpening):
+	case hasAt(file, riffChunksOffset, webpLossless) && hasAt(file, webpFrameOffset, webpLosslessOpening):
 		sides := binary.LittleEndian.Uint32(file[webpLosslessSidesOffset:])
 		width, height = sides&webpSideMask+1, sides>>webpSideBits&webpSideMask+1
-	case hasAt(file, webpLayoutOffset, webpExtended) && webpCanvasHasFrame(file[webpSmallestFile:]):
+	case hasAt(file, riffChunksOffset, webpExtended) && webpCanvasHasFrame(file[webpSmallestFile:]):
 		width = binary.LittleEndian.Uint32(file[webpExtendedWidthOffset:])&webpExtendedSideMask + 1
 		height = binary.LittleEndian.Uint32(file[webpExtendedHeightOffset:])>>webpExtendedShift + 1
 	default:

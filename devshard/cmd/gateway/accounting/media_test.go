@@ -23,6 +23,7 @@ func assertMedia(t *testing.T, level string, got, want MediaTotals) {
 var (
 	twoPictures     = MediaTotals{ImageRequests: 1, Images: 2, ImagePixels: 1_000_000, ImageTokens: 1_276}
 	pictureAndVideo = MediaTotals{ImageRequests: 1, Images: 1, ImagePixels: 784, ImageTokens: 1, VideoRequests: 1, Videos: 1}
+	twoClips        = MediaTotals{AudioRequests: 1, AudioClips: 2}
 	madeVideo       = MediaTotals{GeneratedVideos: 1, GeneratedVideoSeconds: 4}
 	lostVideo       = MediaTotals{FailedVideos: 1}
 )
@@ -34,6 +35,7 @@ func mediaBook(t *testing.T) *Book {
 	recordOn(t, book, testEscrow,
 		Attempt{Nonce: 5, Media: twoPictures},
 		Attempt{Nonce: 9, Media: pictureAndVideo},
+		Attempt{Nonce: 13, Media: twoClips},
 		Attempt{Nonce: 6, OutputTokens: 50},
 	)
 	recordOn(t, book, otherEscrow, Attempt{Nonce: 5, Media: madeVideo}, Attempt{Nonce: 6, Media: lostVideo})
@@ -42,7 +44,7 @@ func mediaBook(t *testing.T) *Book {
 
 func assertMediaBook(t *testing.T, book *Book) {
 	t.Helper()
-	chat := MediaTotals{ImageRequests: 2, Images: 3, ImagePixels: 1_000_784, ImageTokens: 1_277, VideoRequests: 1, Videos: 1}
+	chat := MediaTotals{ImageRequests: 2, Images: 3, ImagePixels: 1_000_784, ImageTokens: 1_277, VideoRequests: 1, Videos: 1, AudioRequests: 1, AudioClips: 2}
 	video := MediaTotals{GeneratedVideos: 1, GeneratedVideoSeconds: 4, FailedVideos: 1}
 	whole := chat
 	whole.add(video)
@@ -57,7 +59,7 @@ func assertMediaBook(t *testing.T, book *Book) {
 }
 
 // Test flow:
-//  1. Record two answers with images and a video on slot 1 of a chat model, a text answer on its slot 2, and a made and a lost video on two slots of a video model.
+//  1. Record two answers with images and a video and one with audio on slot 1 of a chat model, a text answer on its slot 2, and a made and a lost video on two slots of a video model.
 //  2. Assert each participant, the epoch and each model carry the sums of their own answers, and the text answer adds nothing.
 //  3. Save and reload the book and assert the same.
 func TestTheMediaReachesTheParticipantTheEpochAndTheModelAndSurvivesARestart(t *testing.T) {
@@ -129,12 +131,54 @@ func TestAStoreAnotherBuildWroteKeepsItsRowsAndStartsItsMediaAtZero(t *testing.T
 }
 
 // Test flow:
+//  1. Save a book with pictures, then drop the audio columns as a store written before them.
+//  2. Reopen and load the store.
+//  3. Assert the pictures are kept and the audio starts at zero.
+func TestAStoreWithoutTheAudioColumnsKeepsItsMedia(t *testing.T) {
+	book := newTestBook(t, 4)
+	recordOn(t, book, testEscrow, Attempt{Nonce: 5, Media: twoPictures}, Attempt{Nonce: 9, Media: twoClips})
+	path := saveStore(t, book)
+	alterStore(t, path, `ALTER TABLE accounting_media DROP COLUMN audio_requests`, `ALTER TABLE accounting_media DROP COLUMN audio_clips`)
+
+	_, restored := reopenStore(t, path)
+
+	assertMedia(t, "epoch", onlyEpoch(t, restored).Media, twoPictures)
+}
+
+// Test flow:
+//  1. Save a book with media in a store this build made, and in one it upgraded from a store without the audio columns.
+//  2. Write the media row again as an older build does, naming no audio column.
+//  3. Reopen and load the store, and assert the media is kept and the audio reads zero.
+func TestAnOlderBuildCanWriteItsMediaBetweenTwoRunsOfThisOne(t *testing.T) {
+	const olderColumns = `escrow_id, slot_id, image_requests, images, image_pixels, image_tokens, video_requests, videos, generated_videos, generated_video_seconds, failed_videos`
+	for name, isUpgraded := range map[string]bool{"made by this build": false, "upgraded by it": true} {
+		t.Run(name, func(t *testing.T) {
+			book := newTestBook(t, 4)
+			recordOn(t, book, testEscrow, Attempt{Nonce: 5, Media: twoPictures})
+			path := saveStore(t, book)
+			if isUpgraded {
+				alterStore(t, path, `ALTER TABLE accounting_media DROP COLUMN audio_requests`, `ALTER TABLE accounting_media DROP COLUMN audio_clips`)
+				reopenStore(t, path)
+			}
+			alterStore(t, path,
+				`CREATE TABLE older_rows AS SELECT `+olderColumns+` FROM accounting_media`, `DELETE FROM accounting_media`,
+				`INSERT INTO accounting_media (`+olderColumns+`) SELECT `+olderColumns+` FROM older_rows`, `DROP TABLE older_rows`,
+			)
+
+			_, restored := reopenStore(t, path)
+
+			assertMedia(t, "epoch", onlyEpoch(t, restored).Media, twoPictures)
+		})
+	}
+}
+
+// Test flow:
 //  1. Request the participants and the epochs of a book with media.
 //  2. Assert the participant, its slot and the epoch carry the block under its wire names, and the epoch one entry for each model.
 func TestTheSurfaceServesTheMediaOnEveryLevel(t *testing.T) {
 	book := newTestBook(t, 4)
 	recordOn(t, book, testEscrow, Attempt{Nonce: 5, Media: pictureAndVideo}, Attempt{Nonce: 9, Media: madeVideo}, Attempt{Nonce: 13, Media: lostVideo})
-	const counted = `"failed_videos":1,"generated_video_seconds":4,"generated_videos":1,"image_pixels":784,"image_requests":1,"image_tokens":1,"images":1,`
+	const counted = `"audio_clips":0,"audio_requests":0,"failed_videos":1,"generated_video_seconds":4,"generated_videos":1,"image_pixels":784,"image_requests":1,"image_tokens":1,"images":1,`
 	const block = `{` + counted + `"video_requests":1,"videos":1}`
 
 	var participants struct {

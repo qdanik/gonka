@@ -14,6 +14,7 @@ import (
 const (
 	vllmNoImagesMessage       = "At most 0 image(s) may be provided in one prompt."
 	vllmNoVideosMessage       = "At most 0 video(s) may be provided in one prompt. Set `--limit-mm-per-prompt` to increase this limit."
+	vllmNoAudioMessage        = "At most 0 audio(s) may be provided in one prompt."
 	vllmNoVisionChunksMessage = "At most 0 vision_chunk(s) may be provided in one prompt."
 	vllmTextOnlyModelMessage  = "moonshotai/Kimi-K2.6 is not a multimodal model"
 	vllmTooManyImagesMessage  = "At most 4 image(s) may be provided in one prompt. Set `--limit-mm-per-prompt` to increase this limit."
@@ -48,7 +49,7 @@ func (s *simulator) picks() int {
 //  3. Assert the refusing host was excluded from the second pick, had the refusal recorded once and had no miss claimed against it.
 func TestAHostThatTakesNoMediaIsPassedOverForOneThatDoes(t *testing.T) {
 	for name, message := range map[string]string{
-		"images": vllmNoImagesMessage, "videos": vllmNoVideosMessage,
+		"images": vllmNoImagesMessage, "videos": vllmNoVideosMessage, "audio": vllmNoAudioMessage,
 		"unified vision chunks": vllmNoVisionChunksMessage, "a text-only model": vllmTextOnlyModelMessage,
 	} {
 		t.Run(name, func(t *testing.T) {

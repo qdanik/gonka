@@ -30,12 +30,20 @@ func imagePart(url string) string {
 	return `{"type":"image_url","image_url":{"url":"` + url + `","detail":"low"}}`
 }
 
+func paddedAudio(bytes int) string {
+	return base64.StdEncoding.EncodeToString([]byte(wavSample(strings.Repeat("\xfb\xff\x3e\x17", bytes/4))))
+}
+
+func audioPart(data string) string {
+	return `{"type":"input_audio","input_audio":{"data":"` + data + `","format":"wav"}}`
+}
+
 func askingAbout(role, content string) string {
 	return `{"model":"qwen","temperature":0.70,"max_tokens":100,"seed":12345678901234567, "messages":[{"role":"system","content":"a <b> & \u2028 \u00e9 é"},{"role":"` + role + `","content":` + content + `}]}`
 }
 
-func mediaOptions(t testing.TB, images modalities.Policy) Options {
-	profile := composeForTest(t, presetsTestQwenModel, ModelSetting{Filters: mediaKnobs(images, images)})
+func mediaOptions(t testing.TB, policy modalities.Policy) Options {
+	profile := composeForTest(t, presetsTestQwenModel, ModelSetting{Filters: knobsOfEveryKind(policy)})
 	return Options{Profiles: NewProfileSet(map[string]*Profile{"qwen": profile}), DefaultMaxTokens: 100, MaxTokensCap: 1000}
 }
 
@@ -55,9 +63,9 @@ func sameAsTheWholeBody(t *testing.T, body string, options Options) (answeredByT
 		gotText, gotTextErr := PromptText(got.TextBody())
 		require.Equal(t, wantTextErr, gotTextErr)
 		require.Equal(t, wantText, gotText)
+		require.True(t, got.Media.IsEmpty() || modalities.CarriesFile(got.Body), "a body with a file is seen as one")
 	}
 	answeredByTheCut = got.promptHash != nil
-	require.True(t, !answeredByTheCut || modalities.CarriesFile(got.Body), "a body with a file is seen as one")
 	got.promptHash, got.textBody = nil, nil
 	require.Equal(t, want, got)
 	return answeredByTheCut
@@ -69,6 +77,7 @@ func sameAsTheWholeBody(t *testing.T, body string, options Options) (answeredByT
 //  3. Assert which shapes the cut answered, so a row that silently took the other path is seen.
 func TestACutBodyNormalisesAsTheWholeOne(t *testing.T) {
 	url, other := paddedImageURL(t, cuttableBytes), paddedImageURL(t, 2*cuttableBytes)
+	audio, long := paddedAudio(cuttableBytes), strings.Repeat("a", 2*mediaCutFloor)
 	text := `{"type":"text","text":"what <is> it \"q\" ABCDEFGHIJKLMNOPQRSTUVWXYZ0000"}`
 
 	for name, testCase := range map[string]struct {
@@ -103,6 +112,20 @@ func TestACutBodyNormalisesAsTheWholeOne(t *testing.T) {
 		"an unknown parameter":        {strings.Replace(askingAbout("user", "["+imagePart(url)+"]"), `"seed"`, `"sead"`, 1), false},
 		"cut short":                   {askingAbout("user", "["+imagePart(url)+"]")[:len(url)+200], false},
 		"cut inside the file":         {askingAbout("user", "["+imagePart(url)+"]")[:len(url)], false},
+		"audio":                       {askingAbout("user", "["+text+","+audioPart(audio)+"]"), true},
+		"audio beside a picture":      {askingAbout("user", "["+audioPart(audio)+","+imagePart(url)+"]"), true},
+		"spaces around the colon":     {askingAbout("user", "["+strings.Replace(audioPart(audio), `"data":`, "\"data\" \n:\t ", 1)+"]"), true},
+		"a data URL as audio":         {askingAbout("user", "["+audioPart("data:audio/wav;base64,"+audio)+"]"), false},
+		"repeated data keys":          {askingAbout("user", "["+strings.Replace(audioPart(audio), `"data"`, `"data":"`+audio+`","data"`, 1)+"]"), false},
+		"a long format":               {askingAbout("user", "["+strings.Replace(audioPart(audio), `"wav"`, `"data:`+long+`"`, 1)+"]"), false},
+		"broken audio":                {askingAbout("user", "["+audioPart(audio[4:])+"]"), false},
+		"audio off its padding":       {askingAbout("user", "["+audioPart(audio[:len(audio)-1])+"]"), false},
+		"audio in a system message":   {askingAbout("system", "["+audioPart(audio)+"]"), false},
+		"data without a value":        {askingAbout("user", `[{"type":"text","text":"a","data"}]`), false},
+		"data as a value":             {askingAbout("user", `[{"type":"text","text":"a","x":["data","data"]},`+audioPart(audio)+"]"), true},
+		"a data key in a tool schema": {strings.Replace(askingAbout("user", "["+audioPart(audio)+"]"), `"seed"`, `"tools":[{"type":"function","function":{"name":"f","parameters":{"type":"object","properties":{"a":{"type":"string","default":{"data":"`+long+`"}}}}}}],"seed"`, 1), false},
+		"a data key inside a text":    {askingAbout("user", `"{\"data\":\"`+long+`\"}"`), false},
+		"ending in the data key":      {`{"messages":"` + long + `","data"`, false},
 		"over the size limit":         {askingAbout("user", "["+imagePart(paddedImageURL(t, MaxBodyBytes))+"]"), false},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -113,13 +136,16 @@ func TestACutBodyNormalisesAsTheWholeOne(t *testing.T) {
 }
 
 // Test flow:
-//  1. Take the request of every corpus case and the normalised body of every golden, each as it is and with a message that holds a file put first.
+//  1. Take the request of every corpus case and the normalised body of every golden, each as it is and with a message that holds a picture or audio put first.
 //  2. Normalise each both ways, for a model with the case's own profile that also takes files.
 //  3. Assert both ways answer alike, and that the cut answered every one that holds a file and is accepted.
 func TestTheCorpusNormalisesAlikeWithAndWithoutTheCut(t *testing.T) {
 	names, err := filepath.Glob("testdata/corpus/*.json")
 	require.NoError(t, err)
-	fileMessage := `{"role":"user","content":[` + imagePart(paddedImageURL(t, cuttableBytes)) + `]},`
+	fileMessages := []string{
+		`{"role":"user","content":[` + imagePart(paddedImageURL(t, cuttableBytes)) + `]},`,
+		`{"role":"user","content":[` + audioPart(paddedAudio(cuttableBytes)) + `]},`,
+	}
 	messages := regexp.MustCompile(`^(\s*\{(?s:.*?)"messages":\s*\[)`)
 	bodies, cut := 0, 0
 	for _, name := range names {
@@ -129,20 +155,23 @@ func TestTheCorpusNormalisesAlikeWithAndWithoutTheCut(t *testing.T) {
 		readJSON(t, strings.Replace(name, "corpus", "goldens", 1), &golden)
 		normalised, err := base64.StdEncoding.DecodeString(golden.BodyBase64)
 		require.NoError(t, err)
-		profile := composeForTest(t, testCase.RoutedModel, ModelSetting{Filters: mediaKnobs(modalities.Allow, modalities.Allow)})
+		profile := composeForTest(t, testCase.RoutedModel, ModelSetting{Filters: knobsOfEveryKind(modalities.Allow)})
 		options := Options{
 			Admin: testCase.Admin, DefaultMaxTokens: testCase.DefaultMaxTokens, MaxTokensCap: testCase.MaxTokensCap, RoutedModel: testCase.RoutedModel,
 			Profiles: NewProfileSet(map[string]*Profile{testCase.RoutedModel: profile}),
 		}
 		for _, body := range []string{string(testCase.Body), string(normalised)} {
 			require.False(t, sameAsTheWholeBody(t, body, options), name)
-			withFile := messages.ReplaceAllString(body, "${1}"+fileMessage)
-			_, refused := normalizeWhole([]byte(withFile), options)
-			answeredByTheCut := sameAsTheWholeBody(t, withFile, options)
-			require.Equal(t, refused == nil && withFile != body, answeredByTheCut, name)
-			bodies += 2
-			if answeredByTheCut {
-				cut++
+			bodies++
+			for _, fileMessage := range fileMessages {
+				withFile := messages.ReplaceAllString(body, "${1}"+fileMessage)
+				_, refused := normalizeWhole([]byte(withFile), options)
+				answeredByTheCut := sameAsTheWholeBody(t, withFile, options)
+				require.Equal(t, refused == nil && withFile != body, answeredByTheCut, name)
+				bodies++
+				if answeredByTheCut {
+					cut++
+				}
 			}
 		}
 	}
@@ -158,20 +187,21 @@ func readJSON(t *testing.T, name string, target any) {
 }
 
 // Test flow:
-//  1. Take a request body with @ where a long file stands, and let the fuzzer change everything around it.
+//  1. Take a request body with @ where a long picture stands and # where long audio does, and let the fuzzer change everything around it.
 //  2. Assert the gateway answers as it does for the whole body.
 func FuzzACutBodyNormalisesAsTheWholeOne(f *testing.F) {
 	for _, content := range []string{
 		"[" + imagePart("@") + "]",
 		`[{"type":"text","text":"a"},` + imagePart("@") + "," + imagePart("@") + "]",
+		"[" + audioPart("#") + "," + imagePart("@") + "]", `[{"type":"input_audio","input_audio":{"data" : "#","data":"#","format":"wav"}}]`, `"\"data\":\"#\""`,
 		`"@"`, `"\"@\""`, `[{"type":"image_url","image_url":{"url":"@","url":"@"}}]`,
 	} {
 		f.Add(askingAbout("user", content))
 		f.Add(`{"model":"qwen","extra_body":` + askingAbout("assistant", content) + `}`)
 	}
-	url := paddedImageURL(f, cuttableBytes)
+	files := strings.NewReplacer("@", paddedImageURL(f, cuttableBytes), "#", paddedAudio(cuttableBytes))
 	options := mediaOptions(f, modalities.Allow)
 	f.Fuzz(func(t *testing.T, template string) {
-		sameAsTheWholeBody(t, strings.ReplaceAll(template, "@", url), options)
+		sameAsTheWholeBody(t, files.Replace(template), options)
 	})
 }

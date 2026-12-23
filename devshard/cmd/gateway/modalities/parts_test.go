@@ -11,6 +11,7 @@ func openSettings() Settings {
 	return Settings{
 		Images: ImageSettings{Policy: Allow, MaxCount: 100, MaxPixels: MaxPixels, TokensCap: 4096},
 		Videos: VideoSettings{Policy: Allow, MaxCount: 10, TokensEstimate: 8192},
+		Audio:  AudioSettings{Policy: Allow, MaxCount: 10, TokensEstimate: 8192},
 	}
 }
 
@@ -50,18 +51,18 @@ func TestAcceptedPartsAreRebuiltAndCounted(t *testing.T) {
 			t.Errorf("%s: accepted fields = %d outside, %d inside; want type and the known fields alone", partType, len(accepted), len(fields))
 		}
 	}
-	urlBytes := len(dataURL("image/png", pngFile(t, 16, 8))) + len(dataURL("video/webm", webmFile()))
-	if want := (Usage{Images: 1, Videos: 1, Pixels: 128, LargestImagePixels: 128, URLBytes: urlBytes, ImageTokens: 66, ImageAreaTokens: 1, VideoTokens: 8192}); usage != want {
+	encodedBytes := len(dataURL("image/png", pngFile(t, 16, 8))) + len(dataURL("video/webm", webmFile()))
+	if want := (Usage{Images: 1, Videos: 1, Pixels: 128, LargestImagePixels: 128, EncodedBytes: encodedBytes, ImageTokens: 66, ImageAreaTokens: 1, VideoTokens: 8192}); usage != want {
 		t.Errorf("usage = %+v, want %+v", usage, want)
 	}
 }
 
 // Test flow:
-//  1. Offer an image, a video, a text part and a part without a type to a model that takes images alone.
+//  1. Offer an image, a video, an audio clip, a text part and a part without a type to a model that takes images alone.
 //  2. Assert only the image is media: the text rules answer for the rest, and nothing of them is counted.
 func TestAKindTheModelDoesNotTakeIsLeftAlone(t *testing.T) {
 	settings := openSettings()
-	settings.Videos.Policy = Reject
+	settings.Videos.Policy, settings.Audio.Policy = Reject, Reject
 	var usage Usage
 	for name, testCase := range map[string]struct {
 		part    map[string]any
@@ -69,6 +70,7 @@ func TestAKindTheModelDoesNotTakeIsLeftAlone(t *testing.T) {
 	}{
 		"image":   {imagePart(dataURL("image/png", pngFile(t, 1, 1))), true},
 		"video":   {videoPart(dataURL("video/mp4", mp4File())), false},
+		"audio":   {audioPart("wav", wavFile()), false},
 		"text":    {map[string]any{"type": "text", "text": "hello"}, false},
 		"no type": {nil, false},
 	} {

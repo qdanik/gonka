@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -13,6 +14,7 @@ const (
 
 	imagesOffJSON = `{"enabled":false,"max_files":600,"max_pixels":178956970,"tokens_cap":4096}`
 	videosOffJSON = `{"enabled":false,"max_files":10,"tokens_estimate":8192}`
+	audioOffJSON  = videosOffJSON
 )
 
 type modalityEntryResponse struct {
@@ -22,6 +24,7 @@ type modalityEntryResponse struct {
 	OutputModalities []string        `json:"output_modalities"`
 	Image            json.RawMessage `json:"image"`
 	Video            json.RawMessage `json:"video"`
+	Audio            json.RawMessage `json:"audio"`
 	VideoGeneration  json.RawMessage `json:"video_generation"`
 }
 
@@ -50,6 +53,33 @@ func TestModalitiesAreSwitchedPerModel(t *testing.T) {
 		entry := modalitiesOf(t, live, step.method, filtersQwenModel, step.body)
 		if entry.Model != filtersQwenModel || !entry.OnChain || !slices.Equal(entry.InputModalities, step.input) || string(entry.Image) != step.image || string(entry.Video) != videosOffJSON {
 			t.Errorf("%s %s: entry = %+v, image %s, video %s", step.method, step.body, entry, entry.Image, entry.Video)
+		}
+	}
+}
+
+// Test flow:
+//  1. Read a model's audio setting, turn it on with its own limits, then turn it off again.
+//  2. Assert each answer shows the defaults, the switch and both limits, and names audio as an input exactly while it is on.
+//  3. Assert the filters API shows the same values as the model's effective filters.
+func TestAudioIsSwitchedPerModel(t *testing.T) {
+	live := newFiltersHarness(t)
+	for _, step := range []struct {
+		method, body, audio string
+		input               []string
+	}{
+		{http.MethodGet, "", audioOffJSON, []string{"text"}},
+		{http.MethodPatch, `{"audio":{"enabled":true,"max_files":3,"tokens_estimate":5000}}`, `{"enabled":true,"max_files":3,"tokens_estimate":5000}`, []string{"text", "audio"}},
+		{http.MethodPatch, `{"audio":{"enabled":false}}`, `{"enabled":false,"max_files":3,"tokens_estimate":5000}`, []string{"text"}},
+	} {
+		entry := modalitiesOf(t, live, step.method, filtersQwenModel, step.body)
+		if !slices.Equal(entry.InputModalities, step.input) || string(entry.Audio) != step.audio {
+			t.Errorf("%s %s: input %v, audio %s; want %v, %s", step.method, step.body, entry.InputModalities, entry.Audio, step.input, step.audio)
+		}
+	}
+	filters := live.request(t, http.MethodGet, "/v1/admin/filters/"+filtersQwenModel, "", adminHeaders()).Body.String()
+	for _, want := range []string{`"audio":"reject"`, `"audio_max_count":3`, `"audio_tokens_estimate":5000`} {
+		if strings.Count(filters, want) != 2 {
+			t.Errorf("filters answer = %s, want %s both stored and effective", filters, want)
 		}
 	}
 }
@@ -159,7 +189,7 @@ func TestModalityPatchRefusals(t *testing.T) {
 	}{
 		"empty body":     {http.MethodPatch, filtersQwenModel, ``, adminHeaders(), http.StatusBadRequest},
 		"nothing named":  {http.MethodPatch, filtersQwenModel, `{"image":{}}`, adminHeaders(), http.StatusBadRequest},
-		"unknown kind":   {http.MethodPatch, filtersQwenModel, `{"audio":{"enabled":true}}`, adminHeaders(), http.StatusBadRequest},
+		"unknown kind":   {http.MethodPatch, filtersQwenModel, `{"speech":{"enabled":true}}`, adminHeaders(), http.StatusBadRequest},
 		"unknown field":  {http.MethodPatch, filtersQwenModel, `{"video":{"max_pixels":1}}`, adminHeaders(), http.StatusBadRequest},
 		"past a ceiling": {http.MethodPatch, filtersQwenModel, `{"image":{"max_files":1000}}`, adminHeaders(), http.StatusBadRequest},
 		"no videos":      {http.MethodPatch, filtersQwenModel, `{"video_generation":{"max_running_per_host":0}}`, adminHeaders(), http.StatusBadRequest},

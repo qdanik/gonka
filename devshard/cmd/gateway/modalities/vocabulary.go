@@ -5,6 +5,7 @@ const (
 	Text  = "text"
 	Image = "image"
 	Video = "video"
+	Audio = "audio"
 )
 
 // Policy is whether a model's requests may carry one kind of media, or ask for it.
@@ -15,16 +16,20 @@ const (
 	Reject Policy = "reject"
 )
 
-// The names a content part and its file go by in a body, and how the file's URL is written. See README.md, "Parts".
+// The names a content part, its file and its format go by in a body, and how the file's URL is written. See README.md, "Parts".
 const (
 	partTypeImage = "image_url"
 	partTypeVideo = "video_url"
 	partTypeAudio = "input_audio"
 	fileDataField = "file_data"
 
+	audioFormatWAV = "wav"
+	audioFormatMP3 = "mp3"
+
 	dataURLScheme       = "data:"
 	dataURLBase64Marker = ";base64,"
 	encodedFileURL      = `"url":"` + dataURLScheme
+	encodedAudio        = `"` + partTypeAudio + `":{"data":"`
 )
 
 var (

@@ -21,6 +21,7 @@ func expectedProfile(adjust func(*Profile)) Profile {
 		Modalities: modalities.Settings{
 			Images: modalities.ImageSettings{Policy: modalities.Reject, MaxCount: 600, MaxPixels: 178_956_970, TokensCap: 4096},
 			Videos: modalities.VideoSettings{Policy: modalities.Reject, MaxCount: 10, TokensEstimate: 8192},
+			Audio:  modalities.AudioSettings{Policy: modalities.Reject, MaxCount: 10, TokensEstimate: 8192},
 
 			VideoGeneration: modalities.VideoGenerationSettings{Policy: modalities.Reject, MaxPerHost: 2, MaxTokens: 500000},
 		},
@@ -220,7 +221,7 @@ func TestEveryEmbeddedPresetComposes(t *testing.T) {
 //  1. Load preset folders with no default, a default that leaves a choice unset, a misspelt knob, an out-of-range floor, and one model bound by two presets.
 //  2. Assert each folder is refused rather than loaded half way, and a folder with only a valid default loads.
 func TestBrokenPresetFilesAreRefused(t *testing.T) {
-	validDefault := &fstest.MapFile{Data: []byte(`{"models":[],"filters":{"thinking_template_key":"enable_thinking","reasoning_effort":{"mode":"forward"},"tools":"allow","parallel_tool_calls":"keep","images":"reject","images_max_count":100,"images_max_pixels":178956970,"image_tokens_cap":4096,"videos":"reject","videos_max_count":10,"video_tokens_estimate":8192,"video_generation":"reject","video_generation_max_per_host":2,"video_generation_max_tokens":500000,"tools_max_count":128,"pattern_budget_bytes":4096}}`)}
+	validDefault := &fstest.MapFile{Data: []byte(`{"models":[],"filters":{"thinking_template_key":"enable_thinking","reasoning_effort":{"mode":"forward"},"tools":"allow","parallel_tool_calls":"keep","images":"reject","images_max_count":100,"images_max_pixels":178956970,"image_tokens_cap":4096,"videos":"reject","videos_max_count":10,"video_tokens_estimate":8192,"audio":"reject","audio_max_count":10,"audio_tokens_estimate":8192,"video_generation":"reject","video_generation_max_per_host":2,"video_generation_max_tokens":500000,"tools_max_count":128,"pattern_budget_bytes":4096}}`)}
 	cases := map[string]fstest.MapFS{
 		"default_missing":               {"presets/a.json": {Data: []byte(`{"models":[],"filters":{}}`)}},
 		"default_leaves_a_choice_unset": {"presets/default.json": {Data: []byte(`{"models":[],"filters":{}}`)}},

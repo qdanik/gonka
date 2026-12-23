@@ -31,7 +31,7 @@ var (
 	}()
 )
 
-// Part is a checked image or video content part, rebuilt from its known fields alone.
+// Part is a checked image, video or audio content part, rebuilt from its known fields alone.
 type Part map[string]any
 
 type fileKind struct {
@@ -40,9 +40,9 @@ type fileKind struct {
 	check      func(file []byte) (pixels int, err error)
 }
 
-// CarriesFile reports a body the gateway encoded itself that holds a file: a quote inside a text is escaped there, so only a part's own url matches.
+// CarriesFile reports a body the gateway encoded itself that holds a file: a quote inside a text is escaped there, so only a part's own field matches.
 func CarriesFile(encoded []byte) bool {
-	return bytes.Contains(encoded, []byte(encodedFileURL))
+	return bytes.Contains(encoded, []byte(encodedFileURL)) || bytes.Contains(encoded, []byte(encodedAudio))
 }
 
 // MentionsMedia reports a raw request body that seems to carry a file, by a known name, by a long run of base64 or by bytes no text has, for a caller that must not keep one.
@@ -67,13 +67,15 @@ func hasBase64Run(body []byte) bool {
 	return false
 }
 
-// Accept checks one content part of a user message and counts its file into the request's usage; fileOf gives the data URL a part's url stands for. A part of another type, or of a kind the model does not take, is left for the text rules.
+// Accept checks one content part of a user message and counts its file into the request's usage; fileOf gives the bytes a part's url or data stands for. A part of another type, or of a kind the model does not take, is left for the text rules.
 func (settings Settings) Accept(part map[string]any, usage *Usage, fileOf func(url string) []byte) (accepted Part, isMedia bool, err error) {
 	switch {
 	case part["type"] == partTypeImage && settings.Images.Policy == Allow:
 		accepted, err = settings.acceptImage(part, usage, fileOf)
 	case part["type"] == partTypeVideo && settings.Videos.Policy == Allow:
 		accepted, err = settings.acceptVideo(part, usage, fileOf)
+	case part["type"] == partTypeAudio && settings.Audio.Policy == Allow:
+		accepted, err = settings.acceptAudio(part, usage, fileOf)
 	default:
 		return nil, false, nil
 	}
@@ -104,6 +106,35 @@ func (settings Settings) acceptVideo(part map[string]any, usage *Usage, fileOf f
 	}
 	*usage, err = usage.withVideo(settings.Videos, checked.bytes)
 	return Part{"type": partTypeVideo, partTypeVideo: map[string]any{"url": checked.url}}, err
+}
+
+func (settings Settings) acceptAudio(part map[string]any, usage *Usage, fileOf func(string) []byte) (Part, error) {
+	source, isObject := part[partTypeAudio].(map[string]any)
+	if !isObject {
+		return nil, fmt.Errorf("%s must be an object with data and format", partTypeAudio)
+	}
+	data, isText := source["data"].(string)
+	if !isText {
+		return nil, fmt.Errorf("%s.data must be a string", partTypeAudio)
+	}
+	format, _ := source["format"].(string)
+	check, isKnown := audioFormats[format]
+	if !isKnown {
+		return nil, fmt.Errorf("%s.format must be wav or mp3", partTypeAudio)
+	}
+	encoded := fileOf(data)
+	file, err := decodeBase64(encoded)
+	if err == nil {
+		err = check(file)
+	}
+	if errors.Is(err, errUnsupportedFile) {
+		err = fmt.Errorf("does not hold the %s file its format names", format)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%s.data %w", partTypeAudio, err)
+	}
+	*usage, err = usage.withAudio(settings.Audio, len(encoded))
+	return Part{"type": partTypeAudio, partTypeAudio: map[string]any{"data": data, "format": format}}, err
 }
 
 type checkedFile struct {
@@ -138,17 +169,25 @@ func (kind fileKind) checkURL(url []byte) (pixels int, err error) {
 	if !isBase64 || !slices.Contains(kind.mediaTypes, strings.ToLower(string(mediaType))) {
 		return noPixels, fmt.Errorf("must start with data:<type>;base64, where <type> is one of %s", strings.Join(kind.mediaTypes, mediaTypeSeparator))
 	}
-	if bytes.ContainsAny(payload, base64LineBreaks) {
-		return noPixels, errNotBase64
-	}
-	file := make([]byte, base64.StdEncoding.DecodedLen(len(payload)))
-	size, err := base64.StdEncoding.Decode(file, payload)
+	file, err := decodeBase64(payload)
 	if err != nil {
-		return noPixels, errNotBase64
+		return noPixels, err
 	}
-	pixels, err = kind.check(file[:size])
+	pixels, err = kind.check(file)
 	if errors.Is(err, errUnsupportedFile) {
 		return noPixels, fmt.Errorf("%w: send %s", err, kind.supported)
 	}
 	return pixels, err
+}
+
+func decodeBase64(payload []byte) ([]byte, error) {
+	if bytes.ContainsAny(payload, base64LineBreaks) {
+		return nil, errNotBase64
+	}
+	file := make([]byte, base64.StdEncoding.DecodedLen(len(payload)))
+	size, err := base64.StdEncoding.Decode(file, payload)
+	if err != nil {
+		return nil, errNotBase64
+	}
+	return file[:size], nil
 }
