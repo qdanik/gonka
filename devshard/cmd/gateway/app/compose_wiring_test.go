@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 
 	"devshard/cmd/gateway/config"
@@ -50,5 +51,35 @@ func TestTheShutdownStepsEndTheRequestsTheServerStarted(t *testing.T) {
 
 	if !errors.Is(requestCtx.Err(), context.Canceled) {
 		t.Fatalf("request context error = %v, want context.Canceled", requestCtx.Err())
+	}
+}
+
+func wiredField(t *testing.T, owner any, path ...string) reflect.Value {
+	t.Helper()
+	value := reflect.ValueOf(owner)
+	for _, name := range path {
+		for value.Kind() == reflect.Pointer || value.Kind() == reflect.Interface {
+			value = value.Elem()
+		}
+		if value.Kind() != reflect.Struct || !value.FieldByName(name).IsValid() {
+			t.Fatalf("%T: no field %q on the way to %v", owner, name, path)
+		}
+		value = value.FieldByName(name)
+	}
+	return value
+}
+
+// Test flow:
+//  1. Compose a gateway and find the room for media votes its engine takes and the one its shadow probes take.
+//  2. Assert the shadow probes have a room and it is the engine's own.
+func TestRacesAndShadowProbesShareOneRoomForMediaVotes(t *testing.T) {
+	gatewayEnvironment(t)
+	composed := composedGateway(t)
+
+	ofRaces := wiredField(t, composed.races, "deps", "MediaVotes")
+	ofShadowProbes := wiredField(t, composed.router, "shadow", "binding", "Voter", "MediaVotes")
+
+	if ofShadowProbes.IsNil() || ofShadowProbes.Pointer() != ofRaces.Pointer() {
+		t.Fatalf("room of the shadow probes = %#x, want the engine's %#x", ofShadowProbes.Pointer(), ofRaces.Pointer())
 	}
 }

@@ -128,7 +128,7 @@ The non-test imports between gateway packages, as `go list -f '{{.ImportPath}} {
 - `store` imports `config`, `internal/tokensource`
 - `tokenizer` imports `internal/logkey`
 - `videos` imports `accounting`, `engine`, `filters`, `internal/logkey`, `internal/strictjson`, `registry`, `scheduler`, `store`
-- `warmup` imports `accounting`, `chain`, `config`, `engine`, `registry`
+- `warmup` imports `accounting`, `chain`, `config`, `engine`, `modalities`, `registry`
 - `(root)` imports `app`
 
 ## One request
