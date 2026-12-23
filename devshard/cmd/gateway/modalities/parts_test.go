@@ -170,3 +170,37 @@ func TestARequestStaysWithinTheModelsLimits(t *testing.T) {
 }
 
 func wholeURL(url string) []byte { return []byte(url) }
+
+// Test flow:
+//  1. Ask of raw bodies whether they seem to carry a file: base64 written in every way a client writes it, and text that only looks dense.
+//  2. Assert every file is seen and no text is taken for one.
+func TestALongRunOfBase64IsTakenForAFile(t *testing.T) {
+	const longRun = 2 * fileBase64Run
+	for name, testCase := range map[string]struct {
+		body   string
+		isFile bool
+	}{
+		"base64":                      {strings.Repeat("QUJD", longRun/4), true},
+		"one short of a run":          {strings.Repeat("a", fileBase64Run-1), false},
+		"a run exactly":               {strings.Repeat("a", fileBase64Run), true},
+		"escaped slashes":             {strings.Repeat(`QUJD\/`, longRun/6), true},
+		"escaped plus signs":          {strings.Repeat(`QUJD\u002b`, longRun/10), true},
+		"lines broken by escapes":     {strings.Repeat(strings.Repeat("QUJD", 19)+`\r\n`, 8), true},
+		"lines broken for real":       {strings.Repeat(strings.Repeat("QUJD", 19)+"\r\n", 8), true},
+		"a binary file":               {"RIFF\x24\x08\xff\xfbWAVE", true},
+		"a silent recording":          {"RIFF\x24\x00\x00\x00WAVE", true},
+		"the URL-safe alphabet":       {strings.Repeat("QU-_", longRun/4), true},
+		"prose":                       {strings.Repeat("words of an ordinary length, and a stop. ", longRun), false},
+		"Cyrillic without spaces":     {strings.Repeat("слово", longRun), false},
+		"Cyrillic in JSON escapes":    {strings.Repeat(`\u0441\u043b\u043e\u0432\u043e`, longRun), false},
+		"Chinese in JSON escapes":     {strings.Repeat(`\u4f60\u597d`, longRun), false},
+		"a name of an audio part":     {`{"type": "input_audio"}`, true},
+		"the data field of file part": {`{"file": {"file_data": ""}}`, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := MentionsMedia([]byte(testCase.body)); got != testCase.isFile {
+				t.Errorf("MentionsMedia() = %t, want %t", got, testCase.isFile)
+			}
+		})
+	}
+}
