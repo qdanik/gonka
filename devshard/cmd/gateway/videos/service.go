@@ -158,14 +158,15 @@ func (s *Service) Create(ctx context.Context, order Order) (store.VideoRecord, e
 	}
 	full := s.fullHosts(order.MaxPerHost)
 	assignment, err := s.deps.Picker.Pick(ctx, scheduler.RequestProfile{
-		RequestID:     order.ID,
-		Model:         params.Model,
-		InputBytes:    len(body),
-		OutputTokens:  int(params.MaxTokens),
-		Exclude:       full,
-		StrictExclude: true,
-		Params:        params,
-		Burns:         &scheduler.BurnTally{},
+		RequestID:      order.ID,
+		Model:          params.Model,
+		InputBytes:     len(body),
+		OutputTokens:   int(params.MaxTokens),
+		Exclude:        full,
+		StrictExclude:  true,
+		OutsideWindows: true,
+		Params:         params,
+		Burns:          &scheduler.BurnTally{},
 	})
 	if len(full) > 0 && errors.Is(err, scheduler.ErrNoAvailableHost) {
 		return store.VideoRecord{}, ErrHostsFull

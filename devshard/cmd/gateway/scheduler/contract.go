@@ -18,6 +18,7 @@ type RequestProfile struct {
 	CarriesMedia      bool
 	Exclude           []string
 	StrictExclude     bool
+	OutsideWindows    bool
 	Params            any
 	Burns             *BurnTally
 	// Escalation marks a speculative attempt of a race that already holds Escrow. See routing.md, "Picking an escrow".

@@ -310,7 +310,7 @@ func TestAVideoIsMadeWithOneNonce(t *testing.T) {
 		if video := around.of("video-1"); video.Status != store.VideoCompleted || video.Progress != 100 || video.Failure != store.VideoFailureNone {
 			t.Errorf("at the end: %+v", video)
 		}
-		if len(around.picked) != 1 || !around.picked[0].StrictExclude || around.picked[0].Burns == nil || around.picked[0].OutputTokens != 86_400 || around.sends != 2 || len(around.votes) != 0 {
+		if len(around.picked) != 1 || !around.picked[0].StrictExclude || !around.picked[0].OutsideWindows || around.picked[0].Burns == nil || around.picked[0].OutputTokens != 86_400 || around.sends != 2 || len(around.votes) != 0 {
 			t.Errorf("picks = %+v, sends = %d, votes = %v", around.picked, around.sends, around.votes)
 		}
 		if len(around.attempts) != 1 || around.attempts[0].Terminal != accounting.TerminalVideo || around.attempts[0].Usage != accounting.UsageWinner || around.attempts[0].OutputTokens != 86_400 || around.attempts[0].Media != (accounting.MediaTotals{GeneratedVideos: 1, GeneratedVideoSeconds: defaultSeconds}) {
