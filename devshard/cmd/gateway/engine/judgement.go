@@ -106,8 +106,11 @@ func (o RaceOutcome) sampleExemption(a AttemptOutcome) SampleExemption {
 	return SampleRecorded
 }
 
-// silentPastDeadline is a loser of a served race that missed an unexcused deadline with no token before the race cancelled it; the cancellation does not excuse that miss.
+// silentPastDeadline is a loser of a served race that missed an unexcused deadline with no token before the race cancelled it; the cancellation does not excuse that miss. With media only the receipt deadline counts. See race.md, "The exemption ladder".
 func (o RaceOutcome) silentPastDeadline(a AttemptOutcome) bool {
+	if !o.Media.IsEmpty() && !a.ReceiptDeadlineMissed {
+		return false
+	}
 	return o.Succeeded && !o.Lifecycle.ClientGone && !o.PoCBypassActive && !o.IsWinner(a) &&
 		!a.NonceFinished && a.FirstToken.IsZero() && a.missedADeadline()
 }

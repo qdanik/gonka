@@ -182,8 +182,8 @@ Every built-in preset is a JSON file in [`presets/`](./presets), embedded into t
 | `images`, `videos` | `allow`, `reject` | `reject` | `image_url` and `video_url` content parts ("Media parts") |
 | `images_max_count`, `videos_max_count` | 1 to 999 | 600, 10 | the most files of a kind one request may carry; for images the model's context window sets a limit of its own ([`modalities/README.md`](../modalities/README.md), "The context window") |
 | `images_max_pixels` | 1 to 178 956 970 | 178 956 970 | the most pixels the images of one request may have together |
-| `image_tokens_cap` | 1 to 1 048 576 | 4096 | the most prompt tokens one image is counted as, for the limiter and the ledgers; a smaller one counts a token per 28 × 28 pixels |
-| `video_tokens_estimate` | 1 to 1 048 576 | 8192 | the prompt tokens one video is counted as |
+| `image_tokens_cap` | 1 to 1 048 576 | 4096 | the most prompt tokens one image is counted as, for the limiters, the ledgers and the first-token deadline; a smaller one counts a token per 28 × 28 pixels |
+| `video_tokens_estimate` | 1 to 1 048 576 | 8192 | the prompt tokens one video is counted as, for the same three |
 | `video_generation` | `allow`, `reject` | `reject` | `POST /v1/videos` for the model ([`videos/README.md`](../videos/README.md)); no part of a chat request |
 | `video_generation_max_per_host` | 1 to 64 | 2 | how many videos one host makes for this gateway at once |
 | `video_generation_max_tokens` | 1 to 235 929 600 | 500 000 | the dearest video a client may order, in tokens |

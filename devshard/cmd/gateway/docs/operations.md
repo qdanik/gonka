@@ -123,8 +123,8 @@ curl -X PATCH -H "Authorization: Bearer $DEVSHARD_ADMIN_API_KEY" \
 | `image.enabled`, `video.enabled` | `images`, `videos`: `allow` or `reject` | `false` | | a request with a kind that is off is a 400 |
 | `image.max_files`, `video.max_files` | `images_max_count`, `videos_max_count` | 600, 10 | 1 to 999 | the most files of the kind in one request |
 | `image.max_pixels` | `images_max_pixels` | 178 956 970 | 1 to 178 956 970 | the most pixels the images of one request have together, which bounds the memory a host decodes them in |
-| `image.tokens_cap` | `image_tokens_cap` | 4096 | 1 to 1 048 576 | the most prompt tokens the limiter and the ledgers count for one image, marked `media_estimate`; a smaller image counts one token per 28 × 28 pixels. 4096 is Kimi-K2.6's limit; set 16384 for a Qwen vision model |
-| `video.tokens_estimate` | `video_tokens_estimate` | 8192 | 1 to 1 048 576 | the prompt tokens one video is counted as. Neither estimate prices the request, and this one refuses nothing |
+| `image.tokens_cap` | `image_tokens_cap` | 4096 | 1 to 1 048 576 | the most prompt tokens the limiters, the ledgers and the first-token deadline count for one image, marked `media_estimate`; a smaller image counts one token per 28 × 28 pixels. 4096 is Kimi-K2.6's limit; set 16384 for a Qwen vision model |
+| `video.tokens_estimate` | `video_tokens_estimate` | 8192 | 1 to 1 048 576 | the prompt tokens one video is counted as in the same places. Neither estimate prices the request, and this one refuses nothing. A larger estimate makes the gateway wait longer for a slow host ([`race.md`](race.md), "Deadlines") |
 
 `context_window` is read-only: what the model's context length leaves to images. The lower of it and `max_files` holds, and one image may have at most `max_pixels_per_image`; a request past either is a 400 that names the limit. It is absent when the gateway does not know the model's context length. The rule and a table by context length: [`modalities/README.md`](../modalities/README.md), "The context window".
 
