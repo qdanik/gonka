@@ -1,0 +1,94 @@
+# `modalities` — what a model takes and makes beside text
+
+A request may carry images and video when its model's profile allows them, and a model may be set to generate videos, which [`videos`](../videos/README.md) then orders from its hosts. This package holds the switches and limits of one model (`Settings`), checks each file a client sends (`Settings.Accept`) and counts what a request carries (`Usage`). It knows nothing about messages or HTTP, and of the filters only their knobs' names, which `Settings.Validate` refuses a value under: [`filters`](../filters/README.md) walks a request's messages and hands each content part here, and the admin API reads and writes the settings through a model's filters. How an operator turns a kind on: [`docs/operations.md`](../docs/operations.md), "Images and video".
+
+| File | What it holds |
+| --- | --- |
+| `vocabulary.go` | the names of the modalities, the `allow` / `reject` switch, the content part types |
+| `settings.go` | a model's settings and their ceilings |
+| `parts.go` | one content part: its shape, its `data:` URL, its media type |
+| `files.go` | which format a file is, and what a picture must weigh |
+| `image_formats.go`, `video_formats.go` | the form of each format |
+| `usage.go` | what one request carries, held against the model's limits |
+| `window.go` | the image limits a model's context window sets |
+| [`evals/images`](./evals/images/README.md) | a golden set that shows whether a live model tells pictures apart; the gateway binary does not import it |
+
+## Settings
+
+Every field is a filter knob, so it has a default in `filters/presets/default.json`, a preset may change it for its models, and an operator may change it for one model.
+
+| Setting | Knob | Default | Ceiling | Why it is per model |
+| --- | --- | --- | --- | --- |
+| `Images.Policy`, `Videos.Policy` | `images`, `videos` | `reject` | | only some models read a kind, and only some of their hosts are ready for it |
+| `Images.MaxCount` | `images_max_count` | 600 | 999 | a host's `--limit-mm-per-prompt`; the context window usually sets a lower limit ("The context window") |
+| `Images.MaxPixels` | `images_max_pixels` | 178 956 970 | 178 956 970 | the memory the model's hosts have to decode one request |
+| `Images.TokensCap` | `image_tokens_cap` | 4096 | 1 048 576 | each vision model scales a large picture down to its own limit |
+| `Videos.MaxCount` | `videos_max_count` | 10 | 999 | as for images |
+| `Videos.TokensEstimate` | `video_tokens_estimate` | 8192 | 1 048 576 | a video's frames and dimensions are not read, so every video is counted the same |
+| `VideoGeneration.Policy` | `video_generation` | `reject` | | only a video model generates videos, on hosts that run its node |
+| `VideoGeneration.MaxPerHost` | `video_generation_max_per_host` | 2 | 64 | how many videos the model's nodes make at once |
+| `VideoGeneration.MaxTokens` | `video_generation_max_tokens` | 500 000 | 235 929 600 | the most one video may cost; the ceiling is the largest video a host accepts |
+
+The counts and the pixels are limits over one whole request, every message together. `MaxFiles` is vLLM's default limit per prompt; `MaxPixels` is the limit one picture has in both vLLM (`VLLM_MAX_IMAGE_PIXELS`) and Pillow.
+
+## The context window
+
+How many images a request may carry, and how large one may be, follow from the model's context length. The scale is Anthropic's published limits for a 200 000-token context, 100 images of at most 8000 × 8000 pixels ([vision guide](https://platform.claude.com/docs/en/build-with-claude/vision)). OpenAI's are looser: 1 500 images, and 30 000 patches of 32 × 32 pixels in one ([images guide](https://developers.openai.com/api/docs/guides/images-vision)).
+
+| Context length | Images in a request | Pixels in one image |
+| --- | --- | --- |
+| 32 768 | 16 | 10 485 760 |
+| 131 072 | 65 | 41 943 040 |
+| 200 000 | 100 | 64 000 000 |
+| 262 144 | 131 | 64 000 000 |
+
+The count grows with the window, one image for every 2 000 tokens; the size grows up to 200 000 tokens and stops there. `images_max_count` and `images_max_pixels` hold as well, so an operator can only lower these limits for a model. A model whose context length the gateway does not know has the operator's limits alone.
+
+The images' estimated tokens ("Tokens") must also fit the context beside `max_tokens`: a request past that is the same 400 `context_length_exceeded` as a text one. A video's estimate is a flat guess, so it refuses nothing.
+
+## Tokens
+
+A picture is counted as one prompt token for every 28 × 28 pixels, rounded up, and at most `image_tokens_cap`. Its bytes do not matter: the same picture weighs several times more as a PNG than as a JPEG and costs the model the same.
+
+| Model | Pixels per token | Most tokens for one picture | Read from |
+| --- | --- | --- | --- |
+| Kimi-K2.6 | 28 × 28 | 4096 | `patch_size` 14, `merge_kernel_size` 2, `in_patch_limit` 16384 |
+| Qwen2.5-VL | 28 × 28 | 16 384 | `patch_size` 14, `merge_size` 2, `max_pixels` 12 845 056 |
+| Qwen3-VL | 32 × 32 | 16 384 | `patch_size` 16, `merge_size` 2, `size.longest_edge` 16 777 216 |
+
+The numbers come from each model's `preprocessor_config.json` on Hugging Face. The default cap is Kimi's; set 16384 for a Qwen model. The count is an estimate: a model rounds the sides, pads them, and adds a few marker tokens of its own. For a model with 32 × 32 patches it is about 30% too high, so a request that nearly fills the context with images may be refused although it would fit.
+
+A video is a flat guess, `video_tokens_estimate`.
+
+The estimates also set how long a host may take to its first token, so a host is not marked unresponsive for missing that deadline alone ([`docs/race.md`](../docs/race.md), "The exemption ladder").
+
+**The estimate does not price the request.** It feeds the limiter, the ledgers and, for images, the context check. The escrow still reserves one token for each byte of the body, base64 included, because a host accepts a request only when `InputLength` equals the prompt's bytes (`host/host.go`, `verifyPayloadWorkload`). A 5 MB picture so reserves about 7 million tokens for the 4096 it costs at most, and until the finish that money is held. The host is paid for the tokens it claims, up to the reserve; a claim more than three tokens above a validator's own count is voted invalid, but only a sample of the answers is validated.
+
+The accepted formats, the 200:1 limit on a picture's sides and the pixels a byte may stand for are constants: they follow from vLLM and from how a host is paid, not from the model.
+
+## Parts
+
+`Accept` takes a part whose kind the model allows, checks it, and gives back a `Part` rebuilt from its known fields. A part of any other type, or of a kind that is off, is left for the caller's text rules, which refuse it like an unknown type.
+
+- **Only a base64 `data:` URL.** A validator runs the request again, and a file behind a link may have changed by then; the escrow reserve is priced by the body's bytes and caps the charge, so a short link would underpay the host; and a host would fetch a client's URL from inside its own network.
+- **The media type is a bare one from a fixed list.** vLLM splits the URL at its first `;`, so `image/png;charset=utf-8;base64,` is a 501 there, and it reads `video/jpeg` as a list of JPEG frames.
+- **A part is rebuilt from `url`, and `detail` for an image.** Anything else is dropped: vLLM reads a `uuid` there as a media cache key, which a client must not choose.
+
+## Files
+
+A host answers a file it cannot open with an error, after it spent a nonce on it. So the file is refused here first, as far as it can be judged without decoding it:
+
+| Format | What is checked |
+| --- | --- |
+| PNG | every chunk up to `IEND` is whole and matches its checksum; one header, at least one pixel chunk |
+| JPEG | one frame header before the first scan, and an end marker after that scan starts, so a thumbnail's own end does not pass for the photo's; what follows the photo, such as a phone's motion clip, is not read |
+| GIF | the trailer closes the file, and the first frame lies inside the screen |
+| WebP | the RIFF length fits the file; a lossy or lossless frame opens with its signature, and an extended file holds a frame |
+| MP4 | the top-level boxes fill the file, and `moov` holds a track with a video handler, which also leaves out sound, HEIC and AVIF |
+| WebM | a segment with tracks and a cluster follows the EBML header; Matroska passes too |
+
+One header and one frame are asked for because a decoder that reads the second one opens a picture of another size than the one checked here.
+
+**A picture must weigh what its pixels cost.** A few hundred bytes can claim a picture that takes half a gigabyte to decode, while a host is paid at most for the request's bytes. A picture may have at most 28 × 28 = 784 pixels for each byte of its file, the area one prompt token covers ("Tokens"). Photos and screenshots are far below that; a nearly blank page saved at a high resolution is not, and the refusal says to send a smaller one. One side may be at most 200 times the other, past which the Qwen vision processors raise an error.
+
+**What is not checked.** Pixels are not decoded: that would take the gateway the memory it protects the hosts from. A file whole in form with damaged pixel data still reaches a host; its refusal costs a host on devshard v6.2.0 or later nothing ([`docs/race.md`](../docs/race.md), "Error misses"). A video's length, frame rate and dimensions are not read, so a small video can still be costly to decode: leave `videos` off for clients you do not trust.

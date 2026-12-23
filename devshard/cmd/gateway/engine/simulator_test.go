@@ -310,6 +310,8 @@ func engineSettings(policy EscalationPolicy, modes config.Modes) *config.Config 
 			InterChunkStallMS:     policy.InterChunkStall.Milliseconds(),
 			LoserGraceMS:          policy.LoserGrace.Milliseconds(),
 			MaxAttemptsPerRequest: int64(policy.MaxAttemptsPerRequest),
+
+			MaxStartedAttemptsPerRequest: int64(policy.MaxStartedAttempts),
 		},
 	}
 }

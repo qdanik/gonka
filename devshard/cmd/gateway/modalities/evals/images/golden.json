@@ -1,0 +1,65 @@
+[
+  {
+    "id": "animal",
+    "hypothesis": "The animal in the picture is a cat.",
+    "entailment": ["cat.png"],
+    "contradiction": ["fish.jpg"],
+    "neutral": ["closed_box_with_an_animal.png"]
+  },
+  {
+    "id": "vehicle",
+    "hypothesis": "The vehicle in the picture is a car.",
+    "entailment": ["car.webp"],
+    "contradiction": ["sailboat.png"],
+    "neutral": ["closed_box_with_a_vehicle.png"]
+  },
+  {
+    "id": "presence",
+    "hypothesis": "There is a ball in the box.",
+    "entailment": ["box_with_a_ball.gif"],
+    "contradiction": ["box_without_a_ball.png"],
+    "neutral": ["closed_box.png"]
+  },
+  {
+    "id": "counting",
+    "hypothesis": "There are exactly three balls on the table.",
+    "entailment": ["three_balls.png"],
+    "contradiction": ["five_balls.png"],
+    "neutral": ["two_balls_and_a_curtain.png"]
+  },
+  {
+    "id": "digit",
+    "hypothesis": "The card is the number 7.",
+    "entailment": ["card_seven.png"],
+    "contradiction": ["card_two.png"],
+    "neutral": ["card_face_down.png"]
+  },
+  {
+    "id": "clock",
+    "hypothesis": "The clock shows three o'clock.",
+    "entailment": ["clock_at_three.png"],
+    "contradiction": ["clock_at_nine.png"],
+    "neutral": ["clock_without_hands.png"]
+  },
+  {
+    "id": "document",
+    "hypothesis": "The total of the invoice is $25.",
+    "entailment": ["invoice_total_25.jpg"],
+    "contradiction": ["invoice_total_40.jpg"],
+    "neutral": ["invoice_total_hidden.jpg"]
+  },
+  {
+    "id": "chart",
+    "hypothesis": "Wednesday has the tallest bar.",
+    "entailment": ["chart_wednesday_tallest.png"],
+    "contradiction": ["chart_tuesday_tallest.png"],
+    "neutral": ["chart_wednesday_hidden.png"]
+  },
+  {
+    "id": "order_of_two_pictures",
+    "hypothesis": "The card in the first picture is a higher number than the card in the second picture.",
+    "entailment": ["card_seven.png", "card_two.png"],
+    "contradiction": ["card_two.png", "card_seven.png"],
+    "neutral": ["card_seven.png", "card_face_down.png"]
+  }
+]

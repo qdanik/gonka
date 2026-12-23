@@ -7,6 +7,7 @@ import (
 	"io"
 	"sync"
 
+	"devshard"
 	"devshard/cmd/gateway/engine"
 	"devshard/cmd/gateway/registry"
 	"devshard/cmd/gateway/scheduler"
@@ -128,3 +129,11 @@ func (r hostReply) Confirmed() bool { return r.reply.ConfirmedAt > 0 }
 func (r hostReply) ConfirmedAt() int64 { return r.reply.ConfirmedAt }
 
 func (r hostReply) ReleaseFinish() { r.releaseFinish() }
+
+func promptHashOf(body []byte) []byte {
+	hash, err := devshard.CanonicalPromptHash(body)
+	if err != nil {
+		return nil
+	}
+	return hash
+}

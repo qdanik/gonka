@@ -3,6 +3,8 @@ package filters
 import (
 	"maps"
 	"slices"
+
+	"devshard/cmd/gateway/modalities"
 )
 
 // ThinkingBudget is how a profile resolves thinking_token_budget; a nil budget strips the field. See README.md, "Reasoning and thinking".
@@ -43,6 +45,7 @@ type Profile struct {
 	Tools                   ToolsPolicy
 	ParallelToolCalls       ParallelToolCallsPolicy
 	RejectJSONSchema        bool
+	Modalities              modalities.Settings
 	ThinkingTokenBudget     *ThinkingBudget
 	EmptyAnswerCountsTokens bool
 	OutputTokensFloor       uint64
@@ -80,24 +83,34 @@ func BuiltInModels() []string {
 func (profile *Profile) Knobs() FilterKnobs {
 	resolved := profile.resolved().clone()
 	return FilterKnobs{
-		Thinking:                &resolved.Thinking,
-		ThinkingTemplateKey:     &resolved.ThinkingTemplateKey,
-		ThinkingTokenBudget:     resolved.ThinkingTokenBudget,
-		EmptyAnswerCountsTokens: &resolved.EmptyAnswerCountsTokens,
-		ForceZeroPenalties:      &resolved.ForceZeroPenalties,
-		RejectStructuredOutputs: &resolved.RejectStructuredOutputs,
-		AllowSafetyIdentifier:   &resolved.AllowSafetyIdentifier,
-		KeepReasoningSplit:      &resolved.KeepReasoningSplit,
-		DefaultReasoningSplit:   resolved.DefaultReasoningSplit,
-		ReasoningEffort:         &resolved.ReasoningEffort,
-		Sampling:                &resolved.Sampling,
-		TemplateKwargs:          &resolved.TemplateKwargs,
-		Tools:                   &resolved.Tools,
-		ParallelToolCalls:       &resolved.ParallelToolCalls,
-		RejectJSONSchema:        &resolved.RejectJSONSchema,
-		OutputTokensFloor:       &resolved.OutputTokensFloor,
-		ToolsMaxCount:           &resolved.ToolsMaxCount,
-		PatternBudgetBytes:      &resolved.PatternBudgetBytes,
+		Thinking:                  &resolved.Thinking,
+		ThinkingTemplateKey:       &resolved.ThinkingTemplateKey,
+		ThinkingTokenBudget:       resolved.ThinkingTokenBudget,
+		EmptyAnswerCountsTokens:   &resolved.EmptyAnswerCountsTokens,
+		ForceZeroPenalties:        &resolved.ForceZeroPenalties,
+		RejectStructuredOutputs:   &resolved.RejectStructuredOutputs,
+		AllowSafetyIdentifier:     &resolved.AllowSafetyIdentifier,
+		KeepReasoningSplit:        &resolved.KeepReasoningSplit,
+		DefaultReasoningSplit:     resolved.DefaultReasoningSplit,
+		ReasoningEffort:           &resolved.ReasoningEffort,
+		Sampling:                  &resolved.Sampling,
+		TemplateKwargs:            &resolved.TemplateKwargs,
+		Tools:                     &resolved.Tools,
+		ParallelToolCalls:         &resolved.ParallelToolCalls,
+		RejectJSONSchema:          &resolved.RejectJSONSchema,
+		Images:                    &resolved.Modalities.Images.Policy,
+		ImagesMaxCount:            &resolved.Modalities.Images.MaxCount,
+		ImagesMaxPixels:           &resolved.Modalities.Images.MaxPixels,
+		ImageTokensCap:            &resolved.Modalities.Images.TokensCap,
+		Videos:                    &resolved.Modalities.Videos.Policy,
+		VideosMaxCount:            &resolved.Modalities.Videos.MaxCount,
+		VideoTokensEstimate:       &resolved.Modalities.Videos.TokensEstimate,
+		VideoGeneration:           &resolved.Modalities.VideoGeneration.Policy,
+		VideoGenerationMaxPerHost: &resolved.Modalities.VideoGeneration.MaxPerHost,
+		VideoGenerationMaxTokens:  &resolved.Modalities.VideoGeneration.MaxTokens,
+		OutputTokensFloor:         &resolved.OutputTokensFloor,
+		ToolsMaxCount:             &resolved.ToolsMaxCount,
+		PatternBudgetBytes:        &resolved.PatternBudgetBytes,
 	}
 }
 
@@ -203,4 +216,9 @@ func (profile *Profile) patternBudgetBytes() int {
 
 func (profile *Profile) rejectsJSONSchema() bool {
 	return profile.resolved().RejectJSONSchema
+}
+
+// ModalitySettings is what the model takes beside text.
+func (profile *Profile) ModalitySettings() modalities.Settings {
+	return profile.resolved().Modalities
 }

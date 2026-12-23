@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"time"
 
+	"devshard/cmd/gateway/filters"
 	"devshard/cmd/gateway/limits"
 )
 
@@ -344,7 +345,7 @@ func (attempt *liveAttempt) clockStart() time.Time {
 }
 
 func (c *raceCoordinator) escalationRequest() EscalationRequest {
-	return EscalationRequest{InputTokens: c.request.InputTokensFromBytes}
+	return EscalationRequest{InputTokens: c.request.InputTokensFromBytes, BodyTokens: filters.EstimatedPromptTokens(int(c.request.InputBytes))}
 }
 
 func (c *raceCoordinator) abandonCancelled() {

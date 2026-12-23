@@ -1,0 +1,73 @@
+package modalities
+
+import (
+	"slices"
+	"strings"
+	"testing"
+)
+
+// Test flow:
+//  1. Validate settings with every limit at its ceiling, then each field one step outside its range.
+//  2. Assert the first passes and every other names the knob that is wrong.
+func TestSettingsStayInsideTheirCeilings(t *testing.T) {
+	atCeilings := Settings{
+		Images: ImageSettings{Policy: Allow, MaxCount: MaxFiles, MaxPixels: MaxPixels, TokensCap: MaxTokensEstimate},
+		Videos: VideoSettings{Policy: Reject, MaxCount: MaxFiles, TokensEstimate: MaxTokensEstimate},
+
+		VideoGeneration: VideoGenerationSettings{Policy: Allow, MaxPerHost: MaxVideosPerHost, MaxTokens: MaxVideoTokens},
+	}
+	if err := atCeilings.Validate(); err != nil {
+		t.Errorf("at the ceilings: Validate() = %v, want nil", err)
+	}
+	for knob, spoil := range map[string]func(*Settings){
+		"images \"maybe\"":      func(settings *Settings) { settings.Images.Policy = "maybe" },
+		"images_max_count":      func(settings *Settings) { settings.Images.MaxCount = 0 },
+		"images_max_pixels":     func(settings *Settings) { settings.Images.MaxPixels = MaxPixels + 1 },
+		"image_tokens_cap":      func(settings *Settings) { settings.Images.TokensCap = 0 },
+		"videos \"\"":           func(settings *Settings) { settings.Videos.Policy = "" },
+		"videos_max_count":      func(settings *Settings) { settings.Videos.MaxCount = MaxFiles + 1 },
+		"video_tokens_estimate": func(settings *Settings) { settings.Videos.TokensEstimate = MaxTokensEstimate + 1 },
+
+		"video_generation \"on\"":       func(settings *Settings) { settings.VideoGeneration.Policy = "on" },
+		"video_generation_max_per_host": func(settings *Settings) { settings.VideoGeneration.MaxPerHost = 0 },
+		"video_generation_max_tokens":   func(settings *Settings) { settings.VideoGeneration.MaxTokens = MaxVideoTokens + 1 },
+	} {
+		spoiled := atCeilings
+		spoil(&spoiled)
+		if err := spoiled.Validate(); err == nil || !strings.Contains(err.Error(), knob) {
+			t.Errorf("%s: Validate() = %v, want an error naming it", knob, err)
+		}
+	}
+}
+
+// Test flow:
+//  1. List what a model takes under each combination of the two switches.
+//  2. Assert text always comes first and each kind is named exactly when its switch allows it.
+func TestInputNamesWhatTheSwitchesAllow(t *testing.T) {
+	for _, testCase := range []struct {
+		images, videos Policy
+		want           []string
+	}{
+		{Reject, Reject, []string{"text"}},
+		{Allow, Reject, []string{"text", "image"}},
+		{Reject, Allow, []string{"text", "video"}},
+		{Allow, Allow, []string{"text", "image", "video"}},
+	} {
+		settings := Settings{Images: ImageSettings{Policy: testCase.images}, Videos: VideoSettings{Policy: testCase.videos}}
+		if got := settings.Input(); !slices.Equal(got, testCase.want) || settings.AllowsAny() != (len(testCase.want) > 1) {
+			t.Errorf("images %s, videos %s: Input() = %v, AllowsAny() = %t; want %v", testCase.images, testCase.videos, got, settings.AllowsAny(), testCase.want)
+		}
+	}
+}
+
+// Test flow:
+//  1. List what a model answers with while it makes videos and while it does not.
+//  2. Assert text always comes first and video is named only while the switch allows it.
+func TestOutputNamesVideoOnlyWhileTheModelMakesThem(t *testing.T) {
+	for policy, want := range map[Policy][]string{Reject: {Text}, Allow: {Text, Video}} {
+		settings := Settings{VideoGeneration: VideoGenerationSettings{Policy: policy}}
+		if got := settings.Output(); !slices.Equal(got, want) {
+			t.Errorf("video generation %s: Output() = %v, want %v", policy, got, want)
+		}
+	}
+}

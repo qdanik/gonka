@@ -4,12 +4,14 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
 	"devshard/cmd/gateway/chain"
 	"devshard/cmd/gateway/config"
 	"devshard/cmd/gateway/filters"
+	"devshard/cmd/gateway/modalities"
 )
 
 const (
@@ -61,6 +63,15 @@ func decodeInto[T any](t *testing.T, recorder *httptest.ResponseRecorder) T {
 func putFilters(t *testing.T, live *harness, target, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	return live.request(t, http.MethodPut, target, body, adminHeaders())
+}
+
+func patchFilters(t *testing.T, live *harness, model, body string) filterEntryResponse {
+	t.Helper()
+	recorder := live.request(t, http.MethodPatch, filtersRoutePath+model+"?allow_off_chain=true", body, adminHeaders())
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("PATCH %s: status = %d, body %s", body, recorder.Code, recorder.Body.String())
+	}
+	return decodeInto[filterEntryResponse](t, recorder)
 }
 
 // Test flow:
@@ -505,5 +516,74 @@ func TestEveryFilterRouteIsAdminOnly(t *testing.T) {
 	}
 	if len(live.filters.Records()) != 0 {
 		t.Error("a non-admin call stored a setting")
+	}
+}
+
+// Test flow:
+//  1. PUT a preset with a floor for Kimi, then PATCH images on.
+//  2. Assert the entry keeps the preset and the floor beside the new switch.
+func TestPatchKeepsTheOtherFilters(t *testing.T) {
+	live := newFiltersHarness(t)
+	if recorder := putFilters(t, live, filtersRoutePath+filtersKimiModel, `{"preset":"kimi","filters":{"output_tokens_floor":32}}`); recorder.Code != http.StatusOK {
+		t.Fatalf("PUT status = %d, body %s", recorder.Code, recorder.Body.String())
+	}
+
+	entry := patchFilters(t, live, filtersKimiModel, `{"filters":{"images":"allow"}}`)
+
+	if entry.Preset != "kimi" || entry.Effective["output_tokens_floor"] != float64(32) || entry.Effective["images"] != "allow" || entry.Effective["videos"] != "reject" {
+		t.Errorf("entry = %+v", entry)
+	}
+}
+
+// Test flow:
+//  1. Store one knob for Qwen, then PATCH an empty body, a null, an unknown knob, an unknown value and the removal of that only knob; PATCH a model off chain; PATCH a stored row the gateway could not read.
+//  2. Assert each is refused with its own status, and the stored knob outlives them all.
+func TestPatchRefusals(t *testing.T) {
+	live := newFiltersHarness(t)
+	live.filters.records[filtersChainOnly] = ModelFilterRecord{Problem: "decoding filters"}
+	patchFilters(t, live, filtersQwenModel, `{"filters":{"images":"allow"}}`)
+	testCases := []struct {
+		name, model, body string
+		want              int
+	}{
+		{"empty body", filtersQwenModel, ``, http.StatusBadRequest},
+		{"null", filtersQwenModel, `null`, http.StatusBadRequest},
+		{"unknown knob", filtersQwenModel, `{"filters":{"image":"allow"}}`, http.StatusBadRequest},
+		{"unknown value", filtersQwenModel, `{"filters":{"images":"maybe"}}`, http.StatusBadRequest},
+		{"nothing left", filtersQwenModel, `{"filters":{"images":null}}`, http.StatusBadRequest},
+		{"off chain", filtersOffChain, `{"filters":{"images":"allow"}}`, http.StatusNotFound},
+		{"unreadable row", filtersChainOnly, `{"filters":{"images":"allow"}}`, http.StatusConflict},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			recorder := live.request(t, http.MethodPatch, filtersRoutePath+testCase.model, testCase.body, adminHeaders())
+			if recorder.Code != testCase.want {
+				t.Errorf("status = %d, body %s, want %d", recorder.Code, recorder.Body.String(), testCase.want)
+			}
+		})
+	}
+	if got := live.filters.Profiles().For(filtersQwenModel).ModalitySettings().Input(); !slices.Contains(got, modalities.Image) {
+		t.Errorf("modalities = %v, want the stored images switch kept", got)
+	}
+}
+
+// Test flow:
+//  1. PATCH images and videos on at the same time, many times over.
+//  2. Assert both switches are on every time: neither patch reads a setting the other is about to replace.
+func TestConcurrentPatchesBothSurvive(t *testing.T) {
+	for range 50 {
+		live := newFiltersHarness(t)
+		done := make(chan int, 2)
+		for _, body := range []string{`{"filters":{"images":"allow"}}`, `{"filters":{"videos":"allow"}}`} {
+			go func() {
+				done <- live.request(t, http.MethodPatch, filtersRoutePath+filtersQwenModel, body, adminHeaders()).Code
+			}()
+		}
+		if first, second := <-done, <-done; first != http.StatusOK || second != http.StatusOK {
+			t.Fatalf("statuses = %d, %d", first, second)
+		}
+		if got := live.filters.Profiles().For(filtersQwenModel).ModalitySettings().Input(); len(got) != 3 {
+			t.Fatalf("modalities = %v, want text, image and video", got)
+		}
 	}
 }

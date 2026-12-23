@@ -1,0 +1,269 @@
+package api
+
+import (
+	"bytes"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"image"
+	"image/png"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+
+	"devshard/cmd/gateway/config"
+	"devshard/cmd/gateway/filters"
+	"devshard/cmd/gateway/limits"
+	"devshard/cmd/gateway/modalities"
+	"devshard/user"
+)
+
+const (
+	mediaChatModel     = "qwen"
+	mediaContextLength = 20_000
+	wantImageTokens    = 64
+)
+
+func imageChatBody(t *testing.T, appendedBytes int) string {
+	t.Helper()
+	var file bytes.Buffer
+	if err := png.Encode(&file, image.NewGray(image.Rect(0, 0, 224, 224))); err != nil {
+		t.Fatalf("png.Encode(): %v", err)
+	}
+	file.WriteString(strings.Repeat("x", appendedBytes))
+	payload := base64.StdEncoding.EncodeToString(file.Bytes())
+	return `{"model":"` + mediaChatModel + `","max_tokens":100,"messages":[{"role":"user","content":[{"type":"text","text":"what is it"},` +
+		`{"type":"image_url","image_url":{"url":"data:image/png;base64,` + payload + `"}}]}]}`
+}
+
+// Test flow:
+//  1. Send an image to a model, then PATCH images on, send it again, PATCH images off and send it a third time.
+//  2. Assert only the second reaches the hosts, with the image in the body, and no restart is needed.
+func TestImagesAreSwitchedThroughTheAPI(t *testing.T) {
+	live := newHarness(t)
+	send := func() int {
+		return live.request(t, http.MethodPost, "/v1/chat/completions", imageChatBody(t, 0), nil).Code
+	}
+
+	if got := send(); got != http.StatusBadRequest {
+		t.Errorf("before: status = %d, want 400", got)
+	}
+	patchFilters(t, live, mediaChatModel, `{"filters":{"images":"allow"}}`)
+	if got := send(); got != http.StatusOK {
+		t.Fatalf("images on: status = %d, want 200", got)
+	}
+	if prompt := string(live.inference.raced.Load().Params.(user.InferenceParams).Prompt); !strings.Contains(prompt, `"image_url"`) {
+		t.Errorf("raced body lost the image: %s", prompt)
+	}
+	patchFilters(t, live, mediaChatModel, `{"filters":{"images":"reject"}}`)
+	if got := send(); got != http.StatusBadRequest {
+		t.Errorf("images off: status = %d, want 400", got)
+	}
+}
+
+// Test flow:
+//  1. Pin a 20 000-token context, turn images on, and send an image whose base64 alone reads as far more tokens than that: without a tokenizer, and with the stats tokenizer counting nine tokens of text.
+//  2. Assert both are served, and the limiter and the race get the text's count plus the image's estimate, marked media_estimate.
+//  3. Assert the race still knows the whole body's bytes, which price the reserve and set the receipt deadline, and the image itself, which the ledger counts.
+func TestALargeImageIsNotMeasuredAsText(t *testing.T) {
+	const tokenizedText = 9
+	for name, count := range map[string]*fakePromptTokens{"no tokenizer": {}, "tokenizer": {tokens: tokenizedText, known: true}} {
+		t.Run(name, func(t *testing.T) {
+			live := newHarness(t, pinContextLength(mediaContextLength), enableStatsTokenizer)
+			live.server.promptTokens = count
+			patchFilters(t, live, mediaChatModel, `{"filters":{"images":"allow"}}`)
+
+			recorder := live.request(t, http.MethodPost, "/v1/chat/completions", imageChatBody(t, 1<<20), nil)
+
+			if recorder.Code != http.StatusOK {
+				t.Fatalf("status = %d, body %s", recorder.Code, recorder.Body.String())
+			}
+			raced := live.inference.raced.Load()
+			if raced.InputTokensSource != filters.InputTokensMediaEstimate || live.limiter.acquired.Load() != int64(raced.InputTokens) {
+				t.Errorf("race got %d tokens from %q, limiter %d", raced.InputTokens, raced.InputTokensSource, live.limiter.acquired.Load())
+			}
+			if count.known && raced.InputTokens != wantImageTokens+tokenizedText {
+				t.Errorf("InputTokens = %d, want the image estimate and %d tokens of text", raced.InputTokens, tokenizedText)
+			}
+			for field, tokens := range map[string]uint64{"InputTokens": raced.InputTokens, "InputTokensFromBytes": raced.InputTokensFromBytes} {
+				if tokens <= wantImageTokens || tokens > wantImageTokens+100 {
+					t.Errorf("%s = %d, want the image estimate and a little text", field, tokens)
+				}
+			}
+			if raced.Media.Images != 1 || raced.Media.Pixels == 0 || raced.Media.ImageTokens != wantImageTokens {
+				t.Errorf("Media = %+v, want the one image with its pixels and estimate", raced.Media)
+			}
+			if raced.InputBytes < 1<<20 {
+				t.Errorf("InputBytes = %d, want the whole body", raced.InputBytes)
+			}
+		})
+	}
+}
+
+func manyImagesChatBody(t *testing.T, count, side, maxTokens int) string {
+	t.Helper()
+	var file bytes.Buffer
+	encoder := png.Encoder{CompressionLevel: png.NoCompression}
+	if err := encoder.Encode(&file, image.NewGray(image.Rect(0, 0, side, side))); err != nil {
+		t.Fatalf("png.Encode(): %v", err)
+	}
+	part := `{"type":"image_url","image_url":{"url":"data:image/png;base64,` + base64.StdEncoding.EncodeToString(file.Bytes()) + `"}}`
+	return fmt.Sprintf(`{"model":"%s","max_tokens":%d,"messages":[{"role":"user","content":[%s]}]}`,
+		mediaChatModel, maxTokens, strings.TrimSuffix(strings.Repeat(part+",", count), ","))
+}
+
+// Test flow:
+//  1. Pin a 4 000-token context, which leaves room for 2 images of at most 1 280 000 pixels, and turn images on.
+//  2. Send requests exactly at each limit and one step past it: the count, the size of one image, and the images' tokens beside max_tokens.
+//  3. Assert the first are served and the others are refused before the race, with the limit in the message.
+func TestImagesAreHeldToTheContextWindow(t *testing.T) {
+	const contextLength = 4_000
+	for name, testCase := range map[string]struct {
+		count, side, maxTokens int
+		want                   string
+	}{
+		"as many as fit":            {count: 2, side: 28, maxTokens: 100},
+		"one too many":              {count: 3, side: 28, maxTokens: 100, want: "at most 2 in its context of 4000 tokens"},
+		"as large as fits":          {count: 1, side: 1131, maxTokens: 100},
+		"too large":                 {count: 1, side: 1132, maxTokens: 100, want: "at most 1280000 in one image"},
+		"beside the output":         {count: 2, side: 1120, maxTokens: 800},
+		"no room beside the output": {count: 2, side: 1120, maxTokens: 801, want: "maximum context length is 4000 tokens"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			live := newHarness(t, pinContextLength(contextLength))
+			patchFilters(t, live, mediaChatModel, `{"filters":{"images":"allow"}}`)
+
+			recorder := live.request(t, http.MethodPost, "/v1/chat/completions", manyImagesChatBody(t, testCase.count, testCase.side, testCase.maxTokens), nil)
+
+			if testCase.want == "" {
+				if recorder.Code != http.StatusOK {
+					t.Fatalf("status = %d, body %s", recorder.Code, recorder.Body.String())
+				}
+				return
+			}
+			if recorder.Code != http.StatusBadRequest || !strings.Contains(recorder.Body.String(), testCase.want) || live.inference.raced.Load() != nil {
+				t.Fatalf("status = %d, body %s, want a 400 naming %q before the race", recorder.Code, recorder.Body.String(), testCase.want)
+			}
+		})
+	}
+}
+
+// Test flow:
+//  1. List the models, PATCH images and videos on for the chat model, and list them again.
+//  2. Assert the model's modalities name text alone before, and text, image and video after.
+func TestTheModelListReportsMediaInput(t *testing.T) {
+	live := newHarness(t)
+	architecture := func() modelArchitecture {
+		listed := decodeInto[modelListResponse](t, live.request(t, http.MethodGet, "/v1/models", "", nil))
+		return listed.Data[0].Architecture
+	}
+
+	if got := architecture(); got.Modality != "text->text" || !slices.Equal(got.InputModalities, []string{"text"}) {
+		t.Errorf("before: %+v", got)
+	}
+	patchFilters(t, live, mediaChatModel, `{"filters":{"images":"allow","videos":"allow"}}`)
+	if got := architecture(); got.Modality != "text+image+video->text" || !slices.Equal(got.InputModalities, []string{"text", "image", "video"}) {
+		t.Errorf("after: %+v", got)
+	}
+}
+
+// Test flow:
+//  1. Turn images on, leave room for one and a half image bodies, and send an image whose race stays open.
+//  2. Send a second image and assert it is refused with 503, a Retry-After and the budget's own text, while a text request is served.
+//  3. End the first race with its prompt still held for a vote and assert the budget still counts it; give the hold back and assert nothing is counted.
+//  4. Send an image again and assert it is served.
+func TestTheBytesOfImagesInFlightAreBounded(t *testing.T) {
+	live := newHarness(t)
+	patchFilters(t, live, mediaChatModel, `{"filters":{"images":"allow"}}`)
+	images := []string{imageChatBody(t, 1<<16), imageChatBody(t, 1<<16+1), imageChatBody(t, 1<<16+2)}
+	budget := NewBufferBudget(int64(len(images[0])) * 3 / 2)
+	live.server.mediaBodies = budget
+	live.inference.finishes = make(chan func(), 3)
+	send := func(body string) *httptest.ResponseRecorder {
+		return live.request(t, http.MethodPost, "/v1/chat/completions", body, nil)
+	}
+
+	if first := send(images[0]); first.Code != http.StatusOK {
+		t.Fatalf("first image = %d: %s", first.Code, first.Body.String())
+	}
+	finishFirst, holdPrompt := <-live.inference.finishes, live.inference.raced.Load().HoldPrompt
+	refused := send(images[1])
+	if refused.Code != http.StatusServiceUnavailable || refused.Header().Get("Retry-After") == "" || !strings.Contains(refused.Body.String(), ErrMediaBodiesFull.Error()) {
+		t.Errorf("second image = %d, Retry-After %q (%s), want 503 and %q", refused.Code, refused.Header().Get("Retry-After"), refused.Body.String(), ErrMediaBodiesFull)
+	}
+	if text := send(chatBody); text.Code != http.StatusOK {
+		t.Errorf("text beside a full media budget = %d, want 200", text.Code)
+	}
+
+	releasePrompt := holdPrompt()
+	finishFirst()
+	if budget.Held() == 0 {
+		t.Error("the budget forgot a body a vote still holds")
+	}
+	releasePrompt()
+	if held := budget.Held(); held != 0 {
+		t.Errorf("budget holds %d bytes once the race and its vote are over, want 0", held)
+	}
+	if again := send(images[2]); again.Code != http.StatusOK {
+		t.Errorf("image after the budget emptied = %d, want 200", again.Code)
+	}
+}
+
+// Test flow:
+//  1. Turn images on, fill the media budget and send an image: it is refused, so an image is charged to the budget.
+//  2. Empty the budget, make the limiter refuse, send the image again and assert the budget holds nothing after the refusal.
+func TestARefusedImageGivesItsBytesBack(t *testing.T) {
+	live := newHarness(t)
+	patchFilters(t, live, mediaChatModel, `{"filters":{"images":"allow"}}`)
+	live.server.mediaBodies = NewBufferBudget(filters.MaxBodyBytes)
+	send := func() int {
+		return live.request(t, http.MethodPost, "/v1/chat/completions", imageChatBody(t, 0), nil).Code
+	}
+	if !live.server.mediaBodies.reserve(filters.MaxBodyBytes) {
+		t.Fatal("an empty budget refused its own size")
+	}
+	if got := send(); got != http.StatusServiceUnavailable {
+		t.Fatalf("with the budget taken: status = %d, want 503", got)
+	}
+	live.server.mediaBodies.release(filters.MaxBodyBytes)
+	live.limiter.err = limits.ErrQueuedBytesFull
+
+	if got := send(); got != http.StatusServiceUnavailable {
+		t.Fatalf("with the limiter full: status = %d, want 503", got)
+	}
+
+	if held := live.server.mediaBodies.Held(); held != 0 {
+		t.Errorf("budget holds %d bytes after the refusal, want 0", held)
+	}
+}
+
+// Test flow:
+//  1. Give the media budget room for three of the largest bodies, and let one keyless caller hold one of them.
+//  2. Assert its second is a 429 that names the caller's share, while a caller with a key and the admin are still served.
+//  3. Give the first body back and assert the keyless caller is served again.
+func TestOneCallerHoldsAtMostHalfTheMediaBudget(t *testing.T) {
+	const largestBodies = 3 * filters.MaxBodyBytes
+	live := newHarness(t, func(configuration *config.Config) { configuration.Limits.MaxMediaRequestBytes = largestBodies })
+	live.server.mediaBodies = NewBufferBudget(largestBodies)
+	largest := filters.Result{Body: make([]byte, filters.MaxBodyBytes), Media: modalities.Usage{Images: 1}}
+	keyless, keyed, admin := credentials{}, credentials{apiKey: true, apiKeyID: "broker"}, credentials{admin: true}
+
+	first, err := live.server.holdMediaBody(largest, keyless)
+	if err != nil {
+		t.Fatalf("first body: error = %v, want nil", err)
+	}
+	if _, err := live.server.holdMediaBody(largest, keyless); !errors.Is(err, ErrCallerMediaShareFull) || statusForError(err) != http.StatusTooManyRequests {
+		t.Errorf("second body of one caller: error = %v, want ErrCallerMediaShareFull as a 429", err)
+	}
+	for name, identity := range map[string]credentials{"a caller with a key": keyed, "the admin": admin} {
+		if _, err := live.server.holdMediaBody(largest, identity); err != nil {
+			t.Errorf("%s: error = %v, want nil", name, err)
+		}
+	}
+	first.done()
+	if _, err := live.server.holdMediaBody(largest, keyless); err != nil {
+		t.Errorf("after the first body is gone: error = %v, want nil", err)
+	}
+}
