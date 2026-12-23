@@ -78,6 +78,15 @@ The same pass is where the request record's `nodes` and `max_members` come from 
 
 `MaxContainerMembers` is twice the 32,768-message limit and 64 times the `logit_bias` limit, so no container a rule bounds comes near it. It also caps the arrays no other rule counts: `stop_token_ids`, a message's content parts and its `tool_calls` carry at most 65,536 entries each. A body past it is refused with a 400 before the decode, which would otherwise build and sort one map of that size; it does not bound the total, which `MaxStructuralNodes` still does.
 
+## Files are cut out before the decode
+
+Parsing, encoding and hashing a body each copy it, and the base64 of a picture or a video is nearly all of it. So `cutMedia` (`media_cut.go`) first replaces every quoted data URL of at least `mediaCutFloor` (4 KiB) with a short mark, the pipeline runs over the small body that is left, and the files are put back into one buffer of the final size. The prompt hash is taken over the same pieces, so `Result.PromptHash` answers without reading the body again, and `Result.TextBody` is the small body for a reader that needs only the text.
+
+- **The answer is the one the whole body gives, or it is thrown away.** The cut stands only when nothing was refused and every mark was accepted as a file in a user message. A file in any other place, a repeated key, an unsupported file or broken JSON is normalised whole, so every refusal keeps its text. Such a body costs a second full parse when files are only a small part of it, because the cut body is then nearly as long as the whole one. A body over `MaxBodyBytes` is not cut; the whole path refuses it.
+- **Only a URL that JSON never escapes is cut**: letters, digits and `+/=:;,.-`. One with escaped slashes is normalised whole.
+- **A mark cannot be forged.** It starts with 128 random bits drawn for the request.
+- **Nothing keeps the received body.** The `Result` holds the final body, the small one and the hash.
+
 ## Which JSON decoder, and why
 
 The package uses two: `encoding/json` from the standard library, and `github.com/goccy/go-json`. Each site picks one for a stated reason.

@@ -19,7 +19,7 @@ const (
 	webmSample = "\x1a\x45\xdf\xa3\x84webm\x18\x53\x80\x67\x16\x54\xae\x6btracks\x1f\x43\xb6\x75frames"
 )
 
-func pngSample(t *testing.T) string {
+func pngSample(t testing.TB) string {
 	t.Helper()
 	var file bytes.Buffer
 	if err := png.Encode(&file, image.NewGray(image.Rect(0, 0, 1, 1))); err != nil {

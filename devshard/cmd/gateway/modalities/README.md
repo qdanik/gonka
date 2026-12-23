@@ -68,7 +68,7 @@ The accepted formats, the 200:1 limit on a picture's sides and the pixels a byte
 
 ## Parts
 
-`Accept` takes a part whose kind the model allows, checks it, and gives back a `Part` rebuilt from its known fields. A part of any other type, or of a kind that is off, is left for the caller's text rules, which refuse it like an unknown type.
+`Accept` takes a part whose kind the model allows, checks it, and gives back a `Part` rebuilt from its known fields. Its url may be a mark the caller put in place of a long file: `fileOf` gives the data URL that is checked and counted, and the `Part` keeps the mark. A part of any other type, or of a kind that is off, is left for the caller's text rules, which refuse it like an unknown type.
 
 - **Only a base64 `data:` URL.** A validator runs the request again, and a file behind a link may have changed by then; the escrow reserve is priced by the body's bytes and caps the charge, so a short link would underpay the host; and a host would fetch a client's URL from inside its own network.
 - **The media type is a bare one from a fixed list.** vLLM splits the URL at its first `;`, so `image/png;charset=utf-8;base64,` is a 501 there, and it reads `video/jpeg` as a list of JPEG frames.

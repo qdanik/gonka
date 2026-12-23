@@ -41,7 +41,7 @@ func TestAcceptedPartsAreRebuiltAndCounted(t *testing.T) {
 		"image_url": {image, map[string]any{"url": image["image_url"].(map[string]any)["url"], "detail": "high"}},
 		"video_url": {video, map[string]any{"url": video["video_url"].(map[string]any)["url"]}},
 	} {
-		accepted, isMedia, err := openSettings().Accept(testCase.part, &usage)
+		accepted, isMedia, err := openSettings().Accept(testCase.part, &usage, wholeURL)
 		if err != nil || !isMedia {
 			t.Fatalf("%s: Accept() = media %t, error %v; want an accepted part", partType, isMedia, err)
 		}
@@ -72,7 +72,7 @@ func TestAKindTheModelDoesNotTakeIsLeftAlone(t *testing.T) {
 		"text":    {map[string]any{"type": "text", "text": "hello"}, false},
 		"no type": {nil, false},
 	} {
-		if _, isMedia, err := settings.Accept(testCase.part, &usage); isMedia != testCase.isMedia || err != nil {
+		if _, isMedia, err := settings.Accept(testCase.part, &usage, wholeURL); isMedia != testCase.isMedia || err != nil {
 			t.Errorf("%s: Accept() = media %t, error %v; want %t", name, isMedia, err, testCase.isMedia)
 		}
 	}
@@ -109,7 +109,7 @@ func TestBrokenPartsAreRefused(t *testing.T) {
 		"unknown detail":    {withDetail, "detail"},
 	} {
 		var usage Usage
-		_, isMedia, err := openSettings().Accept(testCase.part, &usage)
+		_, isMedia, err := openSettings().Accept(testCase.part, &usage, wholeURL)
 		if err == nil || !isMedia || !strings.Contains(err.Error(), testCase.want) || strings.Contains(err.Error(), "iVBO") {
 			t.Errorf("%s: Accept() error = %v, want one containing %q", name, err, testCase.want)
 		}
@@ -135,7 +135,7 @@ func TestTheMediaTypeMustBeBareAndSupported(t *testing.T) {
 		"a jpeg sequence": {videoPart(dataURL("video/jpeg", movie)), false},
 		"no type":         {imagePart(dataURL("", picture)), false},
 	} {
-		if _, _, err := openSettings().Accept(testCase.part, &Usage{}); (err == nil) != testCase.accepted {
+		if _, _, err := openSettings().Accept(testCase.part, &Usage{}, wholeURL); (err == nil) != testCase.accepted {
 			t.Errorf("%s: Accept() error = %v, want accepted %t", name, err, testCase.accepted)
 		}
 	}
@@ -160,7 +160,7 @@ func TestARequestStaysWithinTheModelsLimits(t *testing.T) {
 	} {
 		var usage Usage
 		for index, part := range testCase.parts {
-			_, _, err := settings.Accept(part, &usage)
+			_, _, err := settings.Accept(part, &usage, wholeURL)
 			isPastLimit := testCase.want != "" && index == len(testCase.parts)-1
 			if (err != nil) != isPastLimit || (isPastLimit && !strings.Contains(err.Error(), testCase.want)) {
 				t.Errorf("%s: part %d error = %v, want one at the last part containing %q", name, index, err, testCase.want)
@@ -168,3 +168,5 @@ func TestARequestStaysWithinTheModelsLimits(t *testing.T) {
 		}
 	}
 }
+
+func wholeURL(url string) []byte { return []byte(url) }
