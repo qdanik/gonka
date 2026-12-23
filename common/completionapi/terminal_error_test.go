@@ -167,6 +167,7 @@ func TestJsonErrorBodyGetUsageFails(t *testing.T) {
 // Test flow:
 //  1. Classify stored answers: refusals as JSON and as a stream, other errors, a completion and broken input.
 //  2. Assert only an answer that is nothing but a 400 or 422 counts, whatever service lines surround it in a stream.
+//  3. Assert only a refusal stored as a stream has a plain form to take out, and that it is the error object.
 func TestIsRequestRefusal(t *testing.T) {
 	const refusal = `{"error":{"message":"bad image","type":"BadRequestError","code":400}}`
 	stream := func(lines ...string) string {
@@ -193,6 +194,12 @@ func TestIsRequestRefusal(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			require.Equal(t, testCase.want, IsRequestRefusal([]byte(testCase.stored)))
+
+			plain, isStreamed := StreamedRefusal([]byte(testCase.stored))
+			require.Equal(t, testCase.want && strings.HasPrefix(testCase.stored, `{"events"`), isStreamed)
+			if isStreamed {
+				require.Equal(t, refusal, string(plain))
+			}
 		})
 	}
 }
