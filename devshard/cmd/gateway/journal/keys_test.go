@@ -215,6 +215,7 @@ func everyProducer() map[string]func(events *Journal) {
 		"SettleBroadcast":          func(events *Journal) { events.SettleBroadcast("123", "TX", "gonka1settler") },
 		"WarmupFoundNoNonce":       func(events *Journal) { events.WarmupFoundNoNonce("escrow-1", failure) },
 		"EscrowWarmed":             func(events *Journal) { events.EscrowWarmed("escrow-1", "qwen", 7, false, failure) },
+		"WarmupSentNoProbe":        func(events *Journal) { events.WarmupSentNoProbe("escrow-1", "qwen", failure) },
 		"WarmupLedgerOpenFailed":   func(events *Journal) { events.WarmupLedgerOpenFailed("escrow-1", failure) },
 		"WarmupVoted":              func(events *Journal) { events.WarmupVoted("escrow-1", 7, "failed", "timeout_collection_error") },
 		"ChainEpoch":               func(events *Journal) { events.ChainEpoch(7, chain.EpochPhasePoCGenerate, 100, 150) },

@@ -290,7 +290,7 @@ Without the rung a request bound to that host waits inside the send for the budg
 
 The lists narrow **routing**, and nothing else. The traffic a gateway owes the whole group is not filtered by them: host pings (`/clock`, `/healthz`) walk every live escrow's dials, diff catch-up teaches the group, finalize collects signatures from every slot, the pending-diff flush on retirement tries hosts until one accepts, and the timeout sweep votes on what the group holds. Filtering them would blind the gateway to hosts it may route to the moment a list changes, and reachability and clock drift are wanted for the whole group either way.
 
-The warmup prober ignores them too. It spends one nonce on a newly published escrow so the group learns the escrow exists, and the group is the chain's, not this gateway's: the slot the nonce lands on is teaching a host that will hold state for this escrow whether or not routing ever chooses it (`warmup/warmup.go`, `dispatchProbe`).
+The warmup prober ignores them too. It spends one nonce on a newly published escrow, unless the model makes videos, so the group learns the escrow exists, and the group is the chain's, not this gateway's: the slot the nonce lands on is teaching a host that will hold state for this escrow whether or not routing ever chooses it (`warmup/warmup.go`, `dispatchProbe`).
 
 ## Where the nonce, the slot and the hold are taken
 

@@ -331,6 +331,7 @@ func compose(ctx context.Context, values env.Values, storageDir string, gatewayS
 	sessions := api.NewSessions(escrows)
 	probeTimeouts := probeVotes{recorder: raceRecorder, events: events}
 	prober.Settle(sessions.Poster, probeTimeouts, events)
+	prober.SkipProbeFor(modelFilterSettings.makesVideos)
 	prompts := promptTokens(sources.ModelSnapshots, observer)
 	e2e := env.LoadE2E()
 	voter := warmup.Voter{Posters: sessions.Poster, Timeouts: probeTimeouts, Pace: warmup.NewVotePacer(clock, warmup.SleepFor)}
