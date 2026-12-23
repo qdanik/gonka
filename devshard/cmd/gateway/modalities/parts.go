@@ -30,6 +30,11 @@ type fileKind struct {
 	check      func(file []byte) (pixels int, err error)
 }
 
+// CarriesFile reports a body the gateway encoded itself that holds a file: a quote inside a text is escaped there, so only a part's own url matches.
+func CarriesFile(encoded []byte) bool {
+	return bytes.Contains(encoded, []byte(encodedFileURL))
+}
+
 // MentionsMedia reports a raw request body that seems to carry a file, for a caller that must not keep one.
 func MentionsMedia(body []byte) bool {
 	return slices.ContainsFunc([]string{partTypeImage, partTypeVideo, dataURLBase64Marker}, func(marker string) bool {

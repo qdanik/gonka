@@ -334,9 +334,12 @@ func compose(ctx context.Context, values env.Values, storageDir string, gatewayS
 	prober.SkipProbeFor(modelFilterSettings.makesVideos)
 	prompts := promptTokens(sources.ModelSnapshots, observer)
 	e2e := env.LoadE2E()
+	mediaVotes := engine.NewMediaVotes()
 	voter := warmup.Voter{Posters: sessions.Poster, Timeouts: probeTimeouts, Pace: warmup.NewVotePacer(clock, warmup.SleepFor)}
 	videoVoter := voter
 	videoVoter.OnlyDue = true
+	shadowVoter := voter
+	shadowVoter.MediaVotes = mediaVotes
 	videoMaker := videos.New(videos.Deps{
 		Picker: router, Escrows: escrows, Records: gatewayStore,
 		Hosts: videos.NewHosts(environmentSigner{}, clock), Voter: videoVoter, Events: events, Now: clock,
@@ -344,7 +347,7 @@ func compose(ctx context.Context, values env.Values, storageDir string, gatewayS
 	shadowProbes.Bind(shadow.Binding{
 		Escrows:  escrows,
 		Lifetime: ctx,
-		Voter:    voter,
+		Voter:    shadowVoter,
 		Probes:   events,
 		Outcomes: shadowOutcomes{recorder: metrics.NewShadowProbeRecorder(telemetry), events: events},
 		HardTimeout: func() time.Duration {
@@ -365,6 +368,7 @@ func compose(ctx context.Context, values env.Values, storageDir string, gatewayS
 		Suspicious: suspicious.Suspicious,
 		Timeouts:   sessions.Poster,
 		OwedVotes:  owedVotes,
+		MediaVotes: mediaVotes,
 		Now:        clock,
 		E2E:        engine.E2EOverrides{HardTimeout: e2e.StreamingHardTimeout},
 	})

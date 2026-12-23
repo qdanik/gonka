@@ -20,7 +20,7 @@ The choice to probe. `scheduler` decides that a nonce bound to a shadow host is 
 - **A probe ends with the gateway.** Its send and its vote derive from the context passed to `Bind`.
 - **The answer is read from its end.** The capture keeps the last 64 KiB of the streamed answer, where the usage event with `completion_tokens` arrives, however long the answer.
 - **`InputLength` is the body's byte length**, which is what a host verifies. The client's `PromptHash` is dropped with the body it belonged to.
-- **A probe repeats an image or a video whole**, outside `max_media_request_bytes`: skipping such a request would leave the escrow's cursor on the shadow host's nonce. A failed probe's vote lets that body go once the nonce is started ([`docs/race.md`](../docs/race.md), "What a waiting vote holds").
+- **A probe repeats an image or a video whole**, outside `max_media_request_bytes`: skipping such a request would leave the escrow's cursor on the shadow host's nonce. A failed probe's vote lets that body go once the nonce is started, and posts it only inside the room for media votes it shares with the races ([`docs/race.md`](../docs/race.md), "What a waiting vote holds" and "What a posting vote holds").
 
 ## Read next
 

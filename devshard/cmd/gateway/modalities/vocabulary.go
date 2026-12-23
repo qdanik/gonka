@@ -22,6 +22,7 @@ const (
 
 	dataURLScheme       = "data:"
 	dataURLBase64Marker = ";base64,"
+	encodedFileURL      = `"url":"` + dataURLScheme
 )
 
 var (
