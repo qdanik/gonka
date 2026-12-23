@@ -217,7 +217,7 @@ func (r *Runner) run(ctx context.Context, key videoKey, request Request, stored 
 		}
 		// From here an error must not move the request to another node: this one refused it or works on it.
 		if created.StatusCode >= http.StatusBadRequest {
-			runErr = nodeRefusal(created)
+			runErr = nodeFailure(created.StatusCode, readNodeMessage(created.Body))
 		} else {
 			state, runErr = r.start(ctx, key, stored, endpoint, created.Body)
 		}
@@ -359,19 +359,19 @@ func (j nodeJob) state() State {
 }
 
 func (j nodeJob) failure() *Failure {
-	if j.Error == nil || j.Error.Message == "" {
-		return newFailure(http.StatusBadGateway, "the ML node could not make the video")
+	message := ""
+	if j.Error != nil {
+		message = j.Error.Message
 	}
-	return newFailure(http.StatusBadGateway, "%s", j.Error.Message)
+	return nodeFailure(j.httpStatus, message)
 }
 
-// nodeRefusal keeps the blame straight: a 400 or 422 is the request's fault, anything else is the node's.
-func nodeRefusal(answer *http.Response) *Failure {
-	message := readNodeMessage(answer.Body)
+// nodeFailure keeps the blame straight: a 400 or 422 is the request's fault, anything else is the node's.
+func nodeFailure(statusCode int, message string) *Failure {
 	if message == "" {
-		message = fmt.Sprintf("the ML node answered %d", answer.StatusCode)
+		message = fmt.Sprintf("the ML node answered %d", statusCode)
 	}
-	if answer.StatusCode == http.StatusBadRequest || answer.StatusCode == http.StatusUnprocessableEntity {
+	if statusCode == http.StatusBadRequest || statusCode == http.StatusUnprocessableEntity {
 		return newFailure(http.StatusBadRequest, "%s", message)
 	}
 	return newFailure(http.StatusBadGateway, "%s", message)

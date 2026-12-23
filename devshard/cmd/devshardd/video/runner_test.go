@@ -6,12 +6,9 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"strings"
-	"sync"
 	"testing"
-	"testing/iotest"
 	"testing/synctest"
 	"time"
 
@@ -29,88 +26,6 @@ const (
 
 	nodeRestarting = "restarting"
 )
-
-// mlNode is a scripted video API that answers without a network. Each poll answers the next status and then repeats the last one.
-type mlNode struct {
-	createStatus    int
-	createBody      string
-	statuses        []string
-	brokenDownloads int
-	downloadTime    time.Duration
-	onCreate        func()
-
-	mu        sync.Mutex
-	form      map[string][]string
-	creates   int
-	polls     int
-	downloads int
-	deletes   int
-}
-
-func (m *mlNode) RoundTrip(request *http.Request) (*http.Response, error) {
-	if err := request.Context().Err(); err != nil {
-		return nil, err
-	}
-	recorder := httptest.NewRecorder()
-	recorder.Code = http.StatusOK
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	switch {
-	case request.Method == http.MethodPost && request.URL.Path == videosPath:
-		if err := request.ParseMultipartForm(maxNodeAnswerSize); err != nil {
-			return nil, err
-		}
-		m.creates++
-		m.form = request.MultipartForm.Value
-		recorder.WriteHeader(m.createStatus)
-		_, _ = io.WriteString(recorder, m.createBody)
-		if m.onCreate != nil {
-			m.onCreate()
-		}
-	case request.Method == http.MethodDelete:
-		m.deletes++
-	case strings.HasSuffix(request.URL.Path, contentSuffix):
-		m.downloads++
-		if m.downloads <= m.brokenDownloads {
-			broken := io.MultiReader(strings.NewReader(movie[:3]), iotest.ErrReader(io.ErrUnexpectedEOF))
-			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(broken)}, nil
-		}
-		slow := &slowReader{delay: m.downloadTime, content: strings.NewReader(movie)}
-		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(slow)}, nil
-	default:
-		answer := m.statuses[min(m.polls, len(m.statuses)-1)]
-		m.polls++
-		if answer == "" {
-			recorder.WriteHeader(http.StatusNotFound)
-		}
-		if answer == nodeRestarting {
-			recorder.WriteHeader(http.StatusServiceUnavailable)
-		}
-		_, _ = io.WriteString(recorder, answer)
-	}
-	return recorder.Result(), nil
-}
-
-type slowReader struct {
-	delay   time.Duration
-	content io.Reader
-}
-
-func (s *slowReader) Read(destination []byte) (int, error) {
-	time.Sleep(s.delay)
-	s.delay = 0
-	return s.content.Read(destination)
-}
-
-func scriptedNode(statuses ...string) *mlNode {
-	return &mlNode{createStatus: http.StatusOK, createBody: createdVideo, statuses: statuses}
-}
-
-func (m *mlNode) counts() (creates, deletes int) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.creates, m.deletes
-}
 
 func lockTestNode(_ context.Context, run func(string) (*http.Response, error)) (*http.Response, error) {
 	return run(testEndpoint)
@@ -205,7 +120,7 @@ func TestAVideoIsMadeOnceAndKept(t *testing.T) {
 
 // Test flow:
 //  1. Generate videos the node refuses, fails, forgets, never finishes or never hands over, and one the host itself refuses.
-//  2. Assert each still has an answer, at no cost, with the code of the side at fault, no later than a minute before the run's deadline.
+//  2. Assert each still has an answer, at no cost, with the code of the side at fault, a minute before the run's deadline at the latest, or nodeDeleteTimeout later when the node hangs on the delete.
 //  3. Assert the owner reads the same reason from the host.
 func TestAVideoThatCannotBeMadeCostsNothing(t *testing.T) {
 	for name, testCase := range map[string]struct {
@@ -213,6 +128,8 @@ func TestAVideoThatCannotBeMadeCostsNothing(t *testing.T) {
 		createStatus    int
 		createBody      string
 		status          string
+		pollStatus      int
+		hangsOnDelete   bool
 		brokenDownloads int
 		wantCode        int
 		wantMessage     string
@@ -224,15 +141,21 @@ func TestAVideoThatCannotBeMadeCostsNothing(t *testing.T) {
 		"the node has no video API":    {createStatus: 404, createBody: `{"detail":"Not Found"}`, wantCode: http.StatusBadGateway, wantMessage: "Not Found"},
 		"the node gives no id":         {createStatus: 200, createBody: `{}`, wantCode: http.StatusBadGateway, wantMessage: "could not make"},
 		"the generation fails":         {createStatus: 200, createBody: createdVideo, status: `{"status":"failed","error":{"code":"x","message":"out of memory"}}`, wantCode: http.StatusBadGateway, wantMessage: "out of memory", wantDeletes: 1},
+		"the generation breaks down":   {createStatus: 200, createBody: createdVideo, status: `{"status":"failed","error":{"code":500,"message":"out of memory"}}`, pollStatus: 500, wantCode: http.StatusBadGateway, wantMessage: "out of memory", wantDeletes: 1},
+		"the model refuses the video":  {createStatus: 200, createBody: createdVideo, status: `{"status":"failed","error":{"code":400,"message":"too many frames"}}`, pollStatus: 400, wantCode: http.StatusBadRequest, wantMessage: "too many frames", wantDeletes: 1},
+		"a refusal without a reason":   {createStatus: 200, createBody: createdVideo, status: `{"status":"failed","error":null}`, pollStatus: 422, wantCode: http.StatusBadRequest, wantMessage: "answered 422", wantDeletes: 1},
+		"an error about a running job": {createStatus: 200, createBody: createdVideo, status: `{"status":"in_progress"}`, pollStatus: 500, wantCode: http.StatusBadGateway, wantMessage: "could not make", wantDeletes: 1, wantTime: (maxMissedPolls - 1) * pollInterval},
 		"the node forgets the video":   {createStatus: 200, createBody: createdVideo, status: "", wantCode: http.StatusBadGateway, wantMessage: "does not know", wantDeletes: 1},
 		"the node does not come back":  {createStatus: 200, createBody: createdVideo, status: nodeRestarting, wantCode: http.StatusBadGateway, wantMessage: "could not make", wantDeletes: 1, wantTime: (maxMissedPolls - 1) * pollInterval},
 		"the node never finishes":      {createStatus: 200, createBody: createdVideo, status: `{"status":"in_progress"}`, wantCode: http.StatusGatewayTimeout, wantMessage: "in time", wantDeletes: 1, wantTime: testRunBudget - finishMargin},
+		"the node hangs on the delete": {createStatus: 200, createBody: createdVideo, status: `{"status":"in_progress"}`, hangsOnDelete: true, wantCode: http.StatusGatewayTimeout, wantMessage: "in time", wantDeletes: 1, wantTime: testRunBudget - finishMargin + nodeDeleteTimeout},
 		"the file never arrives whole": {createStatus: 200, createBody: createdVideo, status: `{"status":"completed"}`, brokenDownloads: maxMissedPolls, wantCode: http.StatusBadGateway, wantMessage: "could not make", wantDeletes: 1, wantTime: (maxMissedPolls - 1) * pollInterval},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				scripted := scriptedNode(testCase.status)
 				scripted.createStatus, scripted.createBody, scripted.brokenDownloads = testCase.createStatus, testCase.createBody, testCase.brokenDownloads
+				scripted.pollStatus, scripted.hangsOnDelete = testCase.pollStatus, testCase.hangsOnDelete
 				directory := t.TempDir()
 				runner, library := newTestRunner(t, scripted, directory, 1)
 				task := catTask(7)

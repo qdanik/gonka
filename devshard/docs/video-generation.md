@@ -104,7 +104,7 @@ The host calls the video API of [vLLM-Omni](https://docs.vllm.ai/projects/vllm-o
 | Call | Use |
 | --- | --- |
 | `POST /v1/videos` | multipart form with `model`, `prompt`, `size`, `aspect_ratio`, `seconds`, `fps` and the optional fields; returns `id`. `aspect_ratio` is the named ratio closest to the size: MiniMax H3 requires one and still follows the size |
-| `GET /v1/videos/{id}` | `status` and `progress`; `error.message` when failed. vLLM-Omni 0.34 reports 0 until the video is done, then 100 |
+| `GET /v1/videos/{id}` | `status` and `progress`; `error.message` when failed, also in an answer with a 4xx or 5xx status. vLLM-Omni 0.34 reports 0 until the video is done, then 100 |
 | `GET /v1/videos/{id}/content` | the MP4 |
 | `DELETE /v1/videos/{id}` | called after the download, and to stop a video that ran out of time |
 
