@@ -464,6 +464,43 @@ func TestShadowDecisionRepeatsTheOldestLiveRequest(t *testing.T) {
 }
 
 // Test flow:
+//  1. For each queue (a request with media ahead of one without, media alone, media beside a request without that no probe can be built from), build a dispatcher with a recording prober.
+//  2. Ask for the shadow decision.
+//  3. Assert the probe repeats the request without media whenever one can be repeated, and the one with media only otherwise.
+func TestShadowDecisionRepeatsMediaOnlyWhenNothingElseCanBe(t *testing.T) {
+	t.Parallel()
+	media := RequestProfile{Params: "media", CarriesMedia: true}
+	text := RequestProfile{Params: "text"}
+	for name, testCase := range map[string]struct {
+		queue       []RequestProfile
+		unbuildable any
+		repeated    string
+	}{
+		"media ahead of text":      {queue: []RequestProfile{media, text}, repeated: "text"},
+		"media alone":              {queue: []RequestProfile{media}, repeated: "media"},
+		"text nobody can probe on": {queue: []RequestProfile{text, media}, unbuildable: "text", repeated: "media"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			prober := &recordingProber{}
+			if testCase.unbuildable != nil {
+				prober.skipWith, prober.skipParams = ProbeSkipNoRoom, testCase.unbuildable
+			}
+			queue := &dispatcher{dispatcherDeps: dispatcherDeps{shadow: prober, now: func() time.Time { return baseTime }}}
+			for _, profile := range testCase.queue {
+				queue.waiting = append(queue.waiting, newWaiter(profile, time.Time{}))
+			}
+
+			sent, probing := queue.shadowDecision().(probe)
+
+			if !probing || sent.params != any([2]any{any(testCase.repeated), baseTime.Unix()}) {
+				t.Errorf("decision = %+v, want a probe repeating %q", sent, testCase.repeated)
+			}
+		})
+	}
+}
+
+// Test flow:
 //  1. Build a dispatcher whose only queued request is abandoned, with a recording prober and a fixed clock.
 //  2. Ask for the shadow decision.
 //  3. Assert the prober was never asked and the decision is a hold until `shadowHold` from now, not a burn.

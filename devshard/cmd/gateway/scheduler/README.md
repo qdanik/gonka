@@ -113,6 +113,7 @@ The session adapter lives outside this package, so the two sides meet on a narro
 - `NonceIntent` exists because that adapter cannot branch on `Decision`, whose variants are unexported.
 - `RequestProfile.Params` is forwarded to `Advance` unread and committed there as the escrow's inference params, so it must be exactly `devshard/user.InferenceParams` — not the request body it was built from, which the adapter cannot commit and will reject. `NonceIntent.Params` carries it verbatim under the same requirement, and is set only for a non-ghost commit.
 - `RequestProfile.RequestID` is carried only so a burn can name it: `Burn.RequestID` is the request the burn was charged to, empty for a burn charged to none. Routing never reads it. See routing.md, "The burn cap of a request".
+- `RequestProfile.CarriesMedia` puts a request behind those without images or video when a shadow probe is built. `StrictExclude` holds `Exclude` even when no other host is left.
 - `Prepared` is satisfied verbatim by `*user.PreparedInference`, so the api adapter needs no conversion code.
 - `Assignment.EscrowHold` gives back the escrow's in-flight count the commit took. It is idempotent, and nil when the escrow source counts nothing. A caller that has taken its own hold releases this one as soon as it has one; a caller that never dispatches releases it instead of dispatching.
 - `Escrow.Hold` is taken with the nonce commit and refused once the escrow has been retired. `Candidates` returns escrows in a stable order, already filtered to accepts-new-inferences.

@@ -31,6 +31,7 @@ func (c *raceCoordinator) requestProfile(params any) scheduler.RequestProfile {
 		InputTokensSource: c.request.InputTokensSource,
 		InputBytes:        int(c.request.InputBytes),
 		OutputTokens:      int(c.request.OutputTokens),
+		CarriesMedia:      !c.request.Media.IsEmpty(),
 		Exclude:           c.excluded,
 		Params:            params,
 		Burns:             c.burns,

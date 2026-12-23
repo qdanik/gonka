@@ -6,7 +6,7 @@ import (
 	"devshard/cmd/gateway/limits"
 )
 
-// RequestProfile is one request as routing reads it; RequestID only names it on the burns it causes, StrictExclude holds Exclude even when no other host is left, and Params must be exactly devshard/user.InferenceParams. See README, "The boundary types".
+// RequestProfile is one request as routing reads it. See README, "The boundary types".
 type RequestProfile struct {
 	RequestID         string
 	Model             string
@@ -15,6 +15,7 @@ type RequestProfile struct {
 	InputTokensSource tokensource.Source
 	InputBytes        int
 	OutputTokens      int
+	CarriesMedia      bool
 	Exclude           []string
 	StrictExclude     bool
 	Params            any
