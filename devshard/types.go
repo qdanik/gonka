@@ -18,7 +18,8 @@ const (
 	// never see.
 	RecoveryStoredFirst
 	// RecoveryStoredOnly rebuilds the result from a stored response and fails
-	// with ErrNoStoredResponse instead of running the model.
+	// with ErrNoStoredResponse instead of running the model. A video that its
+	// ML node already works on is taken up again, since it runs only once.
 	RecoveryStoredOnly
 )
 

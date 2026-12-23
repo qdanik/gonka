@@ -272,7 +272,7 @@ governance defaults only affects newly created sessions.
   finished before a snapshot are not Tier-C-eligible after recovery
   from that snapshot — Tier A, Tier B, and the epoch partition drop
   remain the backstops.
-- **Storage layering.** Three independent retention paths:
+- **Storage layering.** Four independent retention paths:
   - **devshardd payload storage** (`common/storage/payloads`) — epoch
     partition drop on new block (`DropEpoch` at `currentEpoch - 3`).
   - **dapi payload storage** (`decentralized-api/payloadstorage/`) —
@@ -281,6 +281,9 @@ governance defaults only affects newly created sessions.
     signatures, and the sealed `inferences` index. Sealing writes
     one row to the index and removes the live `Mutable.Inferences`
     entry from future snapshots; payload bytes are untouched.
+  - **devshardd videos** (`<data-dir>/videos`) — files on the replica that
+    made them, removed `DEVSHARD_VIDEO_RETENTION` after they were finished
+    ([video-generation.md](./video-generation.md)).
   Epoch-level partition drops in payload storage and `PruneEpoch` in
   session storage remain the long-tail reclamation path for everything
   else.
@@ -350,3 +353,33 @@ lands. Rejected verifier votes increment
 (`cause` is `no_finish_tx` / `no_payload` / `sig` / `hash_mismatch` /
 `not_error_body`; `completeness` is `cancelled` / `drift` /
 `truncated`). Alert only on `{cause=hash_mismatch,completeness=drift}`.
+
+## 7. A refused request finishes at zero cost
+
+A request that no host can run is not the executor's fault: an image the model cannot decode, a prompt over the context length, a malformed body. An executor without a finish for it would be charged a miss at the execution timeout.
+
+The executor signs a finish with zero input and output tokens in two cases:
+
+- **Its ML node refused the request.** The whole stored response is an error object with `code` 400 or 422 and no choices, as a JSON body or as a stream. Tokens the error body reports are ignored. Any other code (401, 404, 429, 5xx) is the host's own failure and still leaves no finish.
+- **The request fails a check every host makes** before the ML node is called: the body does not parse as a chat request, its `model` is not the one the inference is signed for, `stop_token_ids` holds an id outside the model's vocabulary, or a message part links to media ([attacks.md](./attacks.md#media-links-in-a-request)). The host answers with the same 400 error body and asks no ML node. When the vocabulary size is unknown the check cannot be made, and the execution fails.
+
+The executor makes these checks on the canonical prompt, which is the form it stores and validators read. A key that is escaped or given twice in the raw body therefore means the same to both.
+
+The refusal is stored, relayed and hashed like any other response, so the wire format, the state root and settlement do not change. The user gets the whole reservation back. `IsTerminalErrorResponse` accepts only a streamed body, so a refusal stored as JSON cannot become `MsgErrorMiss`; one that arrives as a stream still can (§6).
+
+A validator that samples a refusal repeats it instead of comparing logprobs:
+
+| What the validator finds | Vote |
+| --- | --- |
+| The finish claims any tokens | invalid |
+| Its own check refuses the request, or its ML node answers 400 or 422 | valid |
+| Its ML node generates an answer | invalid |
+| Its ML node fails in another way, also with an error inside a 200 or a stream that breaks off | none, the validation is retried |
+
+The vote's log line carries `validation_reason`: `refusal_claims_tokens`, `refused_request_is_servable`, or `linked_media_was_served` for an answer to a request with a media link.
+
+The replay is the body the executor's ML node got, without a forced `stream` and without enforced tokens, because a request can be refused for exactly those fields.
+
+The gateway and every host of a group run one version, so executor and validators always apply the same checks.
+
+A video request has rules of its own: every failure is a finish at zero cost, and validators check only the tokens it claims, with the reason `false_video_claim` ([video-generation.md](./video-generation.md)).

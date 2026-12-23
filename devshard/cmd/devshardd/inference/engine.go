@@ -13,6 +13,7 @@ import (
 	mlnodeclient "common/nodemanager"
 	mlnodegen "common/nodemanager/gen"
 	"devshard"
+	"devshard/cmd/devshardd/video"
 	"devshard/observability"
 	"devshard/storage"
 
@@ -23,6 +24,9 @@ import (
 // acquireTimeout bounds each Acquire RPC so a dead dapi fails fast and we
 // can enter local-cache fallback without waiting on gRPC dial/backoff.
 const acquireTimeout = 2 * time.Second
+
+// releaseTimeout bounds each Release RPC, which has no deadline of the run to inherit.
+const releaseTimeout = 5 * time.Second
 
 // maxAcquireAttempts is used on the gRPC path when dapi is up but has no free
 // nodes (ResourceExhausted). More attempts than the in-process broker path
@@ -60,6 +64,7 @@ type Engine struct {
 	phase                       *chain.Phase
 	logprobsOptimizationEnabled bool
 	vocabularySizes             VocabularyResolver
+	videos                      *video.Runner
 }
 
 // NewEngine creates an Engine backed by a NodeManager gRPC client and optional
@@ -102,14 +107,33 @@ func NewEngine(
 // With req.Recovery set, a response already stored for this inference is
 // returned instead of running the model. A read failure fails the execution:
 // running the model then could commit a hash the stored payload contradicts.
+//
+// Everything is decided on the canonical prompt, the only form validators read: an escaped or repeated key would otherwise mean one thing to the executor and another to them.
 func (e *Engine) Execute(ctx context.Context, req devshard.ExecuteRequest) (*devshard.ExecuteResult, error) {
+	canonicalPrompt, err := devshard.CanonicalizeJSON(req.Prompt)
+	if err != nil {
+		return nil, observability.Classify(observability.ReasonCanonicalizePromptErr, observability.WhereRuntimeExecute, fmt.Errorf("canonicalize prompt: %w", err))
+	}
+	req.Prompt = canonicalPrompt
+	if e.videos != nil && video.IsRequest(req.Prompt) {
+		// A client polls for its video, so a nonce sent again resumes one that a restart interrupted.
+		readFirst := req
+		if req.Recovery == devshard.RecoveryStoredOnly {
+			readFirst.Recovery = devshard.RecoveryStoredFirst
+		}
+		return executeWithRecovery(ctx, readFirst, e.payloadRead, e.phase.EpochID(), func(ctx context.Context) (*devshard.ExecuteResult, error) {
+			return e.executeVideo(ctx, req)
+		})
+	}
 	return executeWithRecovery(ctx, req, e.payloadRead, e.phase.EpochID(), func(ctx context.Context) (*devshard.ExecuteResult, error) {
+		isNodeAsked := false
 		result, err := executeInference(ctx, req, e.payloadStore, e.phase.EpochID(), func(ctx context.Context, model string, body []byte) (*http.Response, error) {
+			isNodeAsked = true
 			return e.executeMLRequest(ctx, model, req.EscrowID, body)
 		}, e.chainParams, e.logprobsOptimizationEnabled, func() int {
 			return e.vocabularySize(ctx, req.Model)
 		})
-		if err == nil && result != nil && !result.PartialResponse {
+		if err == nil && result != nil && !result.PartialResponse && isNodeAsked {
 			e.earnValidationCredit(ctx, req.Model)
 		}
 		return result, err
@@ -303,13 +327,15 @@ func (e *Engine) acquireNode(
 	return acq, nil
 }
 
-// releaseNode wraps the NodeManager Release call in a span.
+// releaseNode wraps the NodeManager Release call in a span. It outlives the run: a node held until its lock expires is lost to every other request.
 func (e *Engine) releaseNode(
 	ctx context.Context,
 	acq *mlnodegen.AcquireMLNodeResponse,
 	outcome mlnodegen.ReleaseOutcome,
 ) (err error) {
-	spanCtx, op := observability.Request.StartMLNodeRelease(ctx, acq.NodeId, acq.LockId, outcome.String())
+	releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), releaseTimeout)
+	defer cancel()
+	spanCtx, op := observability.Request.StartMLNodeRelease(releaseCtx, acq.NodeId, acq.LockId, outcome.String())
 	defer op.FinishErr(&err)
 	return e.mlClient.Release(spanCtx, acq.LockId, outcome)
 }

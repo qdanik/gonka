@@ -14,6 +14,7 @@ import (
 	"common/logging"
 	"common/storage/payloads"
 	devshardpkg "devshard"
+	"devshard/cmd/devshardd/video"
 	"devshard/observability"
 
 	"github.com/productscience/inference/x/inference/types"
@@ -92,7 +93,11 @@ func resultFromStoredResponse(response []byte) (*devshardpkg.ExecuteResult, erro
 	if err != nil {
 		return nil, observability.Classify(observability.ReasonProcessResponseErr, observability.WhereRuntimeExecute, fmt.Errorf("parse stored response: %w", err))
 	}
-	usage, err := parsed.GetUsage()
+	reportedUsage := parsed.GetUsage
+	if video.IsFailure(response) {
+		reportedUsage = func() (*completionapi.Usage, error) { return &completionapi.Usage{}, nil }
+	}
+	usage, err := finishUsage(response, reportedUsage)
 	if err != nil {
 		return nil, observability.Classify(observability.ReasonProcessResponseErr, observability.WhereRuntimeExecute, fmt.Errorf("stored response usage: %w", err))
 	}

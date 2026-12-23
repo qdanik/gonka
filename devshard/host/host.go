@@ -1119,7 +1119,8 @@ func (h *Host) signReceipt(ctx context.Context, req HostRequest, hdr *blocks.Hea
 		case h.storedResponse != nil && rec.Status == types.StatusStarted:
 			// Started with no finish anywhere here: an earlier process ran
 			// the model and lost its finish. Publish it from storage. The
-			// model never runs for a started inference.
+			// model never runs again for a started inference; a video its
+			// ML node still works on is waited for.
 			job := h.newExecuteRequest(inferenceID, rec, req.Payload)
 			job.LogprobsOptimizationOverride = req.LogprobsOptimizationOverride
 			job.Recovery = devshard.RecoveryStoredOnly
@@ -1684,7 +1685,8 @@ func (h *Host) validateAsync(ctx context.Context, job validateJob) {
 			// A skipped row is terminal for this epoch, so the hold lasts until
 			// the inference leaves the validatable set.
 			switch {
-			case conflict != nil && conflict.Status == devshard.LeaseStatusSkipped:
+			case conflict != nil && conflict.Status == devshard.LeaseStatusSkipped,
+				errors.Is(err, devshard.ErrValidationNotComparable):
 				h.holdValidationCooldown(job.inferenceID)
 			case !leased || conflict == nil || !conflict.ReleasedBeforeRead():
 				h.stampValidationCooldown(job.inferenceID)
@@ -1699,12 +1701,13 @@ func (h *Host) validateAsync(ctx context.Context, job validateJob) {
 				"inference_id", job.inferenceID, "model", job.model)
 			return // Keep the obligation eligible after cooldown.
 		}
-		// Payload already pruned on the executor: the validation window is
-		// effectively over for us. Drop silently -- no MsgValidation, no
-		// challenge, no error in the executor receipt path.
+		// Payload already pruned on the executor, or an answer no replay can
+		// judge. Drop silently -- no MsgValidation, no challenge, no error in
+		// the executor receipt path.
 		if errors.Is(err, devshard.ErrValidationSkipped) {
-			logging.Info("validation skipped: payload pruned",
+			logging.Info("validation skipped",
 				"subsystem", "host",
+				"cause", err,
 				"inference_id", job.inferenceID,
 				"executor_address", job.executorAddress,
 				"epoch_id", job.epochID,
