@@ -83,7 +83,7 @@ In Go, `video.SignedTarget` builds the text and `transport.SignRequest` signs it
 
 ## Restarts
 
-The host keeps the video's job in `<data-dir>/videos` and touches the file while it works on the video. After a restart nobody touches it, and two minutes later its status is `interrupted`. The owner sends the nonce again and the host goes on with the same video on the ML node. While another process of the host still works on it, for example the old one during a rolling update, the nonce starts nothing.
+The host keeps the video's job in `<data-dir>/videos` and touches the file while it works on the video. After a restart nobody touches it, and two minutes later its status is `interrupted`. The owner sends the nonce again and the host goes on with the same video on the ML node. While another process of the host still works on it, for example the old one during a rolling update, the nonce starts nothing. When the retention of an `interrupted` video ends, the host also asks the ML node to delete it.
 
 A restart also loses a finish that no diff carries yet. The host rebuilds it from the stored response when another host asks about the execution timeout, so a finished video is no miss and nobody has to send the prompt again ([inference-lifecycle.md](./inference-lifecycle.md#8-a-restarted-executor-rebuilds-a-lost-finish)). Two cases still end in the execution timeout: the video was still being made and its nonce is not sent again, because the job on disk keeps no prompt; or the host stopped after it recorded the video and before it stored the response.
 

@@ -147,7 +147,7 @@ func (v *Validator) Validate(ctx context.Context, req devshardpkg.ValidateReques
 	if video.IsRequest(promptPayload) {
 		if err := video.CheckClaim(promptPayload, responsePayload, req.InputTokens, req.OutputTokens); err != nil {
 			logging.Warn("a finish claims what its video does not cost",
-				types.Validation, "inference_id", inferenceID, "executor", req.ExecutorAddress, "error", err)
+				types.Validation, "inference_id", inferenceID, "executor", req.ExecutorAddress, "error", truncateCause(err.Error()))
 			return &devshardpkg.ValidateResult{Reason: falseVideoClaimReason}, nil
 		}
 		return nil, fmt.Errorf("%w: two runs of a video differ", devshardpkg.ErrValidationNotComparable)
