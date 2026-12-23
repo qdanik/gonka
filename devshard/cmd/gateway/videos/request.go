@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"devshard/cmd/gateway/filters"
 	"devshard/cmd/gateway/internal/strictjson"
 )
 
@@ -114,12 +115,15 @@ func parseSize(size string) (width, height uint64, err error) {
 	width, widthErr := strconv.ParseUint(widthText, 10, 64)
 	height, heightErr := strconv.ParseUint(heightText, 10, 64)
 	if widthErr != nil || heightErr != nil {
-		return 0, 0, fmt.Errorf("size must look like 1280x720, got %q", size)
+		return 0, 0, errors.New("size must look like 1280x720")
 	}
 	return width, height, nil
 }
 
 func (r Request) validate() error {
+	if !filters.IsValidModelName(r.Model) {
+		return errors.New("model is required: at most 256 letters, digits and ._-/")
+	}
 	if strings.TrimSpace(r.Prompt) == "" {
 		return errors.New("prompt is required")
 	}

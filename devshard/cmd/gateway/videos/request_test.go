@@ -57,14 +57,19 @@ func TestTheHostGetsAWholeRequestInItsOwnFields(t *testing.T) {
 
 // Test flow:
 //  1. Parse requests with no prompt, a malformed or oversized size, a length, a frame rate, steps, a scale or a seed out of range, a link to a file, and bytes that are not JSON.
-//  2. Assert each is refused and the refusal names what is wrong.
+//  2. Assert each is refused and the refusal names what is wrong without repeating a long value.
 func TestARequestNoHostWouldTakeIsRefused(t *testing.T) {
 	const template = `{"model":"wan","prompt":"a cat",%s}`
+	tooLong := strings.Repeat("m", 300)
 	for body, want := range map[string]string{
 		`{"model":"wan"}`:                                     "prompt",
 		`{"model":"wan","prompt":"  "}`:                       "prompt",
+		`{"prompt":"a cat"}`:                                  "model",
+		`{"model":"` + tooLong + `","prompt":"a cat"}`:        "model",
+		`{"model":"wan\nother","prompt":"a cat"}`:             "model",
 		fmt.Sprintf(template, `"size":"1280"`):                "size",
 		fmt.Sprintf(template, `"size":"-1x720"`):              "size",
+		fmt.Sprintf(template, `"size":"`+tooLong+`"`):         "size",
 		fmt.Sprintf(template, `"size":"5000x720"`):            "width",
 		fmt.Sprintf(template, `"size":"1280x8"`):              "height",
 		fmt.Sprintf(template, `"seconds":"four"`):             "whole number",
@@ -78,8 +83,8 @@ func TestARequestNoHostWouldTakeIsRefused(t *testing.T) {
 		fmt.Sprintf(template, `"image_reference":"http://a"`): "image_reference",
 		`{"model":"wan","prompt":`:                            "invalid JSON",
 	} {
-		if _, err := ParseRequest([]byte(body)); err == nil || !strings.Contains(err.Error(), want) {
-			t.Errorf("%s: ParseRequest() = %v, want an error naming %s", body, err, want)
+		if _, err := ParseRequest([]byte(body)); err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), tooLong) {
+			t.Errorf("%s: ParseRequest() = %v, want an error naming %s and no long value", body, err, want)
 		}
 	}
 }
