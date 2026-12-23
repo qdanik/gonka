@@ -35,7 +35,8 @@ type Failure struct {
 	Message string `json:"message"`
 }
 
-func (f *Failure) Error() string { return f.Message }
+// Error leaves the message out of the host's log: an ML node may quote the prompt in a refusal.
+func (f *Failure) Error() string { return fmt.Sprintf("video failure %d", f.Code) }
 
 func newFailure(code int, format string, arguments ...any) *Failure {
 	return &Failure{Code: code, Type: failureType, Message: shortMessage(fmt.Sprintf(format, arguments...))}
@@ -217,7 +218,7 @@ func (r *Runner) run(ctx context.Context, key videoKey, request Request, stored 
 		}
 		// From here an error must not move the request to another node: this one refused it or works on it.
 		if created.StatusCode >= http.StatusBadRequest {
-			runErr = nodeRefusal(created)
+			runErr = nodeFailure(created.StatusCode, readNodeMessage(created.Body))
 		} else {
 			state, runErr = r.start(ctx, key, stored, endpoint, created.Body)
 		}
@@ -327,7 +328,7 @@ func (r *Runner) download(ctx context.Context, key videoKey, stored *job) (State
 		if err == nil {
 			return State{Status: StatusCompleted, Progress: doneProgress, Bytes: size, SHA256: hex.EncodeToString(digest.Sum(nil))}, nil
 		}
-		if isFinalDownloadError(err) || attempt >= maxMissedPolls {
+		if finalDownloadError(err) != nil || attempt >= maxMissedPolls {
 			return State{}, err
 		}
 		logging.Debug("a video's download broke off", "escrow_id", key.escrowID, "nonce", key.nonce, "attempt", attempt, "error", err)
@@ -337,8 +338,14 @@ func (r *Runner) download(ctx context.Context, key videoKey, stored *job) (State
 	}
 }
 
-func isFinalDownloadError(err error) bool {
-	return errors.Is(err, errVideoGone) || errors.Is(err, errVideoTooLarge) || errors.Is(err, errVideoEmpty)
+// finalDownloadError finds the reason in err that no further try can change, without the paths err may name.
+func finalDownloadError(err error) error {
+	for _, final := range []error{errVideoGone, errVideoTooLarge, errVideoEmpty} {
+		if errors.Is(err, final) {
+			return final
+		}
+	}
+	return nil
 }
 
 func pauseBeforeNextTry(ctx context.Context) error {
@@ -358,23 +365,24 @@ func (j nodeJob) state() State {
 	return state
 }
 
-func (j nodeJob) failure() *Failure {
-	if j.Error == nil || j.Error.Message == "" {
-		return newFailure(http.StatusBadGateway, "the ML node could not make the video")
+func (j nodeJob) failure() error {
+	message := ""
+	if j.Error != nil {
+		message = j.Error.Message
 	}
-	return newFailure(http.StatusBadGateway, "%s", j.Error.Message)
+	return nodeFailure(j.httpStatus, message)
 }
 
-// nodeRefusal keeps the blame straight: a 400 or 422 is the request's fault, anything else is the node's.
-func nodeRefusal(answer *http.Response) *Failure {
-	message := readNodeMessage(answer.Body)
+// nodeFailure keeps the blame straight. The owner needs the node's words to correct a refused request; those about its own failure may quote the prompt, so the log gets only their length.
+func nodeFailure(statusCode int, message string) error {
+	if !completionapi.IsRefusalStatus(statusCode) {
+		failure := newFailure(http.StatusBadGateway, "the ML node could not make the video")
+		return fmt.Errorf("%w: the ML node answered %d with %d bytes of text", failure, statusCode, len(message))
+	}
 	if message == "" {
-		message = fmt.Sprintf("the ML node answered %d", answer.StatusCode)
+		message = fmt.Sprintf("the ML node answered %d", statusCode)
 	}
-	if answer.StatusCode == http.StatusBadRequest || answer.StatusCode == http.StatusUnprocessableEntity {
-		return newFailure(http.StatusBadRequest, "%s", message)
-	}
-	return newFailure(http.StatusBadGateway, "%s", message)
+	return newFailure(http.StatusBadRequest, "%s", message)
 }
 
 // describeFailure hides what only the operator should see: an endpoint or a path in an error stays in the log.
@@ -385,8 +393,8 @@ func describeFailure(ctx context.Context, err error) *Failure {
 		return failure
 	case ctx.Err() != nil:
 		return newFailure(http.StatusGatewayTimeout, "the video was not ready in time")
-	case isFinalDownloadError(err):
-		return newFailure(http.StatusBadGateway, "%s", err)
+	case finalDownloadError(err) != nil:
+		return newFailure(http.StatusBadGateway, "%s", finalDownloadError(err))
 	default:
 		return newFailure(http.StatusBadGateway, "the host could not make the video")
 	}

@@ -20,7 +20,7 @@ If verifiers also lack the payload (user never sent it to anyone), they reject t
 
 User receives the executor's MsgFinishInference but excludes it from diffs, then tries to claim timeout to avoid paying.
 
-Timeout requires >voteThreshold signed accept votes. Hosts contact the executor during verification -- if the executor has the finish in its mempool, they refuse. The user can't suppress the executor's evidence from other hosts.
+Timeout requires >voteThreshold signed accept votes. Hosts contact the executor during verification -- if the executor has the finish in its mempool, they refuse. The user can't suppress the executor's evidence from other hosts. An executor that restarted has an empty mempool, so it rebuilds the finish from the stored response before it answers ([inference-lifecycle.md](./inference-lifecycle.md#8-a-restarted-executor-rebuilds-a-lost-finish)).
 
 After `grace` nonces without inclusion, the executor withholds its state signature. Without 2/3+ signatures the user can't settle. Grace is nonce-based (not time-based) because the user is the sequencer -- wall-clock time would let the user delay requests to game the window.
 
@@ -79,6 +79,12 @@ Fix: the refusal itself is a finish at zero cost. An executor cannot use it to s
 
 Tests: TestARequestTheNodeRefusesFinishesAtZeroCost, TestAValidatorChecksARefusalAgainstItsOwnNode.
 
+## Challenges that make a host read storage
+
+A challenge with no payload and no diffs makes the executor look for a stored response, so a group member or the escrow owner could send many of them to load its storage.
+
+The host reads only for an open inference of its own slots, with none of its own finishes queued and nothing executing. Challenges for one inference share one rebuild, which ends after a minute. It looks at no more than 4 epochs and repeats a failed read at most twice, a second apart. An escrow has at most 4 rebuilds at once on a host, and after a failed one the inference is not read again for 30 seconds. The read holds no lock of the session, so it delays only the challenges that wait for a rebuild.
+
 ## Slots withhold the final state signature
 
 Six of the sixteen slots can refuse to sign the final state. Settlement needs eleven signatures, so the escrow stays unsettled. When that epoch is pruned, the whole amount is split equally across the slots.
@@ -109,6 +115,14 @@ Fix: a validator compares the claimed tokens with the request and the stored rec
 
 Tests: TestAValidatorChecksOnlyWhatAVideoClaims, TestAHostOfAVideoModelChecksClaims.
 
+## Ordering a video that cannot be ready in time
+
+The user orders the largest video with the most steps, and the ML node cannot make it before the escrow's execution timeout. The node works on it for up to 31 minutes at the default timeout, and the user pays nothing.
+
+That is accepted, because a video that was not made claims nothing. The loss is bounded: a request has limits on size, length and steps, one process generates at most `DEVSHARD_MAX_RUNNING_VIDEOS` videos at once, 2 by default, and refuses the next one, and a minute before the timeout the host gives up and deletes the job, which stops the node's work. [Video generation](./video-generation.md#when-a-video-is-not-made).
+
+Test: TestAVideoThatCannotBeMadeCostsNothing.
+
 ## A request that reads differently to executor and validator
 
 The prompt hash covers the canonical JSON, so many raw bodies share one signature. The user writes a key as `\u0070rompt`, adds a `null` twin in another case, or sends a seed no float holds. An executor that judged the raw body and a validator that judged the stored canonical one would disagree on what was asked, and the honest executor would be voted invalid.
@@ -121,6 +135,6 @@ Tests: TestAnHonestExecutorIsNeverVotedInvalid.
 
 The user signs a start for one model and names another in the body. The executor locks a node of the signed model, that node answers 404, and the executor has nothing to finish.
 
-Fix: every host refuses such a request, which finishes it at zero cost ([inference-lifecycle.md](./inference-lifecycle.md#7-a-refused-request-finishes-at-zero-cost)).
+Fix: every host refuses such a chat request, which finishes it at zero cost; a video is always made with the signed model, whatever its body names ([inference-lifecycle.md](./inference-lifecycle.md#7-a-refused-request-finishes-at-zero-cost)).
 
 Tests: TestARequestNoHostMayRunNeverReachesTheNode, TestAValidatorChecksARefusalAgainstItsOwnNode.

@@ -110,6 +110,9 @@ func NewEngine(
 //
 // Everything is decided on the canonical prompt, the only form validators read: an escaped or repeated key would otherwise mean one thing to the executor and another to them.
 func (e *Engine) Execute(ctx context.Context, req devshard.ExecuteRequest) (*devshard.ExecuteResult, error) {
+	if req.Recovery == devshard.RecoveryStoredOnly && len(req.Prompt) == 0 {
+		return e.recoverWithoutPrompt(ctx, req)
+	}
 	canonicalPrompt, err := devshard.CanonicalizeJSON(req.Prompt)
 	if err != nil {
 		return nil, observability.Classify(observability.ReasonCanonicalizePromptErr, observability.WhereRuntimeExecute, fmt.Errorf("canonicalize prompt: %w", err))
@@ -145,31 +148,6 @@ func (e *Engine) vocabularySize(ctx context.Context, model string) int {
 		return 0
 	}
 	return e.vocabularySizes.Resolve(ctx, e.phase.EpochID(), model)
-}
-
-func executeWithRecovery(
-	ctx context.Context,
-	req devshard.ExecuteRequest,
-	reader PayloadReader,
-	phaseEpoch uint64,
-	run func(context.Context) (*devshard.ExecuteResult, error),
-) (*devshard.ExecuteResult, error) {
-	if req.Recovery == devshard.RecoveryNone {
-		return run(ctx)
-	}
-	result, err := recoverStoredExecution(ctx, req, reader, phaseEpoch)
-	if err != nil {
-		return nil, err
-	}
-	if result != nil {
-		observability.ObserveTokens(observability.PathExecute, "", observability.TokenKindPrompt, result.InputTokens)
-		observability.ObserveTokens(observability.PathExecute, "", observability.TokenKindCompletion, result.OutputTokens)
-		return result, nil
-	}
-	if req.Recovery == devshard.RecoveryStoredOnly {
-		return nil, devshard.ErrNoStoredResponse
-	}
-	return run(ctx)
 }
 
 func (e *Engine) executeMLRequest(ctx context.Context, model, escrowID string, body []byte) (*http.Response, error) {

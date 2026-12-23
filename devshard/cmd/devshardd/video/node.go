@@ -18,6 +18,7 @@ const (
 	videosPath = "/v1/videos"
 
 	nodeCallTimeout   = time.Minute
+	nodeDeleteTimeout = 10 * time.Second
 	maxNodeAnswerSize = 1 << 20
 	maxVideoSize      = 512 << 20
 	maxMessageLength  = 500
@@ -42,6 +43,7 @@ type nodeJob struct {
 	Error    *struct {
 		Message string `json:"message"`
 	} `json:"error"`
+	httpStatus int
 }
 
 // create returns the raw response, so the caller's node rotation can judge its status.
@@ -83,6 +85,7 @@ func (r Request) formFields() [][2]string {
 	return fields
 }
 
+// status reads a failed job from an error answer too: vLLM-Omni sends it with the failure's own 4xx or 5xx status.
 func (n node) status(ctx context.Context, videoID string) (nodeJob, error) {
 	ctx, cancel := context.WithTimeout(ctx, nodeCallTimeout)
 	defer cancel()
@@ -94,10 +97,12 @@ func (n node) status(ctx context.Context, videoID string) (nodeJob, error) {
 	if response.StatusCode == http.StatusNotFound {
 		return nodeJob{}, errVideoGone
 	}
-	if response.StatusCode != http.StatusOK {
+	job, err := readNodeJob(response.Body)
+	if response.StatusCode != http.StatusOK && (err != nil || job.Status != StatusFailed) {
 		return nodeJob{}, fmt.Errorf("ask for the video's status: the ML node answered %d", response.StatusCode)
 	}
-	return readNodeJob(response.Body)
+	job.httpStatus = response.StatusCode
+	return job, err
 }
 
 func (n node) download(ctx context.Context, videoID string, destination io.Writer) (int64, error) {
@@ -124,8 +129,9 @@ func (n node) download(ctx context.Context, videoID string, destination io.Write
 	return size, nil
 }
 
+// remove has a shorter limit than the other calls: it runs in the minute the host keeps to sign the finish.
 func (n node) remove(ctx context.Context, videoID string) error {
-	ctx, cancel := context.WithTimeout(ctx, nodeCallTimeout)
+	ctx, cancel := context.WithTimeout(ctx, nodeDeleteTimeout)
 	defer cancel()
 	response, err := n.call(ctx, http.MethodDelete, videoPath(videoID), "", nil)
 	if err != nil {

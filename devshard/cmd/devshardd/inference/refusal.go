@@ -45,7 +45,7 @@ func prepareNodeRequest(prompt []byte, model string, inferenceID uint64, logprob
 	if err := requireInlineMedia(request); err != nil {
 		return nil, fmt.Errorf("%w: %w", errRequestRefused, err)
 	}
-	// Resolved only for a request with stop ids: the lookup can block on the chain.
+	// An out-of-range stop id crashes the node, so the gateway's check is not trusted. Resolved only for a request with stop ids: the lookup can block on the chain.
 	if !completionapi.HasStopTokenIDs(request) {
 		return modified, nil
 	}

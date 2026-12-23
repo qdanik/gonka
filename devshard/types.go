@@ -7,6 +7,7 @@ import (
 
 // Recovery tells the engine whether a response for this inference may
 // already be stored, written by an earlier execution that lost its finish.
+// RecoveryStoredOnly with an empty Prompt reads only storage and requires PromptHash.
 type Recovery uint8
 
 const (
