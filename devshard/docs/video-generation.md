@@ -2,7 +2,7 @@
 
 A host can generate a video for an escrow. A video takes minutes and cannot be compared between two runs, so it skips the parts of the protocol that exist for text: streaming, logprobs and the validator's replay. It keeps the parts that move money: one nonce, the executor's receipt and its finish.
 
-No message, state field or RPC was added for it.
+No signed message or state field was added for it. Hosts have one call of their own for it, `PayloadService.OpenVideo`, through which one [checks another's video](#how-another-host-checks-a-video).
 
 ## Flow
 
@@ -97,8 +97,9 @@ Each replica of a host keeps its own videos. The routers send every request of a
 | --- | --- | --- |
 | `DEVSHARD_MAX_RUNNING_VIDEOS` | `2` | videos one process generates at once; `0` refuses every video |
 | `DEVSHARD_VIDEO_RETENTION` | `24h` | how long a finished video is kept, at least `1h` |
+| `DEVSHARD_ML_CALLBACK_URL` | none | where this host's ML nodes reach it, to [check other hosts' videos](#how-another-host-checks-a-video); `http` or `https`. Without it none is checked |
 
-Expired videos are removed when a new video starts and when the epoch changes. The Compose files in `deploy/join` pass both variables on to `devshardd`, and `config.env.template` shows them.
+Expired videos are removed when a new video starts and when the epoch changes. The Compose files in `deploy/join` pass these variables on to `devshardd`, and `config.env.template` shows them.
 
 ## What the ML node has to serve
 
@@ -108,6 +109,8 @@ The host calls the video plugin for [vLLM-Omni](https://docs.vllm.ai/projects/vl
 | --- | --- |
 | `POST /v1/videos/committed` | answers when the video is done. Multipart form with `model`, `prompt`, `size`, `aspect_ratio`, `seconds`, `fps` and the optional fields; returns `request`, the fields the video was made with, and `commitment` with its `id` and `root`. `aspect_ratio` is the named ratio closest to the size: MiniMax H3 requires one and still follows the size |
 | `GET /v1/videos/committed/{id}/content` | the MP4 |
+| `POST /v1/videos/committed/{id}/open`, `/reveal` | one step of a finished video, for the host that checks it |
+| `POST /v1/videos/validation` | checks one step of another host's video |
 
 A node without the plugin answers 404 or 405, and the video fails at no cost. There is no fallback to `/v1/videos`, because a video without a commitment could never be checked. `progress` stays 0 until the video is done.
 
@@ -117,6 +120,43 @@ The node stays locked for the whole generation, so the node manager's lock must 
 
 The ML node's own proxy gives up on an engine that sends nothing for `MLNODE_PROXY_READ_TIMEOUT_SEC` seconds, 900 by default. Set it to 1920 as well where a node serves a video model. `docker-compose.mlnode.yml` in `deploy/join` passes it on.
 
+## How another host checks a video
+
+A validator first reads the video's record. It votes invalid when the finish claims other tokens than the video costs, claims any for a video that was not made, or stored something that is no video record. This spends no [validation credit](./validation-credits.md).
+
+Then it checks one step of the generation on its own ML node, with `POST /v1/videos/validation` of the same plugin:
+
+1. It compares `request` in the record with the signed prompt. Another step count, size or seed makes the video a false one.
+2. It takes the random value that picks the step from the owner's signature on the diff with the finish, so the executor could not know it when it signed.
+3. It gives its ML node a one-time address on itself, `<DEVSHARD_ML_CALLBACK_URL>/devshard/<version>/video-relay/<token>`. The ML node asks there for the step, and the host passes the question to the executor's host over their signed connection (`PayloadService.OpenVideo`).
+4. The ML node computes the step again and answers `valid` or not, by the limits for the model in `cmd/devshardd/video/limits.go`.
+
+| Result | What follows |
+| --- | --- |
+| valid | a valid vote |
+| not valid | logged as `a video failed its check, and no vote follows`. The constant `isInvalidVideoVoted` in `cmd/devshardd/app.go` turns it into an invalid vote; see [below](#before-an-invalid-check-counts) |
+| anything else | no vote and no miss. The running host does not try this video again by itself; after a restart, or through a stale lease, it can be checked once more |
+
+"Anything else" includes an executor that does not answer, a transfer that broke off, a record the ML node no longer has (the plugin keeps it for 3 hours), an ML node without the plugin, a model without limits and a check that took over 30 minutes. A check that no ML node took is tried again later, and so is one for which the host could not read its diffs.
+
+- **Address.** Without `DEVSHARD_ML_CALLBACK_URL` a host checks no videos and says so once when it starts. It then does not compare `request` with the signed prompt either, only the tokens the finish claims. The host process listens on loopback only, so the address is the one of its versiond, and the ML node must be able to reach it. Each replica needs its own address, because a token is known only to the process that made it. `docker-compose.yml` sets `http://versiond:8080`; `versiond2` and further replicas have none and check no videos until you give them one. ML nodes stay closed to the outside.
+- **Relay.** A token is 32 random bytes and allows one opening and one reveal for one video and one random value, while the check runs. Anything else gets 404. The relay waits up to 5 minutes for an executor that has not seen its own finish yet.
+- **Executor.** It opens only its own finished videos, only for members of the escrow's group, one call at a time each and about 20 a minute, and only with the right random value. An opening has at most 512 MiB, and no host collects it in memory.
+- **Load.** One process checks one video at a time, and the next one waits. Text validation goes on. The check holds the ML node's lock, so `NODE_MANAGER_LOCK_TTL_SECONDS` and `MLNODE_PROXY_READ_TIMEOUT_SEC` need 1920 on a node that checks videos too. With one video GPU set `DEVSHARD_MAX_RUNNING_VIDEOS=1` and let the node take 3 requests at once, so that a check can wait in the engine's queue.
+
+### Before an invalid check counts
+
+`isInvalidVideoVoted` stays off until all of these hold:
+
+- Runs on real GPUs show that honest videos pass with the limits in `limits.go`, on the same and on other GPU types.
+- A checking node that runs out of memory is told apart. The plugin answers `valid: false` for it today, as for a false video, so an honest executor would get an invalid vote.
+- Every step of an honest video passes on every supported GPU type, or the random value no longer depends on the owner alone: the owner can sign the diff with the finish again until the value picks the step with the smallest margin.
+- Every ML node uses the same steps and guidance when the client leaves them out, or the host always sends both: today the node's defaults apply, and two honest nodes with different ones disagree.
+- It is decided what a finished video without a commitment and an executor that stays silent cost: today neither gets a verdict, so this check could only turn against a host that takes part.
+- The plugin's reasons are sorted into the executor's fault and "cannot tell": today every `valid: false` counts as a false video, even when the reason lies with the checking node.
+
 ## What nobody checks
 
-A validator reads the video's record, which spends no [validation credit](./validation-credits.md), and votes invalid when the finish claims other tokens than the video costs, claims any for a video that was not made, or stored something that is no video record. It casts no vote on the video itself: a host can return any file and be paid, and the owner sees that only by looking at it. Send videos to hosts you have a reason to trust.
+- **The file.** Nothing proves that the MP4 shows what the ML node computed. The owner sees it, no host does. The video is still no secret from the group: every member, not only the hosts picked to check it, can read the signed request with its seed and open the latents of the picked step, and so can compute the video again.
+- **The other steps.** One check sees one step, so a host that skips one step of 40 is caught about once in 40 checks.
+- **A silent executor.** A host that never opens its videos gets no vote against it. The log of the checking host names it.

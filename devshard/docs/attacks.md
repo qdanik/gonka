@@ -115,6 +115,16 @@ Fix: a validator compares the claimed tokens with the request and the stored rec
 
 Tests: TestAValidatorChecksOnlyWhatAVideoClaims, TestAHostOfAVideoModelChecksClaims.
 
+## Making a check look like a false video, or a call to somewhere else
+
+A check of a video passes data from the executor to another host's ML node. The executor could break the transfer off, so that half of it looks like a false video, or try to make the checking host or its ML node call an address of its choice. A stranger could call the relay, whose path the public proxy forwards.
+
+Fix: the relay states the full length of the message and breaks the connection when less arrives, and the host drops the verdict of a check whose relay saw any failure. The executor's address comes from the chain, and nothing in a message is used as one. The relay needs a random token, which allows one opening and one reveal for one video while the check runs. An executor opens a video only to a member of its group who sends the right random value.
+
+A host can still avoid a check by not answering. That is accepted: it gives no vote, and the log names the executor. [Video generation](./video-generation.md#how-another-host-checks-a-video).
+
+Tests: TestACheckThatBreaksGivesNoVerdict, TestAFailedRevealDropsTheVerdict, TestATokenAllowsOneOpenAndOneReveal, TestAStepIsRefused.
+
 ## Ordering a video that cannot be ready in time
 
 The user orders the largest video with the most steps, and the ML node cannot make it before the escrow's execution timeout. The node works on it for up to 31 minutes at the default timeout, and the user pays nothing.
