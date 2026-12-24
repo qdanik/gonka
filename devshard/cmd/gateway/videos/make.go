@@ -72,9 +72,12 @@ func (s *Service) make(sent sentVideo) {
 		s.finish(sent.video, endingOf(state), isTaken)
 		return
 	}
-	s.follow(sent.video, func(HostState) (ending, bool) {
-		answered, _, _ := s.exchange(sent)
-		return endingOf(answered), answered.isOver()
+	s.follow(sent.video, func(state HostState) (ending, bool) {
+		// A settled escrow takes no finish, so there the state the host reports ends the video.
+		if sent.session.Phase() != types.PhaseSettlement {
+			state, _, _ = s.exchange(sent)
+		}
+		return endingOf(state), state.isOver()
 	})
 }
 

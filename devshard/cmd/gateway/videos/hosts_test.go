@@ -55,7 +55,7 @@ func hostsAt(t *testing.T, answer http.HandlerFunc) (*Hosts, store.VideoRecord) 
 }
 
 // Test flow:
-//  1. Serve a host that checks the owner's signature over the method and the path, and reports a running video, a finished one with progress out of range, one it refused and one it ran out of time for.
+//  1. Serve a host that checks the owner's signature over the method and the path, and reports a running video, a finished one with progress out of range, one it refused and one it failed to make.
 //  2. Assert State reads each with its reason, and the progress kept within 0 and 100.
 func TestAVideosStateIsReadAsTheEscrowsOwner(t *testing.T) {
 	var answer string

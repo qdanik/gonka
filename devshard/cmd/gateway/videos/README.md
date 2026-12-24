@@ -38,7 +38,7 @@ These are the host's own bounds. A model's `video_generation_min_*`, `video_gene
 2. `exchange` sends the nonce, whether or not the client is still there, because an unsent nonce is paid in full. It leaves 5 seconds after the receipt: the host works on without the connection.
 3. Until the escrow has the host's valid receipt, the same nonce goes to the same host again every 5 seconds: a send may be lost on the way, and only a receipt the escrow accepted counts, not that the host answered. When the nonce's refusal falls due, about 65 seconds after the order, the gateway votes once. The video fails only when that vote refunded the nonce; otherwise the group knows of the host's work, and the video is followed.
 4. `follow` asks the host for the status every 5 seconds and stores what changed. A client's `GET` reads the store and not the host, except for the words of a refused request ("The file").
-5. When the host is done, the same nonce is sent again: the host answers with its stored record and its finish, which closes the nonce at its price or at zero. The record repeats the prompt, so an exchange keeps up to 2 MiB of the answer; a longer one is not read, and the video ends as one whose finish cannot be fetched.
+5. When the host is done and the escrow is not settled yet, the same nonce is sent again: the host answers with its stored record and its finish, which closes the nonce at its price or at zero. The record repeats the prompt, so an exchange keeps up to 2 MiB of the answer; a longer one is not read, and the video ends as one whose finish cannot be fetched.
 
 | What happens | How it ends |
 | --- | --- |
@@ -48,6 +48,7 @@ These are the host's own bounds. A model's `video_generation_min_*`, `video_gene
 | the host restarts midway | the host goes on with the video by itself |
 | the host goes silent | polled until it has been silent for 10 minutes, then `failed`, `host_unavailable`; the sweep of overdue nonces votes on it as on any other |
 | the host says the video is made, and its finish cannot be fetched for 10 minutes | what the host said last holds: `completed`, with the file |
+| the escrow is settled before the finish is fetched | the nonce is not sent again and is paid in full however the video ends; the host's `completed` or `failed` ends the video at the next poll; a host that no longer has the video counts as silent |
 
 **The same order again.** What a client sees is in [`docs/operations.md`](../docs/operations.md), "Video generation". The record keeps the SHA-256 of the body for the host (`request_hash`), so a repeat is known after a restart too, whatever the client's bytes looked like, and full hosts do not refuse it. Every check before `Create` applies to a repeat as to any order, the chain's state included. All holders of the admin key are one caller.
 
