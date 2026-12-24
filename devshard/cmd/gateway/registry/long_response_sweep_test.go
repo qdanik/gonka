@@ -181,6 +181,41 @@ func TestALongResponseTheRaceDoesNotVoteOnIsReturnedByTheSweep(t *testing.T) {
 }
 
 // Test flow:
+//  1. Publish a real escrow with two inferences long past the execution timeout. The older one is a video its host is making.
+//  2. Sweep twice with a budget of 1. Assert the video gets no vote, and the second sweep times out the other nonce, which the video hid from the first scan.
+//  3. Have earlier votes on the video put its next one far off, and sweep once more while it is made.
+//  4. End the video without a finish, as for a silent host, and assert the next sweep votes on it at once and times it out.
+func TestTheSweepLeavesAVideoAloneWhileItIsBeingMade(t *testing.T) {
+	escrow := publishLongResponseEscrow(t)
+	escrow.registry.ShareChainMaxNonce(1_700)
+	video := startedConfirmedAt(t, escrow, time.Now().Add(-20*time.Hour).Unix(), false)
+	other := startedTwoHoursAgo(t, escrow)
+	isMaking := true
+	escrow.registry.SkipVideosBeingMade(func(escrowID string, nonce uint64) bool {
+		return isMaking && escrowID == longResponseEscrowID && nonce == video
+	})
+	sweep := func() [3]int {
+		due, applied, failed := escrow.registry.SweepExecutionTimeouts(context.Background(), 0, 1)
+		return [3]int{due, applied, failed}
+	}
+	statusOf := func(nonce uint64) types.InferenceStatus {
+		record, _ := escrow.machine.GetInference(nonce)
+		return record.Status
+	}
+
+	require.Equal(t, [3]int{0, 0, 0}, sweep())
+	require.Equal(t, [3]int{1, 1, 0}, sweep())
+	require.Equal(t, types.StatusStarted, statusOf(video))
+	require.Equal(t, types.StatusTimedOut, statusOf(other))
+
+	escrow.handle.sweep.records[video] = sweepRecord{failures: sweepBackoffDoublings, retryTick: sweepBackoffCapTicks}
+	require.Equal(t, [3]int{0, 0, 0}, sweep())
+	isMaking = false
+	require.Equal(t, [3]int{1, 1, 0}, sweep())
+	require.Equal(t, types.StatusTimedOut, statusOf(video))
+}
+
+// Test flow:
 //  1. Publish a real escrow session with one inference started two hours ago and never finished, and share the chain's max_nonce.
 //  2. Take the escrow's finalize lock, as a running Finalize does, and run the registry's execution-timeout sweep.
 //  3. Assert the sweep left the escrow alone: nothing due, and the record still started with its reserve held.

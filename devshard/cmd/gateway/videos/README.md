@@ -46,8 +46,9 @@ These are the host's own bounds. A model takes less than that: when its node ref
 | the refusal vote does not pass | followed as below: the host may be out of the gateway's reach alone |
 | the host refuses or cannot make it | `failed` with the reason, at no cost |
 | the host restarts midway | the nonce is sent again: the host hands over the video if its ML node had finished it, and fails it at no cost otherwise |
-| the host goes silent | polled until the nonce's execution deadline, then `failed`, `host_unavailable`; the sweep of overdue nonces votes on it as on any other |
+| the host goes silent | polled until the nonce's execution deadline, and at least until 10 minutes after the host last said that it is making the video or the gateway started, then `failed`, `host_unavailable`; the sweep of overdue nonces leaves it alone until then and votes on it as on any other after |
 | the host says the video is made, and its finish cannot be fetched by the deadline | what the host said last holds: `completed`, with the file |
+| the escrow is settled before the finish is fetched | the nonce gets no more answers, so what the host said last holds at once; `failed` if the host no longer has the video |
 
 **How many at once.** One host makes at most `video_generation_max_per_host` videos of this gateway, 2 by default. Orders are taken one at a time so that the count holds, and with every host full the client gets a 503 with `Retry-After` and no nonce is spent: the scheduler never serves a full host as the last one left (`RequestProfile.StrictExclude`). A host keeps its place taken until its video ends, a lost send's until the refusal is settled. The host has a limit of its own (`DEVSHARD_MAX_RUNNING_VIDEOS`), which also covers other gateways: past it a video fails as `host_busy` at no cost.
 
@@ -66,7 +67,7 @@ A finished video's finish reaches the escrow with the next answer of that host, 
 The file stays with the host, 24 hours by default (`DEVSHARD_VIDEO_RETENTION`), and `Content` passes it through. `Hosts` signs each call with the key of the escrow's owner, which it finds through the variable name kept in the record, so a video outlives its escrow's settlement. Calls go through the dial guard and follow no redirect.
 
 - One byte range is passed on. A request for several gets the whole file: a host would answer it with a multipart body, which is not a video.
-- A failed video has no file, so its record is deleted even when its host cannot be reached or answers 409: a host does so while it still works on a video the gateway has given up, or when it was interrupted. What the host keeps of it goes with the host's retention.
-- The gateway does not look into the file. Validators check that the claimed tokens match the request, not that the video shows what was asked for, so an unknown host can return any file.
+- A failed video has no file, so its record is deleted even when its host cannot be reached or answers 409: a host does so while it still works on a video the gateway has given up, or when it was interrupted. What the host keeps of it goes with the host's retention. The last finalize round finds unfinished videos by these records, so one that its host still makes when its record is deleted is not settled there and is paid in full.
+- The gateway does not look into the file, and no other host does. Validators check the tokens the video claims and one step of its generation ([`devshard/docs/video-generation.md`](../../../docs/video-generation.md), "How another host checks a video"), not that the file shows what was asked for, so an unknown host can return any file.
 - The host's text on a refused request may quote the prompt. It is read from the host when the client asks and never stored or logged; the log keeps the status of a refusal.
 - A record is removed a week after its deadline, when the next video is ordered.

@@ -43,6 +43,13 @@ func tagExecutorPayloadFault(err error) error {
 	return fmt.Errorf("%w: %w", errExecutorPayloadFault, err)
 }
 
+// errExecutorUnavailable marks the executor fault of a payload that was never delivered: no attach, no response, or a rate limit that outlasted its retry. A payload that is gone, too large or does not match its hashes is not marked.
+var errExecutorUnavailable = errors.New("executor unavailable")
+
+func tagExecutorUnavailable(err error) error {
+	return fmt.Errorf("%w: %w", errExecutorUnavailable, tagExecutorPayloadFault(err))
+}
+
 func signPayloadRequest(
 	recorder PayloadAuthClient,
 	inferenceID string,
@@ -294,7 +301,7 @@ func classifyPayloadFetchError(ctx context.Context, err error) error {
 	}
 	if errors.Is(err, ErrPayloadRateLimited) {
 		if errors.Is(err, errPayloadRateLimitRetried) && !transport.OutboundPeersReleased() {
-			return tagExecutorPayloadFault(err)
+			return tagExecutorUnavailable(err)
 		}
 		return err
 	}
@@ -302,12 +309,12 @@ func classifyPayloadFetchError(ctx context.Context, err error) error {
 		return tagExecutorPayloadFault(err)
 	}
 	if errors.Is(err, transport.ErrPeerPayloadUnanswered) && !transport.OutboundPeersReleased() {
-		return tagExecutorPayloadFault(err)
+		return tagExecutorUnavailable(err)
 	}
 	if errors.Is(err, transport.ErrPeerNotReady) || transport.OutboundPeersReleased() {
 		return err
 	}
-	return tagExecutorPayloadFault(err)
+	return tagExecutorUnavailable(err)
 }
 
 var (
@@ -349,7 +356,7 @@ func fetchPastRefusedDoor(ctx context.Context, br bridge.MainnetBridge, rpc *tra
 			if !escrowOpen(br, escrowID) {
 				return resp, err
 			}
-			return nil, tagExecutorPayloadFault(fmt.Errorf("executor refused attach on open escrow %s: %w", escrowID, err))
+			return nil, tagExecutorUnavailable(fmt.Errorf("executor refused attach on open escrow %s: %w", escrowID, err))
 		}
 		rpc.ReviveDoor()
 		timer := time.NewTimer(min(doorRefusalRetryGap, wait))
@@ -390,7 +397,7 @@ func fetchSignedPayloads(
 		// the payload fetch got no response. A session this process already
 		// closed returns before that budget and stays untagged.
 		if payloadAttachTimedOut(ctx, waitCtx) {
-			return nil, tagExecutorPayloadFault(err)
+			return nil, tagExecutorUnavailable(err)
 		}
 		return nil, err
 	}
@@ -411,7 +418,7 @@ func fetchSignedPayloads(
 		// silent executor above, it has until the header budget runs out,
 		// counted from the start of the fetch.
 		if !time.Now().Before(deadline) {
-			return nil, tagExecutorPayloadFault(err)
+			return nil, tagExecutorUnavailable(err)
 		}
 		readyCtx, cancelReady := context.WithDeadline(ctx, deadline)
 		werr := rpc.WaitReady(readyCtx)
@@ -419,7 +426,7 @@ func fetchSignedPayloads(
 		cancelReady()
 		if werr != nil {
 			if timedOut {
-				return nil, tagExecutorPayloadFault(err)
+				return nil, tagExecutorUnavailable(err)
 			}
 			return nil, err
 		}

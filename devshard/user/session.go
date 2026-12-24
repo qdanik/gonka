@@ -369,6 +369,7 @@ type Session struct {
 	// call while the first is still running returns immediately with an error
 	// instead of spawning duplicate catch-up goroutines to the same hosts.
 	finalizeInFlight atomic.Bool
+	videoNonces      func(ctx context.Context) ([]uint64, error)
 
 	// Retry settings for signature collection (handles transient host failures during finalize).
 	signatureCollectMaxRetries  int
@@ -2166,6 +2167,11 @@ func (s *Session) sendDiffRound(ctx context.Context, extraTxs []*types.DevshardT
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if finalizeRound && s.nextRoundSettles() {
+		if err := s.settleUnfinishedVideos(ctx); err != nil {
+			return err
+		}
+	}
 	s.mu.Lock()
 	s.composingFinalizeRound = finalizeRound
 	diff, hostIdx, err := s.composeDiffLocked(ctx, extraTxs)
@@ -2473,7 +2479,8 @@ func (s *Session) SyncHosts(ctx context.Context) error {
 //
 // Phase A+1 (1 iteration): Drains the last host's MsgRevealSeed that
 // remained in pendingTxs after Phase A. This is the final nonce that
-// carries any txs. After this, state is frozen.
+// carries any txs. After this, state is frozen. Before it, every video that is
+// still started gets its finish or a timeout vote, so the drain does not pay it.
 //
 // Phase B (N iterations): Pure propagation + signature collection. No new
 // diffs created. Sends catch-up diffs so every host reaches the final

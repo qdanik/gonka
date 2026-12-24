@@ -9,6 +9,8 @@ services:
       - HF_HOME=/root/.cache
       - POC_BATCH_SIZE_DEFAULT=${POC_BATCH_SIZE_DEFAULT:-32}
       - MLNODE_PROXY_READ_TIMEOUT_SEC=${MLNODE_PROXY_READ_TIMEOUT_SEC:-900}
+      - GONKA_VIDEO_KEEP_HOURS=${GONKA_VIDEO_KEEP_HOURS:-3}
+      - GONKA_VIDEO_STORE=${GONKA_VIDEO_STORE:-/var/lib/gonka-video/store}
     deploy:
       resources:
         reservations:

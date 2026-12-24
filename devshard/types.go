@@ -42,6 +42,9 @@ type ExecuteRequest struct {
 	// a response for this inference. The zero value runs the model.
 	Recovery Recovery
 
+	// SessionEnded is set for a video: it closes when the session leaves Active, and the generation must then end with a finish that charges nothing.
+	SessionEnded <-chan struct{}
+
 	// ResponseWriter, if set, receives the raw ML node response as it streams.
 	// The engine should write inference output here for real-time forwarding.
 	ResponseWriter http.ResponseWriter
@@ -82,6 +85,8 @@ type ValidateRequest struct {
 	EscrowID        string // Session escrow ID for building the payload URL path
 	EpochID         uint64 // Epoch when the executor stored the payload
 	ExecutorAddress string // Executor's validator address for signature verification
+
+	OnDemand bool // the escrow owner asked for this validation, it was not sampled
 }
 
 // ValidateResult contains the outcome of a validation.

@@ -118,7 +118,7 @@ func (e *Engine) Execute(ctx context.Context, req devshard.ExecuteRequest) (*dev
 		return nil, observability.Classify(observability.ReasonCanonicalizePromptErr, observability.WhereRuntimeExecute, fmt.Errorf("canonicalize prompt: %w", err))
 	}
 	req.Prompt = canonicalPrompt
-	if e.videos != nil && video.IsRequest(req.Prompt) {
+	if e.videos != nil && devshard.IsVideoRequest(req.Prompt) {
 		// A client polls for its video, so a nonce sent again settles one that a restart interrupted.
 		readFirst := req
 		if req.Recovery == devshard.RecoveryStoredOnly {
@@ -178,7 +178,7 @@ func (e *Engine) executeMLRequest(ctx context.Context, model, escrowID string, b
 // escrowID is forwarded on Acquire so dapi can attribute per-escrow load.
 // A validation reserves one credit for the whole call, across node rotation.
 // The credit is spent once an ML node answers with 2xx or 4xx and refunded
-// otherwise.
+// otherwise. video.ErrNotOpened from fn ends the call: another node would not help.
 func (e *Engine) doWithLockedNode(
 	ctx context.Context,
 	path observability.Path,
@@ -233,6 +233,10 @@ func (e *Engine) doWithLockedNode(
 
 		started := time.Now()
 		resp, httpErr := fn(acq.Endpoint)
+		if errors.Is(httpErr, video.ErrNotOpened) {
+			_ = e.releaseNode(ctx, acq, mlnodegen.ReleaseOutcome_SUCCESS)
+			return nil, httpErr
+		}
 		outcome := mlnodegen.ReleaseOutcome_SUCCESS
 
 		lastReason = observability.ClassifyMLNodeHTTP(resp, httpErr, ctx.Err())
@@ -403,6 +407,9 @@ func (e *Engine) doWithFallbackNodes(
 		}
 		if acquiredUnknown {
 			e.capacity.ReleaseUnknown(nodeID, model)
+		}
+		if errors.Is(httpErr, video.ErrNotOpened) {
+			return nil, httpErr
 		}
 		lastReason = observability.ClassifyMLNodeHTTP(resp, httpErr, ctx.Err())
 		observability.IncMLNodeAttempt(path, lastReason, nodeID)

@@ -10,9 +10,11 @@ import (
 
 func always(uint64) bool { return true }
 
+func never(uint64) bool { return false }
+
 func voted(sweep *timeoutSweep, due []uint64, budget int) []uint64 {
 	sweep.begin(due, sweep.scanSize(budget))
-	votes, _ := sweep.choose(due, budget, true, always)
+	votes, _ := sweep.choose(due, budget, true, always, never)
 	return votes
 }
 
@@ -68,12 +70,12 @@ func TestAnUnvoteableNonceIsSkippedAndReportedOnce(t *testing.T) {
 	voteable := func(nonce uint64) bool { return nonce != 2 }
 
 	sweep.begin(due, sweep.scanSize(8))
-	votes, unvoteable := sweep.choose(due, 8, true, voteable)
+	votes, unvoteable := sweep.choose(due, 8, true, voteable, never)
 	require.Equal(t, []uint64{1, 3}, votes)
 	require.Equal(t, []uint64{2}, unvoteable)
 
 	sweep.begin(due, sweep.scanSize(8))
-	votes, unvoteable = sweep.choose(due, 8, true, voteable)
+	votes, unvoteable = sweep.choose(due, 8, true, voteable, never)
 	require.Equal(t, []uint64{1, 3}, votes)
 	require.Empty(t, unvoteable)
 }
