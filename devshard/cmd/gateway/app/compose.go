@@ -348,6 +348,7 @@ func compose(ctx context.Context, values env.Values, storageDir string, gatewayS
 		Picker: router, Escrows: escrows, Records: gatewayStore,
 		Hosts: videos.NewHosts(environmentSigner{}, clock), Voter: videoVoter, Events: events, Now: clock,
 	})
+	escrows.SkipVideosBeingMade(videoMaker.IsBeingMade)
 	shadowProbes.Bind(shadow.Binding{
 		Escrows:  escrows,
 		Lifetime: ctx,

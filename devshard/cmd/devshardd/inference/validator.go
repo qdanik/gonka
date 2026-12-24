@@ -8,7 +8,6 @@ import (
 	"context"
 	devshardpkg "devshard"
 	"devshard/bridge"
-	"devshard/cmd/devshardd/video"
 	"devshard/logging"
 	"devshard/observability"
 	"devshard/signing"
@@ -132,6 +131,9 @@ func (v *Validator) Validate(ctx context.Context, req devshardpkg.ValidateReques
 	}
 	promptPayload, responsePayload, err := v.fetchPayloadsWithOnDemandRetry(ctx, req, inferenceID, epochID)
 	if err != nil {
+		if v.videoChecks.Checker != nil && v.videoChecks.Checker.CanCheck(req.Model) && errors.Is(err, errExecutorUnavailable) {
+			return v.judgeUnopenedVideo(ctx, req, err)
+		}
 		if verdict := executorFaultVerdict(ctx, v.phase, req, epochID, err, v.voteFalseOnFetchFailure); verdict != nil {
 			return verdict, nil
 		}
@@ -153,7 +155,7 @@ func (v *Validator) Validate(ctx context.Context, req devshardpkg.ValidateReques
 		return nil, fmt.Errorf("%w: the answer is an error that claims no tokens", devshardpkg.ErrValidationSkipped)
 	}
 
-	if video.IsRequest(promptPayload) {
+	if devshardpkg.IsVideoRequest(promptPayload) {
 		checkCtx, cancel := context.WithDeadline(ctx, startedAt.Add(videoCheckTime))
 		defer cancel()
 		return v.validateVideo(checkCtx, req, inferenceID, promptPayload, responsePayload)

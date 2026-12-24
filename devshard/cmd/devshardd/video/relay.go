@@ -38,7 +38,10 @@ const stepTime = 5 * time.Minute
 // ErrTryAgain marks an ExecutorStep's error that may pass: the executor's host is busy, not connected or has not seen its finish yet.
 var ErrTryAgain = errors.New("the executor's host is not ready")
 
-var errMessageCut = errors.New("the executor's message does not have the length it states")
+var (
+	errMessageCut = errors.New("the executor's message does not have the length it states")
+	errNodeGone   = errors.New("the ML node stopped reading the executor's message")
+)
 
 // ExecutorStep asks the executor's host to open the step randomness picks, or to reveal it when answerHash is set. It hands the message to write in pieces that are not kept, and returns nil only for a whole one.
 type ExecutorStep func(ctx context.Context, randomness, answerHash []byte, write func(piece []byte) error) error
@@ -61,15 +64,16 @@ func (r *Relay) Register(group *echo.Group) {
 	group.POST(relayRoute, r.handle)
 }
 
-// passage is what one token allows: one open and then one reveal, for one video and one random value, until the check ends. mu is held while a step runs.
+// passage is what one token allows: one open and then one reveal, for one video and one random value, until the check ends. mu is held while a step runs. unopened is why the executor's host did not hand over a step.
 type passage struct {
 	check      context.Context
 	videoID    string
 	randomness []byte
 	ask        ExecutorStep
 
-	mu    sync.Mutex
-	stage stage
+	mu       sync.Mutex
+	stage    stage
+	unopened error
 }
 
 // stage is how far a check has come with the executor's messages. A passage that failed or ended is broken and allows nothing more.
@@ -121,8 +125,14 @@ func (r *Relay) handle(c echo.Context) error {
 	defer context.AfterFunc(allowed.check, cancel)()
 	// Ending ctx does not wake a blocked write. The deadline stays set so that it also bounds the flush of a broken connection; net/http clears it after a whole answer.
 	_ = http.NewResponseController(c.Response()).SetWriteDeadline(time.Now().Add(stepTime))
-	if err := allowed.passOn(ctx, answerHash, &relayedMessage{response: c.Response()}); err != nil {
+	message := &relayedMessage{response: c.Response()}
+	if err := allowed.passOn(ctx, answerHash, message); err != nil {
 		allowed.stage = broken
+		// A message that ran out of time halfway may have met a slow ML node or a slow line, so it is not held against the executor.
+		isOutOfTime := ctx.Err() != nil && message.hasBegun()
+		if c.Request().Context().Err() == nil && !errors.Is(err, errNodeGone) && !isOutOfTime {
+			allowed.unopened = err
+		}
 		logging.Warn("the executor did not open a video for its check", "video_id", allowed.videoID, "step", c.Param("step"), "error", shortMessage(err.Error()))
 		// The plugin takes a message that ends early for a false one, so the connection must break instead of ending.
 		panic(http.ErrAbortHandler)
@@ -168,13 +178,13 @@ func (p *passage) passOn(ctx context.Context, answerHash []byte, message *relaye
 	}
 }
 
-// close ends the passage and returns the stage it reached. It waits for a step whose last bytes the ML node already has.
-func (p *passage) close() stage {
+// close ends the passage and returns the stage it reached, and why the executor's host stopped it there. It waits for a step whose last bytes the ML node already has.
+func (p *passage) close() (reached stage, unopened error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	reached := p.stage
+	reached = p.stage
 	p.stage = broken
-	return reached
+	return reached, p.unopened
 }
 
 // relayedMessage passes on a message whose head states its length. The answer then has a Content-Length, so a cut shows behind any proxy.
@@ -202,8 +212,10 @@ func (m *relayedMessage) write(piece []byte) error {
 	if m.passed > m.length {
 		return errMessageCut
 	}
-	_, err := m.response.Write(piece)
-	return err
+	if _, err := m.response.Write(piece); err != nil {
+		return fmt.Errorf("%w: %w", errNodeGone, err)
+	}
+	return nil
 }
 
 func (m *relayedMessage) checkWhole() error {

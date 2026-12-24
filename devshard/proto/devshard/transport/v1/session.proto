@@ -136,6 +136,8 @@ message ChallengeReceiptRequest {
 message ChallengeReceiptResponse {
   bytes          receipt = 1;
   repeated bytes mempool = 2;
+  // The prompt of the video this executor is making now. Unsigned: it counts only when its hash is the one in the signed start.
+  bytes          video_request = 3;
 }
 
 message GetDiffsRequest {

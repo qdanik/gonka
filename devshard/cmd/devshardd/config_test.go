@@ -244,22 +244,28 @@ func TestLoadRuntimeConfig_TapeValidationMode(t *testing.T) {
 //  2. Assert the defaults, the values, and an error that names the variable.
 func TestVideoSettingsComeFromTheEnvironment(t *testing.T) {
 	for name, testCase := range map[string]struct {
-		running, retention string
-		wantRunning        int
-		wantRetention      time.Duration
-		wantErr            string
+		running, retention, limit string
+		wantRunning               int
+		wantRetention             time.Duration
+		wantLimit                 time.Duration
+		wantErr                   string
 	}{
 		"defaults":             {wantRunning: 2, wantRetention: 24 * time.Hour},
 		"set":                  {running: "5", retention: "3h", wantRunning: 5, wantRetention: 3 * time.Hour},
 		"no videos":            {running: "0", wantRunning: 0, wantRetention: 24 * time.Hour},
 		"negative":             {running: "-1", wantErr: "DEVSHARD_MAX_RUNNING_VIDEOS"},
 		"not a number":         {running: "two", wantErr: "DEVSHARD_MAX_RUNNING_VIDEOS"},
-		"shorter than a run":   {retention: "59m", wantErr: "DEVSHARD_VIDEO_RETENTION"},
+		"shorter than votes":   {retention: "179m", wantErr: "DEVSHARD_VIDEO_RETENTION"},
 		"retention is no time": {retention: "day", wantErr: "DEVSHARD_VIDEO_RETENTION"},
+		"a limit":              {limit: "6h", wantRunning: 2, wantRetention: 24 * time.Hour, wantLimit: 6 * time.Hour},
+		"zero limit":           {limit: "0", wantErr: "DEVSHARD_VIDEO_GENERATION_TIMEOUT"},
+		"negative limit":       {limit: "-1h", wantErr: "DEVSHARD_VIDEO_GENERATION_TIMEOUT"},
+		"limit is no time":     {limit: "long", wantErr: "DEVSHARD_VIDEO_GENERATION_TIMEOUT"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("DEVSHARD_MAX_RUNNING_VIDEOS", testCase.running)
 			t.Setenv("DEVSHARD_VIDEO_RETENTION", testCase.retention)
+			t.Setenv("DEVSHARD_VIDEO_GENERATION_TIMEOUT", testCase.limit)
 			t.Setenv("DEVSHARD_BINARY_LOG_VERSION", "")
 			config, err := loadRuntimeConfig(nil, "v6", "v6")
 			if testCase.wantErr != "" {
@@ -269,6 +275,7 @@ func TestVideoSettingsComeFromTheEnvironment(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, testCase.wantRunning, config.MaxRunningVideos)
 			require.Equal(t, testCase.wantRetention, config.VideoRetention)
+			require.Equal(t, testCase.wantLimit, config.VideoGenerationTimeout)
 		})
 	}
 }

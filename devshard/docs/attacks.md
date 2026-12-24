@@ -153,17 +153,25 @@ A check of a video passes data from the executor to another host's ML node. The 
 
 Fix: the relay states the full length of the message and breaks the connection when less arrives, and the host drops the verdict of a check whose relay saw any failure. The executor's address comes from the chain, and nothing in a message is used as one. The relay needs a random token, which allows one opening and one reveal for one video while the check runs. An executor opens a video only to a member of its group who sends the right random value.
 
-A host can still avoid a check by not answering. That is accepted: it gives no vote, and the log names the executor. [Video generation](./video-generation.md#how-another-host-checks-a-video).
+A host that does not answer cannot avoid a check that way: when it still does not open its video near the end of the time it has for that, it gets an invalid vote. It can still answer that the video is too old or unknown to it, which gives no vote, because an honest host may have to say the same. A failure of the checking host never counts against it. [Video generation](./video-generation.md#an-executor-that-does-not-open-its-video) also names [the ways that stay without a vote](./video-generation.md#what-nobody-checks).
 
-Tests: TestACheckThatBreaksGivesNoVerdict, TestAFailedRevealDropsTheVerdict, TestATokenAllowsOneOpenAndOneReveal, TestAStepIsRefused.
+Tests: TestACheckThatBreaksGivesNoVerdict, TestAnExecutorThatOpensNothingLosesTheVote, TestASilentExecutorGetsTimeToComeBack, TestOnlySilenceIsHeldAgainstTheExecutor, TestAVideoTooOldToOpenGetsNoVote, TestAFailedRevealDropsTheVerdict, TestATokenAllowsOneOpenAndOneReveal, TestAStepIsRefused.
 
-## Ordering a video that cannot be ready in time
+## Ordering a long video and not paying for it
 
-The user orders the largest video with the most steps, and the ML node cannot make it before the escrow's execution timeout. The node works on it for up to 31 minutes at the default timeout, and the user pays nothing.
+The user orders the largest video with the most steps and settles the escrow before it is ready. The ML node worked on it all that time, and the user pays nothing. A video has no execution timeout, so that can be hours.
 
-That is accepted, because a video that was not made claims nothing. The loss is bounded: a request has limits on size, length and steps, one process generates at most `DEVSHARD_MAX_RUNNING_VIDEOS` videos at once, 2 by default, and refuses the next one, and a minute before the timeout the host gives up. The ML node cannot be told to stop, so its GPU works on until that one video is done. [Video generation](./video-generation.md#when-a-video-is-not-made).
+That is accepted, because a video that was not made claims nothing. The loss is bounded: a request has limits on size, length and steps, one process generates at most `DEVSHARD_MAX_RUNNING_VIDEOS` videos at once, 2 by default, and refuses the next one, and a host that sets `DEVSHARD_VIDEO_GENERATION_TIMEOUT` gives up at that limit. The ML node cannot be told to stop, so its GPU works on until that one video is done. [Video generation](./video-generation.md#when-a-video-is-not-made).
 
-Test: TestAVideoThatCannotBeMadeCostsNothing.
+Tests: TestAVideoThatCannotBeMadeCostsNothing, TestAVideoEndsOnlyAtItsLimitOrWithItsSession, TestFinalizeSettlesAnUnfinishedVideo.
+
+## Claiming to make a video for ever
+
+An executor that has nothing to show answers every vote on a missed deadline with "I am still making the video", to escape the miss.
+
+That gains nothing. The answer has to be the video request the nonce committed to, so it never excuses a text, and it counts only while the session is active. At the end of the session the owner asks for votes on every open video, and an executor without a finish gets the miss and no pay. Until then the video occupies the owner's reserve. [Video generation](./video-generation.md#no-execution-timeout).
+
+Tests: TestAVoterRefusesATimeoutOnlyForAProvenVideo, TestFinalizeSettlesAnUnfinishedVideo.
 
 ## A request that reads differently to executor and validator
 

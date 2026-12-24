@@ -81,6 +81,27 @@ func (s *Store) UnfinishedVideos(ctx context.Context) ([]VideoRecord, error) {
 	return videos, nil
 }
 
+// VideoNonces lists the nonces of an escrow that asked for a video, finished or not.
+func (s *Store) VideoNonces(ctx context.Context, escrowID string) ([]uint64, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT nonce FROM generated_videos WHERE escrow_id = ? ORDER BY nonce`, escrowID)
+	if err != nil {
+		return nil, fmt.Errorf("listing the videos of escrow %s: %w", escrowID, err)
+	}
+	defer rows.Close()
+	var nonces []uint64
+	for rows.Next() {
+		var nonce uint64
+		if err := rows.Scan(&nonce); err != nil {
+			return nil, fmt.Errorf("listing the videos of escrow %s: %w", escrowID, err)
+		}
+		nonces = append(nonces, nonce)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("listing the videos of escrow %s: %w", escrowID, err)
+	}
+	return nonces, nil
+}
+
 func (s *Store) DeleteVideo(ctx context.Context, id string) error {
 	if _, err := s.db.ExecContext(ctx, `DELETE FROM generated_videos WHERE id = ?`, id); err != nil {
 		return fmt.Errorf("deleting video %s: %w", id, err)

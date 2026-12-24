@@ -542,6 +542,22 @@ func TestAnAnswerConfirmedBeforeItsStartIsValidated(t *testing.T) {
 }
 
 // Test flow:
+//  1. Request a video a day after its confirmation, long past the deadline of a text.
+//  2. Expect a host asked in the first step, and the request closed once the usual time has passed since it.
+func TestAVideoIsValidatedLongAfterItsConfirmation(t *testing.T) {
+	r := newRig(t, "A", "B", "C")
+	r.session.change(func(record *types.InferenceRecord) { record.OutputTokens = 40 })
+	r.now = r.now.Add(24 * time.Hour)
+	r.request()
+	r.stepTimes(1)
+	r.expectAsked("B")
+	r.expectState(store.OnDemandWaiting, store.OnDemandNoteNone)
+	r.now = r.now.Add(2 * time.Hour)
+	r.stepTimes(1)
+	r.expectState(store.OnDemandNoResult, store.OnDemandNoteNone)
+}
+
+// Test flow:
 //  1. Request an answer for the first time when no host can take it any more: past the deadline, sealed, and while the escrow finalizes.
 //  2. Expect "too late" at once, the same row stored, nothing counted and no host asked.
 //  3. Do the same with a sealed answer that a vote rejected and expect that verdict instead.

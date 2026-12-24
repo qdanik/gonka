@@ -310,6 +310,7 @@ func buildHostManager(
 		return nil, err
 	}
 	videoRunner := video.NewRunner(videos, inference.NewNoRedirectClient(noClientTimeout))
+	videoRunner.Limit = cfg.VideoGenerationTimeout
 	eng.UseVideos(videoRunner)
 
 	instanceAddr := chainRuntime.identity.GetSignerAddress()
@@ -383,6 +384,7 @@ func buildHostManager(
 		validator.UseVideoChecks(inference.VideoChecks{
 			Checker:        video.NewChecker(videoRelay, inference.NewNoRedirectClient(noClientTimeout)),
 			Randomness:     manager.VideoRandomness,
+			OpenDeadline:   manager.VideoOpenDeadline,
 			IsInvalidVoted: isInvalidVideoVoted,
 		})
 	}

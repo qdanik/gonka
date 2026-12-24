@@ -1131,9 +1131,11 @@ func (x *ChallengeReceiptRequest) GetDiffs() []*Diff {
 }
 
 type ChallengeReceiptResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Receipt       []byte                 `protobuf:"bytes,1,opt,name=receipt,proto3" json:"receipt,omitempty"`
-	Mempool       [][]byte               `protobuf:"bytes,2,rep,name=mempool,proto3" json:"mempool,omitempty"`
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	Receipt []byte                 `protobuf:"bytes,1,opt,name=receipt,proto3" json:"receipt,omitempty"`
+	Mempool [][]byte               `protobuf:"bytes,2,rep,name=mempool,proto3" json:"mempool,omitempty"`
+	// The prompt of the video this executor is making now. Unsigned: it counts only when its hash is the one in the signed start.
+	VideoRequest  []byte `protobuf:"bytes,3,opt,name=video_request,json=videoRequest,proto3" json:"video_request,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1178,6 +1180,13 @@ func (x *ChallengeReceiptResponse) GetReceipt() []byte {
 func (x *ChallengeReceiptResponse) GetMempool() [][]byte {
 	if x != nil {
 		return x.Mempool
+	}
+	return nil
+}
+
+func (x *ChallengeReceiptResponse) GetVideoRequest() []byte {
+	if x != nil {
+		return x.VideoRequest
 	}
 	return nil
 }
@@ -1676,10 +1685,11 @@ const file_devshard_transport_v1_session_proto_rawDesc = "" +
 	"\x17ChallengeReceiptRequest\x12!\n" +
 	"\finference_id\x18\x01 \x01(\x04R\vinferenceId\x128\n" +
 	"\apayload\x18\x02 \x01(\v2\x1e.devshard.transport.v1.PayloadR\apayload\x121\n" +
-	"\x05diffs\x18\x03 \x03(\v2\x1b.devshard.transport.v1.DiffR\x05diffsJ\x04\b\x04\x10\x05R\x10protocol_version\"N\n" +
+	"\x05diffs\x18\x03 \x03(\v2\x1b.devshard.transport.v1.DiffR\x05diffsJ\x04\b\x04\x10\x05R\x10protocol_version\"s\n" +
 	"\x18ChallengeReceiptResponse\x12\x18\n" +
 	"\areceipt\x18\x01 \x01(\fR\areceipt\x12\x18\n" +
-	"\amempool\x18\x02 \x03(\fR\amempool\"5\n" +
+	"\amempool\x18\x02 \x03(\fR\amempool\x12#\n" +
+	"\rvideo_request\x18\x03 \x01(\fR\fvideoRequest\"5\n" +
 	"\x0fGetDiffsRequest\x12\x12\n" +
 	"\x04from\x18\x01 \x01(\x04R\x04from\x12\x0e\n" +
 	"\x02to\x18\x02 \x01(\x04R\x02to\"\\\n" +

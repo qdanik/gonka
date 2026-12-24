@@ -110,7 +110,9 @@ func TestATokenAllowsOneOpenAndOneReveal(t *testing.T) {
 		}
 	}
 	require.Equal(t, 2, asked)
-	require.Equal(t, revealed, opening.close())
+	reached, unopened := opening.close()
+	require.Equal(t, revealed, reached)
+	require.NoError(t, unopened)
 
 	late := &passage{check: t.Context(), videoID: checkedID, randomness: checkedValue, ask: ask}
 	lateBase, revokeLate, err := relay.admit(late)
@@ -125,7 +127,7 @@ func TestATokenAllowsOneOpenAndOneReveal(t *testing.T) {
 
 // Test flow:
 //  1. Let the executor's host answer that it is not ready, for a while or for good, that it refuses, that it breaks off after a part, or let it end well with a message of another length than it states.
-//  2. Assert the relay asks again only before the first byte and within its time, and otherwise breaks the connection and refuses the token from then on.
+//  2. Assert the relay asks again only before the first byte and within its time, and otherwise breaks the connection, refuses the token from then on and holds it against the executor.
 func TestTheRelayWaitsForALateFinish(t *testing.T) {
 	notReady := fmt.Errorf("%w: not finished here", ErrTryAgain)
 	for name, testCase := range map[string]struct {
@@ -164,7 +166,9 @@ func TestTheRelayWaitsForALateFinish(t *testing.T) {
 
 				require.Equal(t, testCase.wantCode, call(stepAddress(base, checkedID, "open"), openBody).Code)
 				require.Equal(t, testCase.wantTook, time.Since(started))
-				require.Equal(t, testCase.wantStage, opening.close())
+				reached, unopened := opening.close()
+				require.Equal(t, testCase.wantStage, reached)
+				require.Equal(t, testCase.wantStage == broken, unopened != nil)
 			})
 		})
 	}
@@ -191,7 +195,7 @@ func (r *stalledReader) Write([]byte) (int, error) {
 
 // Test flow:
 //  1. Open a step for an ML node that keeps the connection but stops reading after the head, on a fake clock.
-//  2. Assert the write ends with the step, the connection breaks, and the passage is broken and can be closed.
+//  2. Assert the write ends with the step, the connection breaks, and the passage is broken, can be closed and does not blame the executor.
 func TestAStalledReaderDoesNotHoldTheRelay(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		started, relay := time.Now(), NewRelay(relayBase)
@@ -208,8 +212,59 @@ func TestAStalledReaderDoesNotHoldTheRelay(t *testing.T) {
 
 		require.Equal(t, http.StatusOK, reader.Code)
 		require.Equal(t, stepTime, time.Since(started))
-		require.Equal(t, broken, opening.close())
+		reached, unopened := opening.close()
+		require.Equal(t, broken, reached)
+		require.NoError(t, unopened)
 	})
+}
+
+// goneReader is a connection that breaks as soon as something is written to it.
+type goneReader struct{ *httptest.ResponseRecorder }
+
+func (goneReader) Write([]byte) (int, error) { return 0, errors.New("connection reset") }
+
+// Test flow:
+//  1. On a fake clock, let the executor's host send nothing or a part of its message and then hang, and let the ML node hang up while it waits or while it reads.
+//  2. Assert only silence for the whole time of a step is held against the executor.
+func TestOnlySilenceIsHeldAgainstTheExecutor(t *testing.T) {
+	for name, testCase := range map[string]struct {
+		sent        []byte
+		nodeWaits   time.Duration
+		reader      http.ResponseWriter
+		wantBlaming bool
+	}{
+		"silent":                    {nil, 2 * stepTime, httptest.NewRecorder(), true},
+		"slow after a part":         {wholeMessage[:9], 2 * stepTime, httptest.NewRecorder(), false},
+		"the ML node leaves":        {nil, stepTime / 2, httptest.NewRecorder(), false},
+		"the ML node stops reading": {wholeMessage, 2 * stepTime, goneReader{httptest.NewRecorder()}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				relay := NewRelay(relayBase)
+				opening := &passage{check: t.Context(), videoID: checkedID, randomness: checkedValue, ask: func(ctx context.Context, _, _ []byte, write func([]byte) error) error {
+					if err := write(testCase.sent); err != nil {
+						return err
+					}
+					<-ctx.Done()
+					return ctx.Err()
+				}}
+				base, _, err := relay.admit(opening)
+				require.NoError(t, err)
+				web := echo.New()
+				relay.Register(web.Group("/devshard/v1"))
+				node, leave := context.WithTimeout(t.Context(), testCase.nodeWaits)
+				defer leave()
+
+				require.PanicsWithValue(t, http.ErrAbortHandler, func() {
+					web.ServeHTTP(testCase.reader, httptest.NewRequestWithContext(node, http.MethodPost, stepAddress(base, checkedID, "open"), strings.NewReader(openBody)))
+				})
+
+				reached, unopened := opening.close()
+				require.Equal(t, broken, reached)
+				require.Equal(t, testCase.wantBlaming, unopened != nil)
+			})
+		})
+	}
 }
 
 // Test flow:
@@ -277,8 +332,9 @@ func tryNodes(nodes ...string) LockNode {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			if answered, err := run(endpoint); err == nil && answered.StatusCode < http.StatusInternalServerError {
-				return answered, nil
+			answered, err := run(endpoint)
+			if errors.Is(err, ErrNotOpened) || err == nil && answered.StatusCode < http.StatusInternalServerError {
+				return answered, err
 			}
 		}
 		return nil, errors.New("no node left")
@@ -389,7 +445,7 @@ func TestACheckNoNodeTookIsTriedAgain(t *testing.T) {
 
 // Test flow:
 //  1. Open a step, and let the executor's reveal have one byte more than it states, after a whole message has reached the ML node.
-//  2. Let the ML node call the video false, and assert the failed reveal drops that verdict.
+//  2. Let the ML node call the video false, and assert the failed reveal drops that verdict and is the executor's fault.
 func TestAFailedRevealDropsTheVerdict(t *testing.T) {
 	relay := NewRelay(relayBase)
 	call := relayWeb(relay)
@@ -412,7 +468,8 @@ func TestAFailedRevealDropsTheVerdict(t *testing.T) {
 
 	_, err := NewChecker(relay, client).Check(t.Context(), task, tryNodes("http://node"))
 
-	require.ErrorIs(t, err, ErrCannotCheck)
+	require.ErrorIs(t, err, ErrNotOpened)
+	require.NotErrorIs(t, err, ErrCannotCheck)
 }
 
 // Test flow:
