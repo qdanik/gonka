@@ -51,13 +51,19 @@ The host always signs a finish, so a failed video is not a miss. The record then
 | 429 | the host is already generating `DEVSHARD_MAX_RUNNING_VIDEOS` videos |
 | 500 | the host cannot read what it keeps about its videos |
 | 502 | the ML node failed, has no video plugin, broke the connection, made the video for another request than the owner's, lost it, did not hand over a whole file in 12 tries, or returned an empty one or one over 512 MiB; or the host could not write the file, or restarted before the video was made |
-| 504 | the video was not ready a minute before the escrow's execution timeout |
+| 504 | the video took longer than the host's `DEVSHARD_VIDEO_GENERATION_TIMEOUT`, or the escrow's session ended first |
 
 The owner reads the same reason from `GET /sessions/{escrow}/videos/{nonce}`. With `code` 400 the message may be the ML node's own words, which the owner needs to correct the request. With any other code it is a text of the host that names no endpoint or path, and the host's log has the status and the length of the ML node's message, but not its words, because they may quote the prompt.
 
 The same video is never started twice. Only an ML node that cannot be reached, or that answers 503 because it has no engine ready, passes the request on to another node. After any other error the first node may still be working on it, so the video ends as failed.
 
-A host that takes a nonce and stops answering is still subject to the execution timeout, like for any inference.
+## No execution timeout
+
+The escrow's execution timeout, 32 minutes by default, does not end a video. A host may take as long as it needs, unless its operator sets `DEVSHARD_VIDEO_GENERATION_TIMEOUT`.
+
+- **While the video is made.** Past the timeout other hosts may still be asked to vote a miss. They ask the executor, and it answers with the prompt of the video it is making. A voter compares that prompt with the hash the nonce committed to and rejects the timeout. A host that does not answer, or that no longer makes the video, gets the miss.
+- **When the owner ends the session.** The executor stops the video and signs a finish at zero cost. Before the last finalize round the owner asks for votes on every video still open: a host that answers has its finish recorded, no pay and no miss, and a silent one gets the miss. When the owner has to settle while the video is younger than the timeout, no vote is possible yet, and a silent host is paid in full.
+- **After the finish.** A finished video stays open until the settlement, so there is time to check it however long it took ([inference-lifecycle.md](./inference-lifecycle.md#4-seal-triggers--when-an-inference-leaves-live-ram)).
 
 ## Reading a video
 
@@ -87,7 +93,7 @@ In Go, `video.SignedTarget` builds the text and `transport.SignRequest` signs it
 
 The host keeps the video's job in `<data-dir>/videos` and touches the file while it works on the video. After a restart nobody touches it, and two minutes later its status is `interrupted`. The owner sends the nonce again. If the ML node had finished the video, the host downloads it and signs the record it would have signed before. If not, the video fails at no cost: the ML node may still be making it, and the host cannot reach that call any more. While another process of the host still works on it, for example the old one during a rolling update, the nonce starts nothing.
 
-A restart also loses a finish that no diff carries yet. The host rebuilds it from the stored response when another host asks about the execution timeout, so a finished video is no miss and nobody has to send the prompt again ([inference-lifecycle.md](./inference-lifecycle.md#8-a-restarted-executor-rebuilds-a-lost-finish)). Two cases still end in the execution timeout: the video was still being made and its nonce is not sent again, because the job on disk keeps no prompt; or the host stopped after it recorded the video and before it stored the response.
+A restart also loses a finish that no diff carries yet. The host rebuilds it from the stored response when another host asks about the execution timeout, so a finished video is no miss and nobody has to send the prompt again ([inference-lifecycle.md](./inference-lifecycle.md#8-a-restarted-executor-rebuilds-a-lost-finish)). Two cases still end in the execution timeout: the video was still being made and its nonce is not sent again, because the job on disk keeps no prompt; or the host stopped after it recorded the video and before it stored the response. The first also gets the miss when hosts vote after the timeout and before its nonce is sent again.
 
 Each replica of a host keeps its own videos. The routers send every request of an escrow to one replica, so the owner finds a video where it was made. When that replica is gone for good or the escrow moves to another one, the video is lost: the other replica answers 404, and a finish that was not signed yet ends in the execution timeout. A finish that was signed stays valid, and so does its price.
 
@@ -97,6 +103,7 @@ Each replica of a host keeps its own videos. The routers send every request of a
 | --- | --- | --- |
 | `DEVSHARD_MAX_RUNNING_VIDEOS` | `2` | videos one process generates at once; `0` refuses every video |
 | `DEVSHARD_VIDEO_RETENTION` | `24h` | how long a finished video is kept, at least `1h` |
+| `DEVSHARD_VIDEO_GENERATION_TIMEOUT` | none | the longest a video may take, for example `6h`, counted from the order. A longer one fails at no cost. Unset means no limit |
 | `DEVSHARD_ML_CALLBACK_URL` | none | where this host's ML nodes reach it, to [check other hosts' videos](#how-another-host-checks-a-video); `http` or `https`. Without it none is checked |
 
 Expired videos are removed when a new video starts and when the epoch changes. The Compose files in `deploy/join` pass these variables on to `devshardd`, and `config.env.template` shows them.
@@ -116,9 +123,9 @@ A node without the plugin answers 404 or 405, and the video fails at no cost. Th
 
 The host compares `request` with what it sent before it signs. The node may add only `num_outputs_per_prompt` with the value 1, and a `seed` when the owner gave none. The plugin has no call that stops or deletes a video: it removes its records by itself, and one that ran out of time keeps the GPU busy until it is done.
 
-The node stays locked for the whole generation, so the node manager's lock must not expire sooner than a video takes. It expires after `NODE_MANAGER_LOCK_TTL_SECONDS`, 1200 by default, while a video may take 31 minutes at the default execution timeout. Set it to at least that timeout, 1920 seconds by default, where a node serves a video model.
+The node stays locked for the whole generation, so the node manager's lock must not expire sooner than a video takes. It expires after `NODE_MANAGER_LOCK_TTL_SECONDS`, 1200 by default, and a busy node then looks free. Set it to 172800, 48 hours, where a node serves a video model: no escrow lives longer. The price is that a slot stays taken after a crash of the host process until the API container restarts.
 
-The ML node's own proxy gives up on an engine that sends nothing for `MLNODE_PROXY_READ_TIMEOUT_SEC` seconds, 900 by default. Set it to 1920 as well where a node serves a video model. `docker-compose.mlnode.yml` in `deploy/join` passes it on.
+The ML node's own proxy gives up on an engine that sends nothing for `MLNODE_PROXY_READ_TIMEOUT_SEC` seconds, 900 by default, and every longer video fails. Set it to 172800 as well where a node serves a video model; `0` does not mean "no limit", it fails every call at once. `docker-compose.mlnode.yml` in `deploy/join` passes it on, and `nginx.conf` there waits 48 hours too.
 
 ## How another host checks a video
 
@@ -143,7 +150,7 @@ Then it checks one step of the generation on its own ML node, with `POST /v1/vid
 - **Address.** Without `DEVSHARD_ML_CALLBACK_URL` a host checks no videos and says so once when it starts. It then does not compare `request` with the signed prompt either, only the tokens the finish claims. The host process listens on loopback only, so the address is the one of its versiond, and the ML node must be able to reach it. Each replica needs its own address, because a token is known only to the process that made it. `docker-compose.yml` sets `http://versiond:8080`; `versiond2` and further replicas have none and check no videos until you give them one. ML nodes stay closed to the outside.
 - **Relay.** A token is 32 random bytes and allows one opening and one reveal for one video and one random value, while the check runs. Anything else gets 404. The relay waits up to 5 minutes for an executor that has not seen its own finish yet.
 - **Executor.** It opens only its own finished videos, only for members of the escrow's group, one call at a time each and about 20 a minute, and only with the right random value. An opening has at most 512 MiB, and no host collects it in memory.
-- **Load.** One process checks one video at a time: the next drawn check waits, and a request for another video is answered `NO_CREDIT`. Text validation goes on. The check holds the ML node's lock, so `NODE_MANAGER_LOCK_TTL_SECONDS` and `MLNODE_PROXY_READ_TIMEOUT_SEC` need 1920 on a node that checks videos too. With one video GPU set `DEVSHARD_MAX_RUNNING_VIDEOS=1` and let the node take 3 requests at once, so that a check can wait in the engine's queue.
+- **Load.** One process checks one video at a time: the next drawn check waits, and a request for another video is answered `NO_CREDIT`. Text validation goes on. The check holds the ML node's lock, so `NODE_MANAGER_LOCK_TTL_SECONDS` and `MLNODE_PROXY_READ_TIMEOUT_SEC` need 172800 on a node that checks videos too. With one video GPU set `DEVSHARD_MAX_RUNNING_VIDEOS=1` and let the node take 3 requests at once, so that a check can wait in the engine's queue.
 
 ### Before an invalid check counts
 

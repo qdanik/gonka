@@ -18,9 +18,10 @@ import (
 )
 
 const (
-	pollInterval   = 5 * time.Second
-	firstSendGrace = 2 * time.Second
-	recordAge      = 7 * 24 * time.Hour
+	pollInterval     = 5 * time.Second
+	firstSendGrace   = 2 * time.Second
+	videoHostSilence = 10 * time.Minute
+	recordAge        = 7 * 24 * time.Hour
 
 	unknownHostURL = ""
 )
@@ -112,13 +113,13 @@ type Service struct {
 
 	mu      sync.Mutex
 	stopped bool
-	making  map[string]string
+	making  map[string]store.VideoRecord
 }
 
 // New returns a service that has taken up no earlier video yet; Resume does. Only Stop ends its waits for hosts.
 func New(deps Deps) *Service {
 	lifetime, stop := context.WithCancel(context.Background())
-	return &Service{deps: deps, lifetime: lifetime, stop: stop, send: dispatch, starting: make(chan struct{}, 1), making: map[string]string{}}
+	return &Service{deps: deps, lifetime: lifetime, stop: stop, send: dispatch, starting: make(chan struct{}, 1), making: map[string]store.VideoRecord{}}
 }
 
 // Order is a video a client may have: MaxPerHost is how many one host makes at once.
@@ -222,7 +223,7 @@ func (s *Service) begin(video store.VideoRecord, work func()) bool {
 	if s.stopped {
 		return false
 	}
-	s.making[video.ID] = video.Participant
+	s.making[video.ID] = video
 	s.working.Go(work)
 	return true
 }
@@ -234,6 +235,7 @@ func (s *Service) Resume(ctx context.Context) error {
 		return err
 	}
 	for _, video := range unfinished {
+		video = s.extendDeadline(video)
 		s.begin(video, func() { s.followUnprompted(video) })
 	}
 	return nil
@@ -253,6 +255,18 @@ func (s *Service) Stop() {
 	s.stop()
 	s.working.Wait()
 	<-allSent
+}
+
+// IsBeingMade reports whether the nonce's video is still followed, which ends soon after its host goes silent.
+func (s *Service) IsBeingMade(escrowID string, nonce uint64) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, video := range s.making {
+		if video.EscrowID == escrowID && video.Nonce == nonce {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Service) Find(ctx context.Context, id string) (store.VideoRecord, bool, error) {
@@ -310,10 +324,10 @@ func (s *Service) fullHosts(maxPerHost int) []string {
 	defer s.mu.Unlock()
 	counts := make(map[string]int, len(s.making))
 	var full []string
-	for _, participant := range s.making {
-		counts[participant]++
-		if counts[participant] == maxPerHost {
-			full = append(full, participant)
+	for _, video := range s.making {
+		counts[video.Participant]++
+		if counts[video.Participant] == maxPerHost {
+			full = append(full, video.Participant)
 		}
 	}
 	return full
