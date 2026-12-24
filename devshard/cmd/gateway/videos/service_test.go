@@ -518,6 +518,53 @@ func TestAMadeVideoIsNotLostWithItsFinish(t *testing.T) {
 }
 
 // Test flow:
+//  1. Have a host answer a made video's nonce with the largest record a host makes, 2 MiB, and with one a byte longer, in the pieces a stream arrives in.
+//  2. Assert the first ends the video completed at once.
+//  3. Assert the longer one is never half-read: the video is followed to the nonce's deadline, where it fails once its host is silent, and one exchange keeps no more than the limit.
+func TestARecordIsReadWholeOrNotAtAll(t *testing.T) {
+	const opening, closing = `data: {"object":"video","status":"completed","request":{"prompt":"`, `"}}`
+	const largestHostRecord, streamPiece = 2 << 20, 32 << 10
+	for _, testCase := range []struct {
+		name         string
+		promptLength int
+		want         store.VideoStatus
+		wantFailure  store.VideoFailure
+		wantWait     time.Duration
+	}{
+		{"at the limit", largestHostRecord - len(opening) - len(closing), store.VideoCompleted, store.VideoFailureNone, 0},
+		{"over the limit", largestHostRecord - len(opening) - len(closing) + 1, store.VideoFailed, store.VideoFailureHostSilent, executionTimeout},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				around := newWorld("host-a")
+				record := opening + strings.Repeat("a", testCase.promptLength) + closing + "\n\n"
+				around.send = func(_ int, answer io.Writer, onReceipt func()) error {
+					onReceipt()
+					_, err := io.CopyBuffer(struct{ io.Writer }{answer}, struct{ io.Reader }{strings.NewReader(record)}, make([]byte, streamPiece))
+					if kept := answer.(*recordReader).kept.Len(); kept > maxRecordBytes {
+						t.Errorf("one exchange keeps %d bytes, want at most %d", kept, maxRecordBytes)
+					}
+					return err
+				}
+				around.hostSays(HostState{}, errUnreachable)
+				if _, err := around.service(t).Create(t.Context(), order("video-1")); err != nil {
+					t.Fatalf("Create() = %v", err)
+				}
+				synctest.Wait()
+				if isOver := around.of("video-1").Status == store.VideoCompleted; isOver != (testCase.wantWait == 0) {
+					t.Errorf("completed at once = %t", isOver)
+				}
+				time.Sleep(testCase.wantWait + user.TimeoutBuffer + pollInterval)
+				synctest.Wait()
+				if video := around.of("video-1"); video.Status != testCase.want || video.Failure != testCase.wantFailure {
+					t.Errorf("in the end: %+v", video)
+				}
+			})
+		})
+	}
+}
+
+// Test flow:
 //  1. Restart the host in the middle of a video: it reports the video interrupted.
 //  2. Assert the same nonce is sent again, which makes the host go on, and the video then completes.
 func TestAnInterruptedVideoIsResumedWithTheSameNonce(t *testing.T) {

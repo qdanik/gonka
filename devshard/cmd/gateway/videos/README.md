@@ -38,7 +38,7 @@ These are the host's own bounds. A model takes less than that: when its node ref
 2. `exchange` sends the nonce, whether or not the client is still there, because an unsent nonce is paid in full. It leaves 5 seconds after the receipt: the host works on without the connection.
 3. Until the escrow has the host's valid receipt, the same nonce goes to the same host again every 5 seconds: a send may be lost on the way, and only a receipt the escrow accepted counts, not that the host answered. When the nonce's refusal falls due, about 65 seconds after the order, the gateway votes once. The video fails only when that vote refunded the nonce; otherwise the group knows of the host's work, and the video is followed.
 4. `follow` asks the host for the status every 5 seconds and stores what changed. A client's `GET` reads the store and not the host, except for the words of a refused request ("The file").
-5. When the host is done, the same nonce is sent again: the host answers with its stored record and its finish, which closes the nonce at its price or at zero.
+5. When the host is done, the same nonce is sent again: the host answers with its stored record and its finish, which closes the nonce at its price or at zero. The record repeats the prompt, so an exchange keeps up to 2 MiB of the answer; a longer one is not read, and the video ends as one whose finish cannot be fetched.
 
 | What happens | How it ends |
 | --- | --- |
