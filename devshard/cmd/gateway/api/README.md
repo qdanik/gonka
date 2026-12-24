@@ -170,10 +170,6 @@ These keys are fixed: an escrow is `id` in `/v1/status`, `/v1/admin/state` and t
 - **`ModelFilters.Put` composes before it stores**, so a setting the filters refuse never reaches the database (`app/model_filters.go`).
 - **The chat path reads `ModelFilters.Profiles()` once per request** and passes it to the filters in `filters.Options`; the resolved thinking-budget flag goes on to the engine with the request.
 
-## Modalities
-
-`/v1/admin/modalities` lists what every model takes beside text, and `/v1/admin/modalities/{model...}` reads and changes one model (`admin_modalities.go`). It is a second door to the same stored setting, for a broker that only turns images, video, audio and text files on and off: a PATCH is decoded strictly, written as the model's filter knobs and merged through `mergeModelFilter`, so the lock, the chain check, the unreadable row and the audit line are the filters' own. An entry shows the effective settings, whichever door or preset they came from. There is no PUT or DELETE: dropping a setting would drop the model's other filters with it. How to use it: [`docs/operations.md`](../docs/operations.md), "Media and text files".
-
 ## Videos
 
 `POST /v1/videos` orders a video, `GET /v1/videos/{id}` reads how far it is, `GET /v1/videos/{id}/content` passes the file on and `DELETE /v1/videos/{id}` removes it (`videos.go`); the work is in [`videos/`](../videos/README.md). The shapes are those of OpenAI's video API, with `fps` added and a JSON body instead of a form.

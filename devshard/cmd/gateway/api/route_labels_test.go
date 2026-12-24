@@ -51,7 +51,7 @@ var (
 	}
 
 	// deliberateDivergences are the only labels allowed to sit outside the devshardctl domain.
-	deliberateDivergences = []string{otherRouteLabel, "/v1/requests/{id}", "/v1/admin/hosts", "/v1/admin/capacity", "/v1/admin/devshards/settle", "/v1/admin/devshards/deactivate", "/v1/admin/filters", "/v1/admin/filters/presets", "/v1/admin/filters/{model}", "/v1/admin/modalities", "/v1/admin/modalities/{model}", "/v1/admin/api-keys", "/v1/admin/api-keys/{id}", "/v1/videos", "/v1/videos/{id}", "/v1/videos/{id}/content"}
+	deliberateDivergences = []string{otherRouteLabel, "/v1/requests/{id}", "/v1/admin/hosts", "/v1/admin/capacity", "/v1/admin/devshards/settle", "/v1/admin/devshards/deactivate", "/v1/admin/filters", "/v1/admin/filters/presets", "/v1/admin/filters/{model}", "/v1/admin/api-keys", "/v1/admin/api-keys/{id}", "/v1/videos", "/v1/videos/{id}", "/v1/videos/{id}/content"}
 )
 
 // Test flow:
@@ -98,8 +98,6 @@ func TestEveryRouteCarriesItsExactMetricLabel(t *testing.T) {
 		"/v1/admin/api-keys":                         "/v1/admin/api-keys",
 		"/v1/admin/api-keys/{id}":                    "/v1/admin/api-keys/{id}",
 		"/v1/admin/filters/{model...}":               "/v1/admin/filters/{model}",
-		"/v1/admin/modalities":                       "/v1/admin/modalities",
-		"/v1/admin/modalities/{model...}":            "/v1/admin/modalities/{model}",
 		"/v1/admin/participants/unquarantine":        "/v1/admin/participants/unquarantine",
 		"/v1/admin/accounting/reset/{epoch}":         "/v1/admin/accounting/reset/{epoch}",
 		"/v1/admin/hosts":                            "/v1/admin/hosts",
