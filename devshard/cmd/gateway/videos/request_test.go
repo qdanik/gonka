@@ -12,12 +12,13 @@ import (
 //  1. Price videos at the sizes the host's own test prices, from the smallest that rounds up to the largest a host takes, which is also the most a model's setting may allow.
 //  2. Assert every price is the host's: a lower one is refused by the host, a higher one overpays.
 func TestAVideoCostsWhatTheHostCharges(t *testing.T) {
+	largest := modalities.GeneralVideoLimits()
 	for _, testCase := range []struct{ width, height, seconds, fps, want uint64 }{
 		{1280, 720, 5, 24, 108_000},
 		{832, 480, 4, 16, 24_960},
 		{1920, 1080, 10, 24, 486_000},
 		{100, 100, 1, 1, 10},
-		{maxSide, maxSide, maxSeconds, maxFPS, modalities.MaxVideoTokens},
+		{largest.Width.Highest, largest.Height.Highest, largest.Seconds.Highest, largest.FPS.Highest, modalities.MaxVideoTokens},
 	} {
 		request := Request{Width: testCase.width, Height: testCase.height, Seconds: testCase.seconds, FPS: testCase.fps}
 		if got := request.Tokens(); got != testCase.want {
@@ -85,6 +86,47 @@ func TestARequestNoHostWouldTakeIsRefused(t *testing.T) {
 	} {
 		if _, err := ParseRequest([]byte(body)); err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), tooLong) {
 			t.Errorf("%s: ParseRequest() = %v, want an error naming %s and no long value", body, err, want)
+		}
+	}
+}
+
+// Test flow:
+//  1. Check videos on both sides of each end of a model's own limits, and one whose shape is none of its ratios.
+//  2. Assert a video on a limit passes and one a step outside is refused, naming the field and the allowed range or list.
+func TestAModelRefusesAVideoOutsideItsLimits(t *testing.T) {
+	settings := modalities.VideoGenerationSettings{
+		Limits: modalities.VideoLimits{
+			Seconds: modalities.VideoRange{Lowest: 4, Highest: 15},
+			FPS:     modalities.VideoRange{Lowest: 16, Highest: 24},
+			Width:   modalities.VideoRange{Lowest: 480, Highest: 1920},
+			Height:  modalities.VideoRange{Lowest: 360, Highest: 1080},
+		},
+		AspectRatios: []string{"16:9", "4:3"},
+	}
+	for _, testCase := range []struct {
+		width, height, seconds, fps uint64
+		refusal                     string
+	}{
+		{640, 360, 4, 16, ""},
+		{1920, 1080, 15, 24, ""},
+		{480, 360, 4, 24, ""},
+		{479, 360, 4, 24, "width must be between 480 and 1920, got 479"},
+		{1921, 1080, 4, 24, "width must be between 480 and 1920, got 1921"},
+		{640, 359, 4, 24, "height must be between 360 and 1080, got 359"},
+		{1920, 1081, 4, 24, "height must be between 360 and 1080, got 1081"},
+		{1280, 720, 3, 24, "seconds must be between 4 and 15, got 3"},
+		{1280, 720, 16, 24, "seconds must be between 4 and 15, got 16"},
+		{1280, 720, 4, 15, "fps must be between 16 and 24, got 15"},
+		{1280, 720, 4, 25, "fps must be between 16 and 24, got 25"},
+		{720, 720, 4, 24, "size 720x720 must have one of the aspect ratios 16:9, 4:3"},
+	} {
+		request := Request{Width: testCase.width, Height: testCase.height, Seconds: testCase.seconds, FPS: testCase.fps}
+		err := request.CheckAgainst(settings)
+		if testCase.refusal == "" && err != nil {
+			t.Errorf("%+v: CheckAgainst() = %v, want nil", request, err)
+		}
+		if testCase.refusal != "" && (err == nil || err.Error() != testCase.refusal) {
+			t.Errorf("%+v: CheckAgainst() = %v, want %q", request, err, testCase.refusal)
 		}
 	}
 }

@@ -164,7 +164,7 @@ func TestOnlyAnOrderWithoutAKnownKeyIsAnonymous(t *testing.T) {
 
 // Test flow:
 //  1. Order a video that must be refused before it costs a nonce: by the body, the model, the caller, the price, the switch, or the chain.
-//  2. Assert the status, a message that names the reason, and no order.
+//  2. Assert the status, a message that names the reason, and no order; a caller without access learns none of the model's limits.
 //  3. Assert an order without a valid model name gets a short answer and one refusal line that names no model.
 func TestAVideoIsRefusedBeforeItCostsANonce(t *testing.T) {
 	body := func(changes string) string { return `{"model":"qwen","prompt":"a cat"` + changes + `}` }
@@ -173,6 +173,7 @@ func TestAVideoIsRefusedBeforeItCostsANonce(t *testing.T) {
 		body    string
 		headers map[string]string
 		tune    func(*config.Config)
+		limits  string
 		off     bool
 		noModel bool
 		want    int
@@ -186,7 +187,7 @@ func TestAVideoIsRefusedBeforeItCostsANonce(t *testing.T) {
 		{name: "a model nobody serves", body: `{"model":"other","prompt":"a cat"}`, headers: adminHeaders(), want: http.StatusBadRequest, says: "unsupported model"},
 		{name: "a model closed to the caller", body: body(""), tune: func(next *config.Config) {
 			grantAccess(next, map[string]string{"qwen": config.ModelAccessAPIKey, "other": config.ModelAccessOpen})
-		}, want: http.StatusUnauthorized, says: "API key"},
+		}, limits: `"video_generation_max_seconds":3`, want: http.StatusUnauthorized, says: "API key"},
 		{name: "a dearer video than the model makes", body: body(`,"seconds":5`), want: http.StatusBadRequest, says: "108000 tokens"},
 		{name: "a model that makes no videos", body: body(""), off: true, want: http.StatusBadRequest, says: "does not generate videos"},
 		{name: "a body past the limit", body: body(`,"negative_prompt":"` + strings.Repeat("x", videoIngestLimit) + `"`), want: http.StatusRequestEntityTooLarge, says: ""},
@@ -200,6 +201,12 @@ func TestAVideoIsRefusedBeforeItCostsANonce(t *testing.T) {
 			live := newVideoHarness(t, tune)
 			if testCase.off {
 				live = newHarness(t)
+			}
+			if testCase.limits != "" {
+				limited := live.request(t, http.MethodPatch, "/v1/admin/filters/qwen?allow_off_chain=true", `{"filters":{`+testCase.limits+`}}`, adminHeaders())
+				if limited.Code != http.StatusOK {
+					t.Fatalf("setting the limits: %d (%s)", limited.Code, limited.Body.String())
+				}
 			}
 			got := live.request(t, http.MethodPost, "/v1/videos", testCase.body, testCase.headers)
 			if got.Code != testCase.want || !strings.Contains(got.Body.String(), testCase.says) {
@@ -387,5 +394,63 @@ func TestAFailedVideoSaysWhy(t *testing.T) {
 	live.videos.refusal = "fps must be\x1b[31m 24"
 	if got := read(store.VideoFailureRequestRefused); !strings.Contains(got, `"message":"the host refused the request: fps must be [31m 24"`) {
 		t.Errorf("a refused video = %s, want the host's own words, cleaned", got)
+	}
+}
+
+// Test flow:
+//  1. Give a model a length and ratios of its own, then order a video that is too long and one of another shape.
+//  2. Assert each is a 400 that names the field, the model and what is allowed, and no video is created.
+func TestAVideoOutsideItsModelsLimitsIsRefusedBeforeAnOrder(t *testing.T) {
+	live := newVideoHarness(t)
+	limited := live.request(t, http.MethodPatch, "/v1/admin/filters/qwen?allow_off_chain=true", `{"filters":{"video_generation_min_seconds":4,"video_generation_max_seconds":15,"video_generation_aspect_ratios":["16:9","9:16"]}}`, adminHeaders())
+	if limited.Code != http.StatusOK {
+		t.Fatalf("setting the limits: %d (%s)", limited.Code, limited.Body.String())
+	}
+	for _, testCase := range []struct{ fields, refusal string }{
+		{`"seconds":20`, "seconds must be between 4 and 15, got 20"},
+		{`"size":"720x720"`, "size 720x720 must have one of the aspect ratios 16:9, 9:16"},
+	} {
+		refused := live.request(t, http.MethodPost, "/v1/videos", `{"model":"qwen","prompt":"a cat",`+testCase.fields+`}`, callerHeaders(clientKey))
+		want := `model \"qwen\" does not make this video: ` + testCase.refusal
+		if refused.Code != http.StatusBadRequest || !strings.Contains(refused.Body.String(), want) {
+			t.Errorf("%s: %d %s, want 400 with %s", testCase.fields, refused.Code, refused.Body.String(), want)
+		}
+	}
+	if len(live.videos.orders) != 0 {
+		t.Errorf("orders = %d, want none", len(live.videos.orders))
+	}
+}
+
+// Test flow:
+//  1. Set a model's limits so that the general default size, length and frame rate are each outside, and order a video that leaves all three out.
+//  2. Assert the refusal is for the default value, as for a given one.
+func TestALeftOutFieldIsCheckedWithItsDefault(t *testing.T) {
+	for _, testCase := range []struct{ limit, refusal string }{
+		{`"video_generation_max_width":640`, "width must be between 16 and 640, got 1280"},
+		{`"video_generation_min_seconds":5`, "seconds must be between 5 and 120, got 4"},
+		{`"video_generation_min_fps":25`, "fps must be between 25 and 120, got 24"},
+	} {
+		live := newVideoHarness(t)
+		limited := live.request(t, http.MethodPatch, "/v1/admin/filters/qwen?allow_off_chain=true", `{"filters":{`+testCase.limit+`}}`, adminHeaders())
+		if limited.Code != http.StatusOK {
+			t.Fatalf("setting %s: %d (%s)", testCase.limit, limited.Code, limited.Body.String())
+		}
+		refused := live.request(t, http.MethodPost, "/v1/videos", videoBody, callerHeaders(clientKey))
+		if refused.Code != http.StatusBadRequest || !strings.Contains(refused.Body.String(), testCase.refusal) {
+			t.Errorf("%s: %d %s, want 400 with %q", testCase.limit, refused.Code, refused.Body.String(), testCase.refusal)
+		}
+	}
+}
+
+// Test flow:
+//  1. Order a very narrow video from a model with no limits of its own.
+//  2. Assert it is ordered: the general bounds and the token limit are all that hold it.
+func TestAModelWithoutLimitsTakesAnyShape(t *testing.T) {
+	live := newVideoHarness(t)
+
+	ordered := live.request(t, http.MethodPost, "/v1/videos", `{"model":"qwen","prompt":"a cat","size":"4096x16"}`, callerHeaders(clientKey))
+
+	if ordered.Code != http.StatusOK || len(live.videos.orders) != 1 {
+		t.Errorf("POST = %d %s with %d orders, want one order", ordered.Code, ordered.Body.String(), len(live.videos.orders))
 	}
 }

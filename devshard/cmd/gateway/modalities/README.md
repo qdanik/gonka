@@ -6,6 +6,7 @@ A request may carry images, video, audio and text files when its model's profile
 | --- | --- |
 | `vocabulary.go` | the names of the modalities, the `allow` / `reject` switch, the content part types |
 | `settings.go` | a model's settings and their ceilings |
+| `aspect_ratio.go` | the aspect ratios a model's videos may have |
 | `parts.go` | one content part: its shape, its `data:` URL, its media type |
 | `files.go` | which format a file is, and what a picture must weigh |
 | `image_formats.go`, `video_formats.go`, `audio_formats.go` | the form of each format |
@@ -31,8 +32,17 @@ Every field is a filter knob, so it has a default in `filters/presets/default.js
 | `VideoGeneration.Policy` | `video_generation` | `reject` | | only a video model generates videos, on hosts that run its node |
 | `VideoGeneration.MaxPerHost` | `video_generation_max_per_host` | 2 | 64 | how many videos the model's nodes make at once |
 | `VideoGeneration.MaxTokens` | `video_generation_max_tokens` | 500 000 | 235 929 600 | the most one video may cost; the ceiling is the largest video a host accepts |
+| `VideoGeneration.Limits.Seconds` | `video_generation_min_seconds`, `video_generation_max_seconds` | 1, 120 | 1 to 120 | how long a video may be |
+| `VideoGeneration.Limits.FPS` | `video_generation_min_fps`, `video_generation_max_fps` | 1, 120 | 1 to 120 | its frame rate |
+| `VideoGeneration.Limits.Width` | `video_generation_min_width`, `video_generation_max_width` | 16, 4096 | 16 to 4096 | its width in pixels |
+| `VideoGeneration.Limits.Height` | `video_generation_min_height`, `video_generation_max_height` | 16, 4096 | 16 to 4096 | its height in pixels |
+| `VideoGeneration.AspectRatios` | `video_generation_aspect_ratios` | `[]`, any | `W:H`, parts 1 to 4096 | the shapes a video may have ("Aspect ratios") |
 
 The counts and the pixels are limits over one whole request, every message together. `MaxFiles` is vLLM's default limit per prompt; `MaxPixels` is the limit one picture has in both vLLM (`VLLM_MAX_IMAGE_PIXELS`) and Pillow.
+
+## Aspect ratios
+
+Real sizes rarely match a ratio exactly: 832x480 is 1.733 and 16:9 is 1.778. A size has a ratio when the smaller of `width × ratio height` and `height × ratio width` is at least 95% of the larger one, so portrait and landscape are treated alike. The closest two of the host's six ratios differ by a factor of 1.31, so a size accepted for one of them gets the same name from the host. An empty list allows any shape.
 
 ## The context window
 

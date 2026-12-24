@@ -10,16 +10,13 @@ import (
 
 	"devshard/cmd/gateway/filters"
 	"devshard/cmd/gateway/internal/strictjson"
+	"devshard/cmd/gateway/modalities"
 )
 
 // What a host accepts of a video and what it charges. See README.md, "What a client may ask".
 const (
 	pixelsPerToken = 1024
 
-	minSide           = 16
-	maxSide           = 4096
-	maxSeconds        = 120
-	maxFPS            = 120
 	maxInferenceSteps = 100
 	maxGuidanceScale  = 20
 	maxSeed           = 1<<53 - 1
@@ -127,18 +124,8 @@ func (r Request) validate() error {
 	if strings.TrimSpace(r.Prompt) == "" {
 		return errors.New("prompt is required")
 	}
-	for _, field := range []struct {
-		name                   string
-		value, lowest, highest uint64
-	}{
-		{"width", r.Width, minSide, maxSide},
-		{"height", r.Height, minSide, maxSide},
-		{"seconds", r.Seconds, 1, maxSeconds},
-		{"fps", r.FPS, 1, maxFPS},
-	} {
-		if field.value < field.lowest || field.value > field.highest {
-			return fmt.Errorf("%s must be between %d and %d, got %d", field.name, field.lowest, field.highest, field.value)
-		}
+	if err := r.checkLimits(modalities.GeneralVideoLimits()); err != nil {
+		return err
 	}
 	if steps := r.NumInferenceSteps; steps != nil && (*steps < 1 || *steps > maxInferenceSteps) {
 		return fmt.Errorf("num_inference_steps must be between 1 and %d, got %d", maxInferenceSteps, *steps)
@@ -148,6 +135,35 @@ func (r Request) validate() error {
 	}
 	if seed := r.Seed; seed != nil && (*seed < -maxSeed || *seed > maxSeed) {
 		return fmt.Errorf("seed must be between %d and %d, got %d", -maxSeed, maxSeed, *seed)
+	}
+	return nil
+}
+
+// CheckAgainst refuses a video outside its model's own limits and aspect ratios.
+func (r Request) CheckAgainst(settings modalities.VideoGenerationSettings) error {
+	if err := r.checkLimits(settings.Limits); err != nil {
+		return err
+	}
+	if !settings.HasAllowedShape(r.Width, r.Height) {
+		return fmt.Errorf("size %dx%d must have one of the aspect ratios %s", r.Width, r.Height, strings.Join(settings.AspectRatios, ", "))
+	}
+	return nil
+}
+
+func (r Request) checkLimits(limits modalities.VideoLimits) error {
+	for _, field := range []struct {
+		name    string
+		value   uint64
+		allowed modalities.VideoRange
+	}{
+		{"width", r.Width, limits.Width},
+		{"height", r.Height, limits.Height},
+		{"seconds", r.Seconds, limits.Seconds},
+		{"fps", r.FPS, limits.FPS},
+	} {
+		if field.value < field.allowed.Lowest || field.value > field.allowed.Highest {
+			return fmt.Errorf("%s must be between %d and %d, got %d", field.name, field.allowed.Lowest, field.allowed.Highest, field.value)
+		}
 	}
 	return nil
 }

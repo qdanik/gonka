@@ -100,6 +100,9 @@ func (s *Server) admitVideo(configuration *config.Config, asked videos.Request, 
 	if settings.Policy != modalities.Allow {
 		return 0, filters.Reject("model %q does not generate videos", asked.Model)
 	}
+	if err := asked.CheckAgainst(settings); err != nil {
+		return 0, filters.Reject("model %q does not make this video: %s", asked.Model, err)
+	}
 	if tokens := asked.Tokens(); tokens > settings.MaxTokens {
 		return 0, filters.Reject("this video costs %d tokens and model %q makes videos of at most %d: ask for a smaller size, fewer seconds or fewer fps", tokens, asked.Model, settings.MaxTokens)
 	}

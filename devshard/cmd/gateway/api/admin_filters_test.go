@@ -5,6 +5,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -354,7 +355,7 @@ func TestAdminFiltersDeleteReverts(t *testing.T) {
 
 // Test flow:
 //  1. GET the preset catalog.
-//  2. Assert four presets and that kimi carries the thinking budget.
+//  2. Assert five presets and that kimi carries the thinking budget.
 func TestAdminFilterPresetsListsCatalog(t *testing.T) {
 	live := newFiltersHarness(t)
 
@@ -366,7 +367,7 @@ func TestAdminFilterPresetsListsCatalog(t *testing.T) {
 	catalog := decodeInto[struct {
 		Presets map[string]map[string]any `json:"presets"`
 	}](t, recorder)
-	if len(catalog.Presets) != 4 || catalog.Presets["kimi"]["thinking_token_budget"] == nil {
+	if len(catalog.Presets) != 5 || catalog.Presets["kimi"]["thinking_token_budget"] == nil {
 		t.Errorf("presets = %v", catalog.Presets)
 	}
 }
@@ -637,5 +638,65 @@ func TestPatchSwitchesOneKindAndKeepsItsLimits(t *testing.T) {
 			patchAndCheck(on, testCase.modality)
 			patchAndCheck(map[string]any{testCase.kind: "reject"}, "text->text")
 		})
+	}
+}
+
+// Test flow:
+//  1. PATCH all nine video limits, then PATCH each back to null.
+//  2. Assert the effective filters show the set values, and after the reset the general bounds and no ratio.
+func TestPatchSetsAndResetsEveryVideoLimit(t *testing.T) {
+	live := newFiltersHarness(t)
+	live.escrows.models = []string{filtersQwenModel}
+	set := map[string]any{
+		"video_generation_min_seconds": 4.0, "video_generation_max_seconds": 15.0,
+		"video_generation_min_fps": 24.0, "video_generation_max_fps": 30.0,
+		"video_generation_min_width": 480.0, "video_generation_max_width": 1920.0,
+		"video_generation_min_height": 360.0, "video_generation_max_height": 1080.0,
+		"video_generation_aspect_ratios": []any{"16:9", "9:16"},
+	}
+	general := map[string]any{
+		"video_generation_min_seconds": 1.0, "video_generation_max_seconds": 120.0,
+		"video_generation_min_fps": 1.0, "video_generation_max_fps": 120.0,
+		"video_generation_min_width": 16.0, "video_generation_max_width": 4096.0,
+		"video_generation_min_height": 16.0, "video_generation_max_height": 4096.0,
+		"video_generation_aspect_ratios": []any{},
+	}
+	reset := map[string]any{"video_generation": "reject"}
+	for knob := range set {
+		reset[knob] = nil
+	}
+	patch := func(changes map[string]any, want map[string]any) {
+		t.Helper()
+		body, err := json.Marshal(map[string]any{"filters": changes})
+		if err != nil {
+			t.Fatal(err)
+		}
+		entry := patchFilters(t, live, filtersQwenModel, string(body))
+		for knob, value := range want {
+			if !reflect.DeepEqual(entry.Effective[knob], value) {
+				t.Errorf("after PATCH %s: %s = %v, want %v", body, knob, entry.Effective[knob], value)
+			}
+		}
+	}
+
+	patch(set, set)
+	patch(reset, general)
+}
+
+// Test flow:
+//  1. PATCH a video limit outside the general bounds, a minimum above its maximum and a malformed ratio.
+//  2. Assert each is a 400 that names the filter.
+func TestPatchRefusesAVideoLimitNoVideoCouldHave(t *testing.T) {
+	live := newFiltersHarness(t)
+	live.escrows.models = []string{filtersQwenModel}
+	for _, testCase := range []struct{ filters, named string }{
+		{`"video_generation_min_seconds":0`, "video_generation_min_seconds"},
+		{`"video_generation_min_seconds":10,"video_generation_max_seconds":5`, "video_generation_min_seconds"},
+		{`"video_generation_aspect_ratios":["wide"]`, "video_generation_aspect_ratios"},
+	} {
+		answer := live.request(t, http.MethodPatch, "/v1/admin/filters/"+filtersQwenModel, `{"filters":{`+testCase.filters+`}}`, adminHeaders())
+		if answer.Code != http.StatusBadRequest || !strings.Contains(answer.Body.String(), testCase.named) {
+			t.Errorf("%s: %d %s, want 400 naming %s", testCase.filters, answer.Code, answer.Body.String(), testCase.named)
+		}
 	}
 }
