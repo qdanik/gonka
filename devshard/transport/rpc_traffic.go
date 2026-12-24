@@ -74,6 +74,7 @@ var knownRPCStatEndpoints = func() map[string]struct{} {
 		rpcpbconnect.GossipServiceNonceProcedure,
 		rpcpbconnect.GossipServiceTxsProcedure,
 		rpcpbconnect.PayloadServiceGetPayloadProcedure,
+		rpcpbconnect.PayloadServiceOpenVideoProcedure,
 	}
 	m := make(map[string]struct{}, len(procs)+1)
 	for _, p := range procs {

@@ -301,7 +301,8 @@ func buildHostManager(
 	if err != nil {
 		return nil, err
 	}
-	eng.UseVideos(video.NewRunner(videos, inference.NewNoRedirectClient(noClientTimeout)))
+	videoRunner := video.NewRunner(videos, inference.NewNoRedirectClient(noClientTimeout))
+	eng.UseVideos(videoRunner)
 
 	instanceAddr := chainRuntime.identity.GetSignerAddress()
 	leaseOwner, err := newLeaseOwner(instanceAddr)
@@ -369,6 +370,7 @@ func buildHostManager(
 	manager.SetParamsProvider(runtimeparams.FromSnapshot(chainParams))
 	manager.SetBinaryVersion(cfg.BinaryLogVersion)
 	manager.SetVideos(videos)
+	manager.SetVideoSteps(videoRunner)
 	if err := manager.SetHeightSyncFromEnv(ctx, chainRuntime.client, mlClient.NodeManagerClient()); err != nil {
 		return nil, fmt.Errorf("height sync oracle: %w", err)
 	}

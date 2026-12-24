@@ -226,7 +226,8 @@ func connectAdmissionPath(escrowID, procedure string) string {
 		return "/sessions/" + escrowID + "/gossip/nonce"
 	case rpcpbconnect.GossipServiceTxsProcedure:
 		return "/sessions/" + escrowID + "/gossip/txs"
-	case rpcpbconnect.PayloadServiceGetPayloadProcedure:
+	case rpcpbconnect.PayloadServiceGetPayloadProcedure,
+		rpcpbconnect.PayloadServiceOpenVideoProcedure:
 		return "/sessions/" + escrowID + "/payloads"
 	default:
 		return procedure
