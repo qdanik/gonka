@@ -113,6 +113,8 @@ The host calls the video API of [vLLM-Omni](https://docs.vllm.ai/projects/vllm-o
 
 The node stays locked for the whole generation, so the node manager's lock must not expire sooner than a video takes. It expires after `NODE_MANAGER_LOCK_TTL_SECONDS`, 1200 by default, while a video may take 31 minutes at the default execution timeout. Set it to at least that timeout, 1920 seconds by default, where a node serves a video model.
 
+The ML node's own proxy gives up on an engine that sends nothing for `MLNODE_PROXY_READ_TIMEOUT_SEC` seconds, 900 by default. Set it to 1920 as well where a node serves a video model. `docker-compose.mlnode.yml` in `deploy/join` passes it on.
+
 ## What nobody checks
 
 A validator reads the video's record, which spends no [validation credit](./validation-credits.md), and votes invalid when the finish claims other tokens than the video costs, claims any for a video that was not made, or stored something that is no video record. It casts no vote on the video itself: a host can return any file and be paid, and the owner sees that only by looking at it. Send videos to hosts you have a reason to trust.

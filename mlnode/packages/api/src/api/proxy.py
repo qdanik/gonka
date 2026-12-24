@@ -14,6 +14,8 @@ from common.logger import create_logger
 logger = create_logger(__name__)
 
 VLLM_HOST = "127.0.0.1"
+# How long the backend may send nothing. A video is one silent call until it is done.
+READ_TIMEOUT_SEC = float(os.getenv("MLNODE_PROXY_READ_TIMEOUT_SEC") or 900)
 
 LIMITS = httpx.Limits(
     max_connections=20_000,
@@ -94,7 +96,7 @@ async def _proxy_request_to_backend(request: Request, backend_path: str) -> Resp
             params=request.query_params,
             headers=headers,
             content=request.stream(),
-            timeout=httpx.Timeout(None, read=900),
+            timeout=httpx.Timeout(None, read=READ_TIMEOUT_SEC),
         )
         upstream = await context_manager.__aenter__()
     except Exception as exc:
