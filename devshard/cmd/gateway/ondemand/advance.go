@@ -34,11 +34,11 @@ func findRecord(session Session, nonce uint64) (record types.InferenceRecord, se
 }
 
 func verdictDeadline(record types.InferenceRecord, config types.SessionConfig, now time.Time) time.Time {
-	confirmedAt := now
-	if record.ConfirmedAt > 0 {
-		confirmedAt = time.Unix(max(record.ConfirmedAt, record.StartedAt), 0)
+	countedFrom := now
+	if record.ConfirmedAt > 0 && !record.ClaimsVideo() {
+		countedFrom = time.Unix(max(record.ConfirmedAt, record.StartedAt), 0)
 	}
-	return confirmedAt.Add(time.Duration(config.ExecutionTimeout+int64(config.InferenceSealGraceSeconds)) * time.Second)
+	return countedFrom.Add(time.Duration(config.ExecutionTimeout+int64(config.InferenceSealGraceSeconds)) * time.Second)
 }
 
 func slotIndex(group []types.SlotAssignment, slot uint32) int {
@@ -217,8 +217,7 @@ func nextHost(group []types.SlotAssignment, executor string, record types.Infere
 }
 
 func verdictWaitFor(record types.InferenceRecord) time.Duration {
-	isVideo := record.InputTokens == 0 && record.OutputTokens > 0
-	if isVideo {
+	if record.ClaimsVideo() {
 		return videoVerdictWait
 	}
 	return verdictWait

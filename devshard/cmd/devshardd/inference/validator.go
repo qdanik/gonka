@@ -8,7 +8,6 @@ import (
 	"context"
 	devshardpkg "devshard"
 	"devshard/bridge"
-	"devshard/cmd/devshardd/video"
 	"devshard/logging"
 	"devshard/observability"
 	"devshard/signing"
@@ -153,7 +152,7 @@ func (v *Validator) Validate(ctx context.Context, req devshardpkg.ValidateReques
 		return nil, fmt.Errorf("%w: the answer is an error that claims no tokens", devshardpkg.ErrValidationSkipped)
 	}
 
-	if video.IsRequest(promptPayload) {
+	if devshardpkg.IsVideoRequest(promptPayload) {
 		checkCtx, cancel := context.WithDeadline(ctx, startedAt.Add(videoCheckTime))
 		defer cancel()
 		return v.validateVideo(checkCtx, req, inferenceID, promptPayload, responsePayload)

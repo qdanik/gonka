@@ -173,6 +173,13 @@ func TestDecideOnDemandValidation(t *testing.T) {
 		{"second before the deadline", func(f *onDemandFacts) { f.window.StateClock = deadline - 1 }, OnDemandAnswerTaken},
 		{"at the deadline", func(f *onDemandFacts) { f.window.StateClock = deadline }, OnDemandAnswerTaken},
 		{"second after the deadline", func(f *onDemandFacts) { f.window.StateClock = deadline + 1 }, OnDemandAnswerTooLate},
+		{"video long after the deadline", func(f *onDemandFacts) {
+			f.record.OutputTokens, f.window.StateClock = 40, deadline*2
+		}, OnDemandAnswerTaken},
+		{"video while finalizing", func(f *onDemandFacts) {
+			f.record.OutputTokens, f.window.Phase = 40, types.PhaseFinalizing
+		}, OnDemandAnswerTooLate},
+		{"failed video after the deadline", func(f *onDemandFacts) { f.window.StateClock = deadline + 1 }, OnDemandAnswerTooLate},
 		{"confirmed before its start, at the deadline", func(f *onDemandFacts) {
 			f.record.StartedAt, f.record.ConfirmedAt, f.window.StateClock = confirmedAt, 1, deadline
 		}, OnDemandAnswerTaken},

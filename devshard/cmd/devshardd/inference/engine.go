@@ -118,7 +118,7 @@ func (e *Engine) Execute(ctx context.Context, req devshard.ExecuteRequest) (*dev
 		return nil, observability.Classify(observability.ReasonCanonicalizePromptErr, observability.WhereRuntimeExecute, fmt.Errorf("canonicalize prompt: %w", err))
 	}
 	req.Prompt = canonicalPrompt
-	if e.videos != nil && video.IsRequest(req.Prompt) {
+	if e.videos != nil && devshard.IsVideoRequest(req.Prompt) {
 		// A client polls for its video, so a nonce sent again settles one that a restart interrupted.
 		readFirst := req
 		if req.Recovery == devshard.RecoveryStoredOnly {

@@ -109,12 +109,12 @@ type onDemandWindow struct {
 	MaxActiveNonce uint64
 }
 
-// open reports whether a validation of record may start. It leaves half of the seal grace and some nonces for the validation and the vote. The time counts from the start when the confirmation is dated before it.
+// open reports whether a validation of record may start. It leaves half of the seal grace and some nonces for the validation and the vote. The time counts from the start when the confirmation is dated before it. A finished video stays live until the settlement, so it has no deadline.
 func (w onDemandWindow) open(record *types.InferenceRecord) bool {
 	deadline := max(record.ConfirmedAt, record.StartedAt) + w.Config.ExecutionTimeout + int64(w.Config.InferenceSealGraceSeconds)/onDemandStartGraceDivisor
 	return w.Phase == types.PhaseActive &&
 		w.LatestNonce+onDemandNonceMargin <= w.MaxActiveNonce &&
-		w.StateClock <= deadline
+		(record.ClaimsVideo() || w.StateClock <= deadline)
 }
 
 // onDemandAllowance is how many of executor's answers validator may validate on demand after finished of them. The allowances of all other addresses add up to onDemandStart + finished/onDemandShareDivisor.
