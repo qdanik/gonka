@@ -49,6 +49,7 @@ services:
       # Video generation: devshard/docs/video-generation.md
       - DEVSHARD_MAX_RUNNING_VIDEOS=${DEVSHARD_MAX_RUNNING_VIDEOS:-}
       - DEVSHARD_VIDEO_RETENTION=${DEVSHARD_VIDEO_RETENTION:-}
+      - DEVSHARD_VIDEO_GENERATION_TIMEOUT=${DEVSHARD_VIDEO_GENERATION_TIMEOUT:-}
       # Where the ML nodes reach this container, to check other hosts' videos. Empty: it checks none.
       - DEVSHARD_ML_CALLBACK_URL=${DEVSHARD_ML_CALLBACK_URL:-}
       - DEVSHARD_OTEL_ENABLED=${DEVSHARD_OTEL_ENABLED:-false}

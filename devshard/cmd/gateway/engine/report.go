@@ -242,7 +242,6 @@ func (c *raceCoordinator) raceFacts() RaceOutcome {
 	refused := departed && c.drain.replyRefused()
 	return RaceOutcome{
 		RequestID:            c.request.RequestID,
-		APIKeyID:             c.request.APIKeyID,
 		EscrowID:             c.escrowID,
 		Model:                c.request.Model,
 		InputTokens:          c.request.InputTokens,

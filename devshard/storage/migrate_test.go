@@ -345,6 +345,29 @@ func TestMigrateLegacy_RetryAfterFullCopyBeforeRename(t *testing.T) {
 	require.True(t, os.IsNotExist(err), "retry should move legacy file after verifying copied data")
 }
 
+// Test flow:
+//  1. Migrate a file into a store that another replica of the host has already filled with the same diff at another time.
+//  2. Assert it succeeds and the time of the first replica stays.
+func TestMigrateLegacy_AcceptsADiffAnotherReplicaStoredAtAnotherTime(t *testing.T) {
+	legacyPath := writeLegacyDB(t, []legacyTestSession{
+		{escrowID: "shared", version: types.DevshardStateRootAndProtocolVersion, status: "active", balance: 1, latestNonce: 1},
+	})
+	dest := NewMemory()
+	params := paramsForEpoch("shared", 7)
+	params.Version = types.DevshardStateRootAndProtocolVersion
+	require.NoError(t, dest.CreateSession(params))
+	const otherTime = 500
+	require.NoError(t, dest.AppendDiff("shared", types.DiffRecord{Diff: types.Diff{Nonce: 1}, StateHash: []byte{1}, CreatedAt: otherTime}))
+
+	n, err := MigrateLegacySQLite(legacyPath, dest, func(string) (uint64, error) { return 7, nil })
+
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+	diffs, err := dest.GetDiffs("shared", 1, 1)
+	require.NoError(t, err)
+	require.EqualValues(t, otherTime, diffs[0].CreatedAt)
+}
+
 func TestMigrateLegacy_DetectsConflictingCopiedDiff(t *testing.T) {
 	legacyPath := writeLegacyDB(t, []legacyTestSession{
 		{escrowID: "conflict", version: types.DevshardStateRootAndProtocolVersion, status: "active", balance: 1, latestNonce: 1},

@@ -147,14 +147,10 @@ var migrations = []string{
 		created_at TEXT NOT NULL,
 		deadline TEXT NOT NULL
 	);`,
-	`ALTER TABLE request_accounting ADD COLUMN api_key_id TEXT NOT NULL DEFAULT ''`,
-	`CREATE INDEX IF NOT EXISTS request_accounting_client ON request_accounting (escrow_id, api_key_id);
-	CREATE TABLE IF NOT EXISTS requested_checks (
+	`CREATE TABLE IF NOT EXISTS on_demand_validations (
 		escrow_id TEXT NOT NULL,
 		nonce INTEGER NOT NULL,
 		executor TEXT NOT NULL,
-		api_key_id TEXT NOT NULL,
-		asked_by TEXT NOT NULL,
 		state TEXT NOT NULL,
 		reason TEXT NOT NULL,
 		host TEXT NOT NULL,
@@ -165,7 +161,6 @@ var migrations = []string{
 		votes_invalid INTEGER NOT NULL,
 		vote_threshold INTEGER NOT NULL,
 		requests INTEGER NOT NULL,
-		client_requests INTEGER NOT NULL,
 		final INTEGER NOT NULL,
 		requested_at TEXT NOT NULL,
 		deadline TEXT NOT NULL,

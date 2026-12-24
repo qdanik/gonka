@@ -12,7 +12,7 @@ import (
 // openVideoReadMaxBytes bounds one piece of a video's opening. The other host sends at most 1 MiB in each.
 const openVideoReadMaxBytes = 2 << 20
 
-// OpenVideo asks the peer to open one step of its video and passes the message to write in pieces, which are not kept. Only a nil error means that the message is whole. It never repeats the call: the caller knows whether write got anything.
+// OpenVideo asks the peer to open one step of its video and passes the message to write in pieces, which are not kept. Only a nil error means that the message is whole; ErrPeerPayloadUnanswered means that the peer gave no session. It never repeats the call: the caller knows whether write got anything.
 func (c *RPCClient) OpenVideo(ctx context.Context, req *rpcpb.OpenVideoRequest, write func(piece []byte) error) error {
 	if !c.Uses(EndpointPayload) {
 		return errors.New("open video: rpc endpoint not opted in")
@@ -20,6 +20,9 @@ func (c *RPCClient) OpenVideo(ctx context.Context, req *rpcpb.OpenVideoRequest, 
 	readyCtx, cancelReady := context.WithTimeout(ctx, chatReadyTimeout)
 	defer cancelReady()
 	if err := c.WaitReady(readyCtx); err != nil {
+		if readyCtx.Err() != nil && ctx.Err() == nil {
+			return fmt.Errorf("open video: %w", ErrPeerPayloadUnanswered)
+		}
 		return fmt.Errorf("open video: %w", err)
 	}
 	isGRPC := c.grpcOn()

@@ -65,7 +65,6 @@ type Values struct {
 	CaptureSampleRate *float64
 	CaptureMaxBytes   *int64
 
-	RequestedChecksEnabled       *bool
 	HeightSyncEnabled            *bool
 	HeightSyncRequireSeed        *bool
 	HeightSyncChainOracle        *bool
@@ -319,7 +318,6 @@ func Load() (Values, error) {
 	readStrictInt("GATEWAY_TIMEOUT_SWEEP_BUDGET_PER_TICK", &values.TimeoutSweepBudgetPerTick)
 	readStrictInt("GATEWAY_TIMEOUT_SWEEP_GRACE_SECONDS", &values.TimeoutSweepGraceSeconds)
 
-	readStrictBool("GATEWAY_REQUESTED_CHECKS_ENABLED", &values.RequestedChecksEnabled)
 	readStrictBool("GATEWAY_HEIGHT_SYNC_ENABLED", &values.HeightSyncEnabled)
 	if raw := strings.ToLower(lookup("DEVSHARD_REQUIRE_HEIGHT_SEED")); raw != "" {
 		requireSeed := !slices.Contains([]string{"0", "false", "off", "no"}, raw)

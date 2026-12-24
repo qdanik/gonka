@@ -244,7 +244,7 @@ type Deps struct {
 	RequestIDs              func() string
 	StopTokenVocabulary     func(model string) int
 	PromptTokens            PromptTokens
-	Checks                  RequestedChecks
+	OnDemand                OnDemandValidations
 }
 
 type Server struct {
@@ -256,7 +256,7 @@ type Server struct {
 	snapshots    SnapshotSource
 	control      ControlStore
 	accounting   RequestLedger
-	checks       RequestedChecks
+	onDemand     OnDemandValidations
 	operations   Operations
 	suspicious   SuspiciousHosts
 	modelFilters ModelFilters
@@ -338,7 +338,7 @@ func New(deps Deps) (*Server, error) {
 		snapshots:    deps.Snapshots,
 		control:      deps.Control,
 		accounting:   deps.Accounting,
-		checks:       deps.Checks,
+		onDemand:     deps.OnDemand,
 		operations:   deps.Operations,
 		suspicious:   deps.Suspicious,
 		modelFilters: deps.ModelFilters,

@@ -379,15 +379,15 @@ func (h *SessionHandler) VerifyErrorMiss(ctx context.Context, req *connect.Reque
 	return connect.NewResponse(transport.VerifyErrorMissResponseToProto(resp)), nil
 }
 
-func (h *SessionHandler) RequestCheck(ctx context.Context, req *connect.Request[rpcpb.SignedEnvelope]) (*connect.Response[rpcpb.RequestCheckResponse], error) {
+func (h *SessionHandler) RequestValidation(ctx context.Context, req *connect.Request[rpcpb.SignedEnvelope]) (*connect.Response[rpcpb.RequestValidationResponse], error) {
 	if req == nil || req.Msg == nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("nil request"))
 	}
-	_, srv, payload, err := h.openSignedOwner(ctx, req.Msg, "rpc_request_check")
+	_, srv, payload, err := h.openSignedOwner(ctx, req.Msg, "rpc_request_validation")
 	if err != nil {
 		return nil, err
 	}
-	var inner rpcpb.RequestCheckRequest
+	var inner rpcpb.RequestValidationRequest
 	if err := unmarshalPayload(payload, &inner); err != nil {
 		return nil, err
 	}
@@ -399,15 +399,15 @@ func (h *SessionHandler) RequestCheck(ctx context.Context, req *connect.Request[
 		}
 		diffs = append(diffs, diff)
 	}
-	type checkCore interface {
-		ServeRequestCheck(inferenceID uint64, diffs []types.Diff) host.CheckAnswer
+	type onDemandCore interface {
+		ServeRequestValidation(inferenceID uint64, diffs []types.Diff) host.OnDemandAnswer
 	}
-	core, ok := srv.(checkCore)
+	core, ok := srv.(onDemandCore)
 	if !ok {
 		return nil, unimplementedCore()
 	}
-	answer := core.ServeRequestCheck(inner.GetInferenceId(), diffs)
-	return connect.NewResponse(&rpcpb.RequestCheckResponse{Answer: rpcpb.CheckAnswer(answer)}), nil
+	answer := core.ServeRequestValidation(inner.GetInferenceId(), diffs)
+	return connect.NewResponse(&rpcpb.RequestValidationResponse{Answer: rpcpb.OnDemandAnswer(answer)}), nil
 }
 
 func (h *SessionHandler) ChallengeReceipt(ctx context.Context, req *connect.Request[rpcpb.SignedEnvelope]) (*connect.Response[rpcpb.ChallengeReceiptResponse], error) {

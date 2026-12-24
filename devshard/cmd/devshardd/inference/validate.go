@@ -356,7 +356,7 @@ func fetchPastRefusedDoor(ctx context.Context, br bridge.MainnetBridge, rpc *tra
 			if !escrowOpen(br, escrowID) {
 				return resp, err
 			}
-			return nil, tagExecutorPayloadFault(fmt.Errorf("executor refused attach on open escrow %s: %w", escrowID, err))
+			return nil, tagExecutorUnavailable(fmt.Errorf("executor refused attach on open escrow %s: %w", escrowID, err))
 		}
 		rpc.ReviveDoor()
 		timer := time.NewTimer(min(doorRefusalRetryGap, wait))
@@ -397,7 +397,7 @@ func fetchSignedPayloads(
 		// the payload fetch got no response. A session this process already
 		// closed returns before that budget and stays untagged.
 		if payloadAttachTimedOut(ctx, waitCtx) {
-			return nil, tagExecutorPayloadFault(err)
+			return nil, tagExecutorUnavailable(err)
 		}
 		return nil, err
 	}
@@ -418,7 +418,7 @@ func fetchSignedPayloads(
 		// silent executor above, it has until the header budget runs out,
 		// counted from the start of the fetch.
 		if !time.Now().Before(deadline) {
-			return nil, tagExecutorPayloadFault(err)
+			return nil, tagExecutorUnavailable(err)
 		}
 		readyCtx, cancelReady := context.WithDeadline(ctx, deadline)
 		werr := rpc.WaitReady(readyCtx)
@@ -426,7 +426,7 @@ func fetchSignedPayloads(
 		cancelReady()
 		if werr != nil {
 			if timedOut {
-				return nil, tagExecutorPayloadFault(err)
+				return nil, tagExecutorUnavailable(err)
 			}
 			return nil, err
 		}

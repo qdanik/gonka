@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"time"
 
 	"github.com/labstack/echo/v4"
 )
@@ -29,6 +30,12 @@ var errStepTooLarge = errors.New("the ML node's message is longer than 512 MiB")
 type stepRequest struct {
 	Randomness string `json:"randomness"`
 	Answer     string `json:"answer,omitempty"`
+}
+
+// MadeAt returns when the ML node finished a video, and the zero time for one that was never made. ErrNotFound means that the host keeps nothing about it.
+func (r *Runner) MadeAt(escrowID string, nonce uint64) (time.Time, error) {
+	stored, err := r.library.load(videoKey{escrowID, nonce})
+	return stored.MadeAt, err
 }
 
 // OpenStep passes on the ML node's message about the step randomness picks, or its closed fingerprints when answerHash is set, in pieces that are not kept. Any error means that the message is not whole; ErrNotFound means that the video is gone.

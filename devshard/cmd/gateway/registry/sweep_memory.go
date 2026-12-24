@@ -65,7 +65,7 @@ func (s *timeoutSweep) begin(due []uint64, window int) {
 	s.records = kept
 }
 
-func (s *timeoutSweep) choose(due []uint64, budget int, honourBackoff bool, voteable func(nonce uint64) bool) (votes, unvoteable []uint64) {
+func (s *timeoutSweep) choose(due []uint64, budget int, honourBackoff bool, voteable, isBeingMade func(nonce uint64) bool) (votes, unvoteable []uint64) {
 	var retries []uint64
 	for _, nonce := range due {
 		record, known := s.records[nonce]
@@ -73,6 +73,9 @@ func (s *timeoutSweep) choose(due []uint64, budget int, honourBackoff bool, vote
 		case !known && !voteable(nonce):
 			s.records[nonce] = sweepRecord{unvoteable: true}
 			unvoteable = append(unvoteable, nonce)
+		case isBeingMade(nonce):
+			// The record widens the next scan, so videos cannot hide other overdue nonces from it.
+			s.records[nonce] = sweepRecord{unvoteable: record.unvoteable}
 		case !known:
 			votes = append(votes, nonce)
 		case !record.unvoteable && (!honourBackoff || record.retryTick <= s.tick):
@@ -101,14 +104,14 @@ func backoffFor(failures int) uint64 {
 	return 1 << (failures - 1)
 }
 
-func (h sessionHandle) sweepDue(ctx context.Context, grace time.Duration, budget int, honourBackoff bool) SweepReport {
+func (h sessionHandle) sweepDue(ctx context.Context, grace time.Duration, budget int, honourBackoff bool, isBeingMade func(nonce uint64) bool) SweepReport {
 	window := h.sweep.scanSize(budget)
 	due := h.machine.StartedInferencesPastDeadline(time.Now(), user.TimeoutBuffer, grace, firstRaceNonce, window)
 	h.sweep.begin(due, window)
 	snapshot := h.machine.SnapshotStateNoInferences()
 	votes, unvoteable := h.sweep.choose(due, budget, honourBackoff, func(nonce uint64) bool {
 		return quorum.Voteable(snapshot.Group, h.machine.VoteThreshold(), nonce)
-	})
+	}, isBeingMade)
 	report := SweepReport{Due: len(votes)}
 	for _, nonce := range unvoteable {
 		report.Votes = append(report.Votes, SweptVote{Nonce: nonce, Unvoteable: true})

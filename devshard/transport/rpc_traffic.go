@@ -67,7 +67,7 @@ var knownRPCStatEndpoints = func() map[string]struct{} {
 		rpcpbconnect.SessionServiceVerifyTimeoutProcedure,
 		rpcpbconnect.SessionServiceVerifyErrorMissProcedure,
 		rpcpbconnect.SessionServiceChallengeReceiptProcedure,
-		rpcpbconnect.SessionServiceRequestCheckProcedure,
+		rpcpbconnect.SessionServiceRequestValidationProcedure,
 		rpcpbconnect.SessionServiceGetDiffsProcedure,
 		rpcpbconnect.SessionServiceGetMempoolProcedure,
 		rpcpbconnect.SessionServiceGetStateProcedure,

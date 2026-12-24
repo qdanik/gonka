@@ -16,4 +16,5 @@ const (
 	linkedMediaServedReason   = "linked_media_was_served"
 	falseVideoClaimReason     = "false_video_claim"
 	falseVideoReason          = "video_check_failed"
+	videoNotOpenedReason      = "video_not_opened"
 )

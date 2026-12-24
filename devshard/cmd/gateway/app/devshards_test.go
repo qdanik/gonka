@@ -150,6 +150,8 @@ func (rows rowLister) ListDevshards(context.Context) ([]store.DevshardRecord, er
 	return rows, nil
 }
 
+func (rows rowLister) VideoNonces(context.Context, string) ([]uint64, error) { return nil, nil }
+
 func (rows rowLister) Devshard(_ context.Context, escrowID string) (store.DevshardRecord, bool, error) {
 	for _, row := range rows {
 		if row.EscrowID == escrowID {

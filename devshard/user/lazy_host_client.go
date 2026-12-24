@@ -115,17 +115,17 @@ func (c *lazyHostClient) VerifyErrorMiss(ctx context.Context, inferenceID uint64
 	return tv.VerifyErrorMiss(ctx, inferenceID, diffs, artifacts)
 }
 
-func (c *lazyHostClient) RequestCheck(ctx context.Context, inferenceID uint64, diffs []types.Diff) (host.CheckAnswer, error) {
+func (c *lazyHostClient) RequestValidation(ctx context.Context, inferenceID uint64, diffs []types.Diff) (host.OnDemandAnswer, error) {
 	hc, done, err := c.client(ctx)
 	if err != nil {
-		return host.CheckAnswerUnspecified, err
+		return host.OnDemandAnswerUnspecified, err
 	}
 	defer done()
-	r, ok := hc.(CheckRequester)
+	r, ok := hc.(ValidationRequester)
 	if !ok {
-		return host.CheckAnswerUnspecified, fmt.Errorf("%T does not request checks", hc)
+		return host.OnDemandAnswerUnspecified, fmt.Errorf("%T cannot ask for an on-demand validation", hc)
 	}
-	return r.RequestCheck(ctx, inferenceID, diffs)
+	return r.RequestValidation(ctx, inferenceID, diffs)
 }
 
 func (c *lazyHostClient) SeedHeightSync(ctx context.Context) (bool, error) {

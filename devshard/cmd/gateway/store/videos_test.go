@@ -83,3 +83,23 @@ func TestVideosAreForgottenByAgeAndByName(t *testing.T) {
 		t.Errorf("DeleteVideo() = %v, left %v", err, remaining())
 	}
 }
+
+// Test flow:
+//  1. Save a finished and an unfinished video of one escrow, and a video of another.
+//  2. Assert the first escrow lists its two nonces, and an escrow without videos lists none.
+func TestAnEscrowListsTheNoncesOfItsVideos(t *testing.T) {
+	opened := openedStore(t, t.TempDir())
+	now := time.Unix(1_700_000_000, 0).UTC()
+	finished, unfinished, foreign := videoRecord("video-1", now), videoRecord("video-2", now), videoRecord("video-3", now)
+	finished.Status, unfinished.Nonce, foreign.EscrowID = VideoFailed, 43, "8"
+	for _, video := range []VideoRecord{finished, unfinished, foreign} {
+		if err := opened.SaveVideo(t.Context(), video); err != nil {
+			t.Fatalf("SaveVideo() = %v", err)
+		}
+	}
+	for escrowID, want := range map[string][]uint64{"7": {42, 43}, "9": nil} {
+		if nonces, err := opened.VideoNonces(t.Context(), escrowID); err != nil || !slices.Equal(nonces, want) {
+			t.Errorf("VideoNonces(%q) = %v, %v; want %v", escrowID, nonces, err, want)
+		}
+	}
+}

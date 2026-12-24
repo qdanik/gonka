@@ -105,9 +105,9 @@ In `race`, the second `X-Devshard-ID` write is the authoritative one for a reply
 
 `HTTPServer` gives every request a context derived from one it returns the cancel of (`BaseContext`), and `Shutdown` alone never calls it, so a request that ends within the shutdown's graceful share is never cut. Nothing else ends an SSE stream: the shutdown calls the cancel only once that share has passed with requests still open, so a stream that would never end cannot hold the shutdown for the whole grace period ([`docs/operations.md`](../docs/operations.md), "Shutdown"); a race whose client is cancelled this way detaches and drains like any other client departure.
 
-## Requested checks
+## On-demand validation
 
-`requested_checks.go` has the client's and the operator's call; both end in the same `checks.Service`. The routes are registered only when the service exists, so with the switch off the paths are as unknown as any other. A client names its request id, and the stored request row turns it into the escrow and the nonce of the attempt that was served: a losing attempt has no id a client could name. `api_key_id` in that row is the owner. A video has no such row, so `/v1/videos/{id}/check` reads the video's own record, whose `caller` is the owner; the admin key checks another client's video through the operator's call. Everything the caller may not check gets one reply, `no such answer`, so the status does not tell whether another client's request exists. The routes are described in [`docs/operations.md`](../docs/operations.md), "Requested checks".
+`on_demand_validation.go` has the operator's call, described in [`docs/operations.md`](../docs/operations.md), "On-demand validation".
 
 ## The request row carries two kinds of token count
 

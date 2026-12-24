@@ -72,7 +72,10 @@ func (s *Service) make(sent sentVideo) {
 		s.finish(sent.video, endingOf(state), isTaken)
 		return
 	}
-	s.follow(sent.video, func(HostState) (ending, bool) {
+	s.follow(sent.video, func(state HostState) (ending, bool) {
+		if sent.session.Phase() == types.PhaseSettlement {
+			return lastWord(state)
+		}
 		answered, _, _ := s.exchange(sent)
 		return endingOf(answered), answered.isOver()
 	})
@@ -89,12 +92,14 @@ func (s *Service) followUnprompted(video store.VideoRecord) {
 	if _, release, held := s.deps.Escrows.HoldForVote(video.EscrowID); held {
 		defer release()
 	}
-	s.follow(video, func(state HostState) (ending, bool) {
-		if state.isOver() {
-			return endingOf(state), true
-		}
-		return ending{status: store.VideoFailed, failure: store.VideoFailureInterrupted}, true
-	})
+	s.follow(video, lastWord)
+}
+
+func lastWord(state HostState) (ending, bool) {
+	if state.isOver() {
+		return endingOf(state), true
+	}
+	return ending{status: store.VideoFailed, failure: store.VideoFailureInterrupted}, true
 }
 
 func (s *Service) follow(video store.VideoRecord, collect func(HostState) (ending, bool)) {
@@ -107,7 +112,7 @@ func (s *Service) follow(video store.VideoRecord, collect func(HostState) (endin
 		}
 		switch {
 		case hasAnswered && state.isRunning():
-			video = s.progressed(video, state)
+			video = s.progressed(s.extendDeadline(video), state)
 		case hasAnswered:
 			if end, isOver := collect(state); isOver {
 				s.finish(video, end, true)
@@ -122,6 +127,13 @@ func (s *Service) follow(video store.VideoRecord, collect func(HostState) (endin
 			return
 		}
 	}
+}
+
+func (s *Service) extendDeadline(video store.VideoRecord) store.VideoRecord {
+	if due := s.deps.Now().Add(videoHostSilence); due.After(video.Deadline) {
+		video.Deadline = due
+	}
+	return video
 }
 
 func (s *Service) waitForNextPoll() bool {

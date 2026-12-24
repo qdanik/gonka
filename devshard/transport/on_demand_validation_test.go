@@ -34,11 +34,11 @@ func (l ownerServerLookup) SessionForOwner(_, addr string) (rpcserver.SessionCor
 	if l.foreign {
 		addr = devtest.MustGenerateKey(l.t).Address()
 	}
-	srv, _ := newCheckServer(l.t, addr)
+	srv, _ := newOnDemandServer(l.t, addr)
 	return srv, nil
 }
 
-func newCheckServer(t *testing.T, owner string, opts ...host.HostOption) (*transport.Server, *host.Host) {
+func newOnDemandServer(t *testing.T, owner string, opts ...host.HostOption) (*transport.Server, *host.Host) {
 	t.Helper()
 	signer := devtest.MustGenerateKey(t)
 	group := devtest.MakeGroup([]*signing.Secp256k1Signer{signer})
@@ -53,31 +53,31 @@ func newCheckServer(t *testing.T, owner string, opts ...host.HostOption) (*trans
 // Test flow:
 //  1. Call a real host server through the Connect client as the escrow owner and expect the host's own answer.
 //  2. Call a host whose escrow belongs to somebody else and expect a refusal that is not "unknown call".
-func TestRPCClientRequestCheck_RealServer(t *testing.T) {
+func TestRPCClientRequestValidation_RealServer(t *testing.T) {
 	rpc := newLargeRPCClient(t, ownerServerLookup{t: t}, transport.EndpointState, transport.DefaultClientConfig())
 	t.Cleanup(rpc.Close)
-	answer, err := rpc.RequestCheck(context.Background(), 1, nil)
+	answer, err := rpc.RequestValidation(context.Background(), 1, nil)
 	require.NoError(t, err)
-	require.Equal(t, host.CheckAnswerNotFinished, answer)
+	require.Equal(t, host.OnDemandAnswerNotFinished, answer)
 
 	foreign := newLargeRPCClient(t, ownerServerLookup{t: t, foreign: true}, transport.EndpointState, transport.DefaultClientConfig())
 	t.Cleanup(foreign.Close)
-	_, err = foreign.RequestCheck(context.Background(), 1, nil)
+	_, err = foreign.RequestValidation(context.Background(), 1, nil)
 	require.Equal(t, connect.CodePermissionDenied, connect.CodeOf(err))
-	require.NotErrorIs(t, err, transport.ErrRequestCheckUnsupported)
+	require.NotErrorIs(t, err, transport.ErrRequestValidationUnsupported)
 }
 
 // Test flow:
 //  1. Serve a host that does not know the procedure, as a build before this call does.
-//  2. Expect the client to return ErrRequestCheckUnsupported and no answer.
-func TestRPCClientRequestCheck_UnknownCall(t *testing.T) {
+//  2. Expect the client to return ErrRequestValidationUnsupported and no answer.
+func TestRPCClientRequestValidation_UnknownCall(t *testing.T) {
 	hostAddr := devtest.MustGenerateKey(t).Address()
 	peer := devtest.MustGenerateKey(t)
 	auth := rpcserver.NewPeerAuthHandler(signing.NewSecp256k1Verifier(), hostAddr, rpcserver.PeerAuthConfig{})
 	t.Cleanup(auth.Close)
 	mux := rpcserver.NewMux(auth, rpcserver.NewSessionHandler(ownerServerLookup{t: t}))
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == rpcpbconnect.SessionServiceRequestCheckProcedure {
+		if r.URL.Path == rpcpbconnect.SessionServiceRequestValidationProcedure {
 			r.URL.Path += "Unknown"
 		}
 		mux.ServeHTTP(w, r.WithContext(rpcserver.WithEscrowID(r.Context(), "escrow-1")))
@@ -89,32 +89,32 @@ func TestRPCClientRequestCheck_UnknownCall(t *testing.T) {
 	rpc := transport.NewRPCClient(transport.NewHTTPClient(srv.URL, "escrow-1", peer), pc, transport.AllRPCEndpoints())
 	t.Cleanup(rpc.Close)
 
-	answer, err := rpc.RequestCheck(context.Background(), 1, nil)
-	require.ErrorIs(t, err, transport.ErrRequestCheckUnsupported)
-	require.Equal(t, host.CheckAnswerUnspecified, answer)
+	answer, err := rpc.RequestValidation(context.Background(), 1, nil)
+	require.ErrorIs(t, err, transport.ErrRequestValidationUnsupported)
+	require.Equal(t, host.OnDemandAnswerUnspecified, answer)
 }
 
 // Test flow:
 //  1. Send catch-up diffs to a host that takes requests and expect it to apply them before it answers.
 //  2. Send the same to a host with requests disabled and expect "unavailable" and no applied diff.
-func TestServeRequestCheck_CatchUp(t *testing.T) {
+func TestServeRequestValidation_CatchUp(t *testing.T) {
 	user := devtest.MustGenerateKey(t)
 	diffs := []types.Diff{devtest.SignDiff(t, user, "escrow-1", 1, []*types.DevshardTx{devtest.StartTx(1)})}
 
-	srv, h := newCheckServer(t, user.Address())
-	require.Equal(t, host.CheckAnswerNotFinished, srv.ServeRequestCheck(1, diffs))
+	srv, h := newOnDemandServer(t, user.Address())
+	require.Equal(t, host.OnDemandAnswerNotFinished, srv.ServeRequestValidation(1, diffs))
 	require.EqualValues(t, 1, h.LatestNonce())
 
-	srv, h = newCheckServer(t, user.Address(), host.WithAvailabilityProvider(devshard.NewAvailabilityTracker(false, 100, 7)))
-	require.Equal(t, host.CheckAnswerUnavailable, srv.ServeRequestCheck(1, diffs))
+	srv, h = newOnDemandServer(t, user.Address(), host.WithAvailabilityProvider(devshard.NewAvailabilityTracker(false, 100, 7)))
+	require.Equal(t, host.OnDemandAnswerUnavailable, srv.ServeRequestValidation(1, diffs))
 	require.Zero(t, h.LatestNonce())
 }
 
 // Test flow:
 //  1. Walk every value of the wire enum.
 //  2. Expect the host constant with the same number to carry the same name.
-func TestCheckAnswerMatchesTheWire(t *testing.T) {
-	for value, name := range rpcpb.CheckAnswer_name {
-		require.Equal(t, strings.ToLower(strings.TrimPrefix(name, "CHECK_ANSWER_")), host.CheckAnswer(value).String())
+func TestOnDemandAnswerMatchesTheWire(t *testing.T) {
+	for value, name := range rpcpb.OnDemandAnswer_name {
+		require.Equal(t, strings.ToLower(strings.TrimPrefix(name, "ON_DEMAND_ANSWER_")), host.OnDemandAnswer(value).String())
 	}
 }

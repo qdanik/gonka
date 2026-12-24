@@ -475,10 +475,10 @@ type harness struct {
 
 func newHarness(t *testing.T, tune ...func(*config.Config)) *harness {
 	t.Helper()
-	return newHarnessWithChecks(t, nil, tune...)
+	return newHarnessWithOnDemand(t, nil, tune...)
 }
 
-func newHarnessWithChecks(t *testing.T, requested RequestedChecks, tune ...func(*config.Config)) *harness {
+func newHarnessWithOnDemand(t *testing.T, onDemand OnDemandValidations, tune ...func(*config.Config)) *harness {
 	t.Helper()
 	configuration := config.Defaults()
 	storageDir := t.TempDir()
@@ -534,7 +534,7 @@ func newHarnessWithChecks(t *testing.T, requested RequestedChecks, tune ...func(
 		HostWindows:  fakeHostWindows{hosts: live.hosts},
 		Telemetry:    live.telemetry,
 		Rejections:   live.rejections,
-		Checks:       requested,
+		OnDemand:     onDemand,
 		LimiterBook:  live.limiterBook,
 		CacheResults: live.cached,
 		Journal:      live.events,

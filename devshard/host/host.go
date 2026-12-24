@@ -166,6 +166,7 @@ type Host struct {
 	sortedSlots []uint32            // deterministic slot order for this host
 	executing   map[uint64]struct{} // inference IDs with in-flight execution
 	rebuilds    storedFinishRebuilds
+	videos      videoRuns
 	validating  map[uint64]struct{} // inference IDs with queued or in-flight validation
 	// validationCooldown is inference ID -> not-before. The zero time holds the
 	// inference until it leaves the validatable set; any other time expires.
@@ -207,9 +208,9 @@ type Host struct {
 	// the live record gone (sealed/drained). Not part of consensus.
 	finishObs map[uint64]inferenceFinishObs
 
-	requestedChecks map[string]*requestedCheckCount
-	// requestedChecksEnded holds, oldest first, the inferences whose requested check ended without a verdict.
-	requestedChecksEnded []uint64
+	onDemandCounts map[string]*onDemandCount
+	// onDemandUnjudged holds, oldest first, the inferences whose on-demand validation ended without a verdict.
+	onDemandUnjudged []uint64
 }
 
 // SnapshotInterval controls how often hosts persist full state snapshots.
@@ -303,10 +304,11 @@ func NewHost(
 		sortedSlots:        sortedSlots,
 		executing:          make(map[uint64]struct{}),
 		rebuilds:           newStoredFinishRebuilds(),
+		videos:             newVideoRuns(),
 		validating:         make(map[uint64]struct{}),
 		validationCooldown: make(map[uint64]time.Time),
 		finishObs:          make(map[uint64]inferenceFinishObs),
-		requestedChecks:    make(map[string]*requestedCheckCount),
+		onDemandCounts:     make(map[string]*onDemandCount),
 		ownSeed:            ownSeed,
 		peerSeen:           heightsync.NewPeerSeen(uint32(len(group)), 0),
 		heartbeatCfg:       heightsync.DefaultHeartbeatConfig(),
@@ -319,6 +321,7 @@ func NewHost(
 	h.repairResponder = heightsync.NewRepairResponderBudget(h.repairCfg, uint32(len(group)), h.heartbeatCfg.Interval)
 	h.closeReady = heightsync.NewCloseReady(h.PrimarySlot(), h.heartbeatCfg)
 	h.installOwedValidations()
+	h.endVideosAfterActiveLocked()
 	return h, nil
 }
 
@@ -1280,9 +1283,10 @@ func storedResponseEpochs(epochID uint64) []uint64 {
 // The detached context still carries a deadline. ReleaseExecution only runs when
 // RunExecution returns, so under a plain uncancellable context a wedged engine
 // would hold h.executing[id] for the process lifetime and permanently block this
-// inference; engine node-acquire loops also treat ctx as their only exit.
+// inference; engine node-acquire loops also treat ctx as their only exit. A
+// video has no deadline and ends with its session instead.
 func (h *Host) executeAsync(ctx context.Context, job *devshard.ExecuteRequest) {
-	execCtx, cancel := h.ExecutionContext(ctx)
+	execCtx, cancel := h.ExecutionContext(ctx, job)
 	go func() {
 		defer cancel()
 		_, _ = h.RunExecution(execCtx, job)
@@ -1291,8 +1295,12 @@ func (h *Host) executeAsync(ctx context.Context, job *devshard.ExecuteRequest) {
 
 // ExecutionContext detaches a signed execution from the request that started
 // it. Once the receipt is out the inference is owed: a client that leaves must
-// not stop the model run, the payload store, or the Finish.
-func (h *Host) ExecutionContext(ctx context.Context) (context.Context, context.CancelFunc) {
+// not stop the model run, the payload store, or the Finish. The caller must run
+// job next: RunExecution releases what this call records for a video.
+func (h *Host) ExecutionContext(ctx context.Context, job *devshard.ExecuteRequest) (context.Context, context.CancelFunc) {
+	if h.startVideoRun(job) {
+		return context.WithCancel(context.WithoutCancel(ctx))
+	}
 	return context.WithTimeout(context.WithoutCancel(ctx), h.executionBudget())
 }
 
@@ -1302,7 +1310,7 @@ func (h *Host) RunExecutionDetached(ctx context.Context, job *devshard.ExecuteRe
 	h.executeAsync(ctx, job)
 }
 
-// executionBudget is the wall clock a detached execution may use. Past
+// executionBudget is the wall clock a detached execution of a text may use. Past
 // ExecutionTimeout verifiers accept an execution timeout for the inference, so
 // work continuing beyond it can no longer be settled.
 func (h *Host) executionBudget() time.Duration {
@@ -1315,6 +1323,7 @@ func (h *Host) executionBudget() time.Duration {
 func (h *Host) ReleaseExecution(inferenceID uint64) {
 	h.mu.Lock()
 	delete(h.executing, inferenceID)
+	h.releaseVideoRunLocked(inferenceID)
 	h.mu.Unlock()
 }
 
@@ -1417,7 +1426,7 @@ type validationFlow string
 const (
 	validationFlowShouldValidate validationFlow = "should_validate"
 	validationFlowChallenged     validationFlow = "challenged"
-	validationFlowRequested      validationFlow = "requested"
+	validationFlowOnDemand       validationFlow = "on_demand"
 )
 
 // collectValidationJobs finds inferences this host still owes a validation for.
@@ -1653,8 +1662,8 @@ func (h *Host) validateAsync(ctx context.Context, job validateJob) {
 	defer func() {
 		h.mu.Lock()
 		delete(h.validating, job.inferenceID)
-		if job.flow == validationFlowRequested && !published {
-			h.rememberEndedCheckLocked(job.inferenceID)
+		if job.flow == validationFlowOnDemand && !published {
+			h.rememberUnjudgedLocked(job.inferenceID)
 		}
 		h.mu.Unlock()
 		h.validationLifecycleMu.RLock()
@@ -1706,9 +1715,10 @@ func (h *Host) validateAsync(ctx context.Context, job validateJob) {
 		EscrowID:        job.escrowID,
 		ExecutorAddress: job.executorAddress,
 		EpochID:         job.epochID,
-		Requested:       job.flow == validationFlowRequested,
+		OnDemand:        job.flow == validationFlowOnDemand,
 	})
 	if err != nil {
+		var deferred *devshard.DeferredValidation
 		var conflict *devshard.LeaseConflict
 		errors.As(err, &conflict)
 		leased := conflict != nil || errors.Is(err, devshard.ErrValidationAlreadyLeased)
@@ -1717,11 +1727,13 @@ func (h *Host) validateAsync(ctx context.Context, job validateJob) {
 			// the cooldown. Only a row already gone is retried on the next request.
 			// A skipped row is terminal for this epoch, so the hold lasts until
 			// the inference leaves the validatable set. An answer that cannot be
-			// compared is held too, but not after a requested check, so a sampled
+			// compared is held too, but not after an on-demand validation, so a sampled
 			// validation or a vote still gets its own try.
 			switch {
+			case errors.As(err, &deferred):
+				h.delayValidation(job.inferenceID, deferred.Wait)
 			case conflict != nil && conflict.Status == devshard.LeaseStatusSkipped,
-				errors.Is(err, devshard.ErrValidationNotComparable) && job.flow != validationFlowRequested:
+				errors.Is(err, devshard.ErrValidationNotComparable) && job.flow != validationFlowOnDemand:
 				h.holdValidationCooldown(job.inferenceID)
 			case !leased || conflict == nil || !conflict.ReleasedBeforeRead():
 				h.stampValidationCooldown(job.inferenceID)
@@ -1737,7 +1749,7 @@ func (h *Host) validateAsync(ctx context.Context, job validateJob) {
 			return // Keep the obligation eligible after cooldown.
 		}
 		// Payload already pruned on the executor, or an answer that no replay
-		// or no requested check may judge. Drop silently -- no MsgValidation,
+		// or no on-demand validation may judge. Drop silently -- no MsgValidation,
 		// no challenge, no error in the executor receipt path.
 		if errors.Is(err, devshard.ErrValidationSkipped) {
 			logging.Info("validation skipped",
@@ -1886,8 +1898,8 @@ func (h *Host) validateAsync(ctx context.Context, job validateJob) {
 		"validation_reason", result.Reason,
 		"result_valid", result.Valid,
 	}
-	if job.flow == validationFlowRequested {
-		observability.IncRequestedCheckResult(validationResultLabel(result.Valid))
+	if job.flow == validationFlowOnDemand {
+		observability.IncOnDemandValidationResult(validationResultLabel(result.Valid))
 	}
 	fields = append(fields, result.Details...)
 	observability.Log(ctx, observability.LevelInfo, "validation tx published", observability.StageVotePublished, observability.WhereHostPublishValidation, h.escrowID, observability.ReasonOK, nil, fields...)
@@ -1952,8 +1964,12 @@ func (h *Host) logValidationLeaseConflict(ctx context.Context, job validateJob, 
 }
 
 func (h *Host) stampValidationCooldown(inferenceID uint64) {
+	h.delayValidation(inferenceID, validationCooldown)
+}
+
+func (h *Host) delayValidation(inferenceID uint64, wait time.Duration) {
 	h.mu.Lock()
-	h.validationCooldown[inferenceID] = time.Now().Add(validationCooldown)
+	h.validationCooldown[inferenceID] = time.Now().Add(wait)
 	h.mu.Unlock()
 }
 

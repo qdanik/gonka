@@ -29,7 +29,6 @@ func (l Lifecycle) ReplyUndelivered() bool { return l.ClientGone || l.ReplyRefus
 
 type RaceOutcome struct {
 	RequestID            string
-	APIKeyID             string
 	EscrowID             string
 	Model                string
 	InputTokens          uint64

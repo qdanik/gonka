@@ -21,14 +21,14 @@ func (c mempoolClient) GetMempool(context.Context) ([]*types.DevshardTx, error) 
 	return c.Host.MempoolTxs(), nil
 }
 
-func (c mempoolClient) RequestCheck(_ context.Context, inferenceID uint64, diffs []types.Diff) (host.CheckAnswer, error) {
+func (c mempoolClient) RequestValidation(_ context.Context, inferenceID uint64, diffs []types.Diff) (host.OnDemandAnswer, error) {
 	if len(diffs) > 0 {
 		c.Host.ApplyCatchUpDiffs(diffs)
 	}
-	return c.Host.RequestCheck(inferenceID), nil
+	return c.Host.RequestValidation(inferenceID), nil
 }
 
-func newCheckSession(t *testing.T, answers int) (*Session, []*signing.Secp256k1Signer) {
+func newOnDemandSession(t *testing.T, answers int) (*Session, []*signing.Secp256k1Signer) {
 	t.Helper()
 	session, hosts, _ := setupSession(t, 3, 1_000_000, 10)
 	for i, client := range session.clients {
@@ -63,11 +63,11 @@ func hostAt(session *Session, index int) *host.Host {
 
 // Test flow:
 //  1. Finish two answers and collect verdicts for the first while no host has one.
-//  2. Expect every host counted as reached and the nonce unmoved, so waiting for a check costs nothing.
+//  2. Expect every host counted as reached and the nonce unmoved, so waiting for a validation costs nothing.
 //  3. Put one host's "invalid" for each answer into its mempool and collect for the first again.
 //  4. Expect one more nonce, the vote opened for the answer asked about, and nothing sequenced for the other one.
 func TestCollectVerdictsSpendsANonceOnlyForAVerdict(t *testing.T) {
-	session, hosts := newCheckSession(t, 2)
+	session, hosts := newOnDemandSession(t, 2)
 	before := session.Nonce()
 	asked := map[uint64]struct{}{1: {}}
 
@@ -109,7 +109,7 @@ func TestCollectVerdictsSpendsNothingOnAVerdictThatDoesNotCount(t *testing.T) {
 	}
 	for name, verdict := range rows {
 		t.Run(name, func(t *testing.T) {
-			session, hosts := newCheckSession(t, 1)
+			session, hosts := newOnDemandSession(t, 1)
 			hostAt(session, 0).AddTx(verdict(t, hosts))
 			record, _ := session.sm.GetInference(1)
 			nonce, fees := session.Nonce(), session.sm.SnapshotStateNoInferences().Fees
@@ -130,7 +130,7 @@ func TestCollectVerdictsSpendsNothingOnAVerdictThatDoesNotCount(t *testing.T) {
 //  2. Put the real one of host 2 into its own mempool and collect verdicts.
 //  3. Expect the vote opened by the real one for one nonce, so a member of the group cannot keep another host's verdict out.
 func TestCollectVerdictsReplacesAForgedCopy(t *testing.T) {
-	session, hosts := newCheckSession(t, 1)
+	session, hosts := newOnDemandSession(t, 1)
 	session.mu.Lock()
 	session.addPendingTx(signedValidation(t, hosts[0], 1, 2, true, "escrow-1"))
 	session.mu.Unlock()
@@ -156,7 +156,7 @@ func (c silentMempoolClient) GetMempool(ctx context.Context) ([]*types.DevshardT
 //  2. Collect verdicts and expect the pass over after the limit of one call, the verdict sequenced, and the silent host not counted as reached.
 func TestCollectVerdictsLimitsAMempoolRead(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		session, hosts := newCheckSession(t, 1)
+		session, hosts := newOnDemandSession(t, 1)
 		session.clients[2] = silentMempoolClient{session.clients[2].(mempoolClient)}
 		hostAt(session, 0).AddTx(signedValidation(t, hosts[0], 1, 0, false, "escrow-1"))
 		started := time.Now()
@@ -171,11 +171,11 @@ func TestCollectVerdictsLimitsAMempoolRead(t *testing.T) {
 }
 
 // Test flow:
-//  1. Finish six answers and ask two hosts for a check of each at once, while verdicts are collected.
+//  1. Finish six answers and ask two hosts for a validation of each at once, while verdicts are collected.
 //  2. Expect every call answered by the host without an error; the race detector reports an unsafe session.
-func TestRequestCheckFromManyGoroutines(t *testing.T) {
+func TestRequestValidationFromManyGoroutines(t *testing.T) {
 	const answers = 6
-	session, _ := newCheckSession(t, answers)
+	session, _ := newOnDemandSession(t, answers)
 	followed := make(map[uint64]struct{})
 	for id := range uint64(answers) {
 		followed[id+1] = struct{}{}
@@ -184,7 +184,7 @@ func TestRequestCheckFromManyGoroutines(t *testing.T) {
 	for id := range followed {
 		for hostIdx := range 2 {
 			calls.Go(func() error {
-				_, err := session.RequestCheck(t.Context(), hostIdx, id)
+				_, err := session.RequestValidation(t.Context(), hostIdx, id)
 				return err
 			})
 		}

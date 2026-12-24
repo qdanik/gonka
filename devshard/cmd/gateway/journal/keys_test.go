@@ -205,10 +205,10 @@ func everyProducer() map[string]func(events *Journal) {
 		"EscrowPlanned": func(events *Journal) {
 			events.EscrowPlanned("qwen", 2, 1, "guard,idle_starved", false, 131_112, 974_444, 1)
 		},
-		"RequestedCheckFinished": func(events *Journal) {
-			events.RequestedCheckFinished(store.RequestedCheck{
-				EscrowID: "5", Nonce: 7, Executor: hostAlpha, Host: hostAlpha, State: store.CheckInvalidated,
-				Reason: store.CheckNoteTooLate, AskedBy: "client", VotesValid: 1, VotesInvalid: 9,
+		"OnDemandValidationFinished": func(events *Journal) {
+			events.OnDemandValidationFinished(store.OnDemandValidation{
+				EscrowID: "5", Nonce: 7, Executor: hostAlpha, Host: hostAlpha, State: store.OnDemandInvalidated,
+				Reason: store.OnDemandNoteTooLate, VotesValid: 1, VotesInvalid: 9,
 			})
 		},
 		"EscrowStarved":            func(events *Journal) { events.EscrowStarved("1", 40_000) },

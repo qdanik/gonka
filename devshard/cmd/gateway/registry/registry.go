@@ -65,6 +65,7 @@ type Registry struct {
 	rehydrated       escrowObserver
 	servedBindings   servedBindingObserver
 	sweptVotes       sweptVoteObserver
+	isBeingMade      func(escrowID string, nonce uint64) bool
 	peerRPC          peerRPCAdoption
 	now              func() time.Time
 

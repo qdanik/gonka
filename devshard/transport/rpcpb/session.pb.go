@@ -22,74 +22,74 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
-// CheckAnswer is TAKEN when the check is queued, or the rule that refuses it. CANNOT_CHECK means that this host cannot judge this answer.
-type CheckAnswer int32
+// OnDemandAnswer is TAKEN when the validation is queued, or the rule that refuses it. CANNOT_VALIDATE means that this host cannot judge this answer.
+type OnDemandAnswer int32
 
 const (
-	CheckAnswer_CHECK_ANSWER_UNSPECIFIED     CheckAnswer = 0
-	CheckAnswer_CHECK_ANSWER_TAKEN           CheckAnswer = 1
-	CheckAnswer_CHECK_ANSWER_ALREADY_CHECKED CheckAnswer = 2
-	CheckAnswer_CHECK_ANSWER_NOT_FINISHED    CheckAnswer = 3
-	CheckAnswer_CHECK_ANSWER_TOO_LATE        CheckAnswer = 4
-	CheckAnswer_CHECK_ANSWER_QUOTA           CheckAnswer = 5
-	CheckAnswer_CHECK_ANSWER_NO_CREDIT       CheckAnswer = 6
-	CheckAnswer_CHECK_ANSWER_OWN_ANSWER      CheckAnswer = 7
-	CheckAnswer_CHECK_ANSWER_CANNOT_CHECK    CheckAnswer = 8
-	CheckAnswer_CHECK_ANSWER_UNAVAILABLE     CheckAnswer = 9
+	OnDemandAnswer_ON_DEMAND_ANSWER_UNSPECIFIED       OnDemandAnswer = 0
+	OnDemandAnswer_ON_DEMAND_ANSWER_TAKEN             OnDemandAnswer = 1
+	OnDemandAnswer_ON_DEMAND_ANSWER_ALREADY_VALIDATED OnDemandAnswer = 2
+	OnDemandAnswer_ON_DEMAND_ANSWER_NOT_FINISHED      OnDemandAnswer = 3
+	OnDemandAnswer_ON_DEMAND_ANSWER_TOO_LATE          OnDemandAnswer = 4
+	OnDemandAnswer_ON_DEMAND_ANSWER_QUOTA             OnDemandAnswer = 5
+	OnDemandAnswer_ON_DEMAND_ANSWER_NO_CREDIT         OnDemandAnswer = 6
+	OnDemandAnswer_ON_DEMAND_ANSWER_OWN_ANSWER        OnDemandAnswer = 7
+	OnDemandAnswer_ON_DEMAND_ANSWER_CANNOT_VALIDATE   OnDemandAnswer = 8
+	OnDemandAnswer_ON_DEMAND_ANSWER_UNAVAILABLE       OnDemandAnswer = 9
 )
 
-// Enum value maps for CheckAnswer.
+// Enum value maps for OnDemandAnswer.
 var (
-	CheckAnswer_name = map[int32]string{
-		0: "CHECK_ANSWER_UNSPECIFIED",
-		1: "CHECK_ANSWER_TAKEN",
-		2: "CHECK_ANSWER_ALREADY_CHECKED",
-		3: "CHECK_ANSWER_NOT_FINISHED",
-		4: "CHECK_ANSWER_TOO_LATE",
-		5: "CHECK_ANSWER_QUOTA",
-		6: "CHECK_ANSWER_NO_CREDIT",
-		7: "CHECK_ANSWER_OWN_ANSWER",
-		8: "CHECK_ANSWER_CANNOT_CHECK",
-		9: "CHECK_ANSWER_UNAVAILABLE",
+	OnDemandAnswer_name = map[int32]string{
+		0: "ON_DEMAND_ANSWER_UNSPECIFIED",
+		1: "ON_DEMAND_ANSWER_TAKEN",
+		2: "ON_DEMAND_ANSWER_ALREADY_VALIDATED",
+		3: "ON_DEMAND_ANSWER_NOT_FINISHED",
+		4: "ON_DEMAND_ANSWER_TOO_LATE",
+		5: "ON_DEMAND_ANSWER_QUOTA",
+		6: "ON_DEMAND_ANSWER_NO_CREDIT",
+		7: "ON_DEMAND_ANSWER_OWN_ANSWER",
+		8: "ON_DEMAND_ANSWER_CANNOT_VALIDATE",
+		9: "ON_DEMAND_ANSWER_UNAVAILABLE",
 	}
-	CheckAnswer_value = map[string]int32{
-		"CHECK_ANSWER_UNSPECIFIED":     0,
-		"CHECK_ANSWER_TAKEN":           1,
-		"CHECK_ANSWER_ALREADY_CHECKED": 2,
-		"CHECK_ANSWER_NOT_FINISHED":    3,
-		"CHECK_ANSWER_TOO_LATE":        4,
-		"CHECK_ANSWER_QUOTA":           5,
-		"CHECK_ANSWER_NO_CREDIT":       6,
-		"CHECK_ANSWER_OWN_ANSWER":      7,
-		"CHECK_ANSWER_CANNOT_CHECK":    8,
-		"CHECK_ANSWER_UNAVAILABLE":     9,
+	OnDemandAnswer_value = map[string]int32{
+		"ON_DEMAND_ANSWER_UNSPECIFIED":       0,
+		"ON_DEMAND_ANSWER_TAKEN":             1,
+		"ON_DEMAND_ANSWER_ALREADY_VALIDATED": 2,
+		"ON_DEMAND_ANSWER_NOT_FINISHED":      3,
+		"ON_DEMAND_ANSWER_TOO_LATE":          4,
+		"ON_DEMAND_ANSWER_QUOTA":             5,
+		"ON_DEMAND_ANSWER_NO_CREDIT":         6,
+		"ON_DEMAND_ANSWER_OWN_ANSWER":        7,
+		"ON_DEMAND_ANSWER_CANNOT_VALIDATE":   8,
+		"ON_DEMAND_ANSWER_UNAVAILABLE":       9,
 	}
 )
 
-func (x CheckAnswer) Enum() *CheckAnswer {
-	p := new(CheckAnswer)
+func (x OnDemandAnswer) Enum() *OnDemandAnswer {
+	p := new(OnDemandAnswer)
 	*p = x
 	return p
 }
 
-func (x CheckAnswer) String() string {
+func (x OnDemandAnswer) String() string {
 	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
 }
 
-func (CheckAnswer) Descriptor() protoreflect.EnumDescriptor {
+func (OnDemandAnswer) Descriptor() protoreflect.EnumDescriptor {
 	return file_devshard_transport_v1_session_proto_enumTypes[0].Descriptor()
 }
 
-func (CheckAnswer) Type() protoreflect.EnumType {
+func (OnDemandAnswer) Type() protoreflect.EnumType {
 	return &file_devshard_transport_v1_session_proto_enumTypes[0]
 }
 
-func (x CheckAnswer) Number() protoreflect.EnumNumber {
+func (x OnDemandAnswer) Number() protoreflect.EnumNumber {
 	return protoreflect.EnumNumber(x)
 }
 
-// Deprecated: Use CheckAnswer.Descriptor instead.
-func (CheckAnswer) EnumDescriptor() ([]byte, []int) {
+// Deprecated: Use OnDemandAnswer.Descriptor instead.
+func (OnDemandAnswer) EnumDescriptor() ([]byte, []int) {
 	return file_devshard_transport_v1_session_proto_rawDescGZIP(), []int{0}
 }
 
@@ -973,8 +973,8 @@ func (x *VerifyErrorMissResponse) GetRejectCause() string {
 	return ""
 }
 
-// RequestCheckRequest asks this host to validate another host's finished answer.
-type RequestCheckRequest struct {
+// RequestValidationRequest asks this host to validate another host's finished answer on demand.
+type RequestValidationRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	InferenceId   uint64                 `protobuf:"varint,1,opt,name=inference_id,json=inferenceId,proto3" json:"inference_id,omitempty"`
 	Diffs         []*Diff                `protobuf:"bytes,2,rep,name=diffs,proto3" json:"diffs,omitempty"`
@@ -982,20 +982,20 @@ type RequestCheckRequest struct {
 	sizeCache     protoimpl.SizeCache
 }
 
-func (x *RequestCheckRequest) Reset() {
-	*x = RequestCheckRequest{}
+func (x *RequestValidationRequest) Reset() {
+	*x = RequestValidationRequest{}
 	mi := &file_devshard_transport_v1_session_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *RequestCheckRequest) String() string {
+func (x *RequestValidationRequest) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*RequestCheckRequest) ProtoMessage() {}
+func (*RequestValidationRequest) ProtoMessage() {}
 
-func (x *RequestCheckRequest) ProtoReflect() protoreflect.Message {
+func (x *RequestValidationRequest) ProtoReflect() protoreflect.Message {
 	mi := &file_devshard_transport_v1_session_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
@@ -1007,46 +1007,46 @@ func (x *RequestCheckRequest) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use RequestCheckRequest.ProtoReflect.Descriptor instead.
-func (*RequestCheckRequest) Descriptor() ([]byte, []int) {
+// Deprecated: Use RequestValidationRequest.ProtoReflect.Descriptor instead.
+func (*RequestValidationRequest) Descriptor() ([]byte, []int) {
 	return file_devshard_transport_v1_session_proto_rawDescGZIP(), []int{12}
 }
 
-func (x *RequestCheckRequest) GetInferenceId() uint64 {
+func (x *RequestValidationRequest) GetInferenceId() uint64 {
 	if x != nil {
 		return x.InferenceId
 	}
 	return 0
 }
 
-func (x *RequestCheckRequest) GetDiffs() []*Diff {
+func (x *RequestValidationRequest) GetDiffs() []*Diff {
 	if x != nil {
 		return x.Diffs
 	}
 	return nil
 }
 
-type RequestCheckResponse struct {
+type RequestValidationResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	Answer        CheckAnswer            `protobuf:"varint,1,opt,name=answer,proto3,enum=devshard.transport.v1.CheckAnswer" json:"answer,omitempty"`
+	Answer        OnDemandAnswer         `protobuf:"varint,1,opt,name=answer,proto3,enum=devshard.transport.v1.OnDemandAnswer" json:"answer,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
-func (x *RequestCheckResponse) Reset() {
-	*x = RequestCheckResponse{}
+func (x *RequestValidationResponse) Reset() {
+	*x = RequestValidationResponse{}
 	mi := &file_devshard_transport_v1_session_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *RequestCheckResponse) String() string {
+func (x *RequestValidationResponse) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*RequestCheckResponse) ProtoMessage() {}
+func (*RequestValidationResponse) ProtoMessage() {}
 
-func (x *RequestCheckResponse) ProtoReflect() protoreflect.Message {
+func (x *RequestValidationResponse) ProtoReflect() protoreflect.Message {
 	mi := &file_devshard_transport_v1_session_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
@@ -1058,16 +1058,16 @@ func (x *RequestCheckResponse) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use RequestCheckResponse.ProtoReflect.Descriptor instead.
-func (*RequestCheckResponse) Descriptor() ([]byte, []int) {
+// Deprecated: Use RequestValidationResponse.ProtoReflect.Descriptor instead.
+func (*RequestValidationResponse) Descriptor() ([]byte, []int) {
 	return file_devshard_transport_v1_session_proto_rawDescGZIP(), []int{13}
 }
 
-func (x *RequestCheckResponse) GetAnswer() CheckAnswer {
+func (x *RequestValidationResponse) GetAnswer() OnDemandAnswer {
 	if x != nil {
 		return x.Answer
 	}
-	return CheckAnswer_CHECK_ANSWER_UNSPECIFIED
+	return OnDemandAnswer_ON_DEMAND_ANSWER_UNSPECIFIED
 }
 
 type ChallengeReceiptRequest struct {
@@ -1131,9 +1131,11 @@ func (x *ChallengeReceiptRequest) GetDiffs() []*Diff {
 }
 
 type ChallengeReceiptResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Receipt       []byte                 `protobuf:"bytes,1,opt,name=receipt,proto3" json:"receipt,omitempty"`
-	Mempool       [][]byte               `protobuf:"bytes,2,rep,name=mempool,proto3" json:"mempool,omitempty"`
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	Receipt []byte                 `protobuf:"bytes,1,opt,name=receipt,proto3" json:"receipt,omitempty"`
+	Mempool [][]byte               `protobuf:"bytes,2,rep,name=mempool,proto3" json:"mempool,omitempty"`
+	// The prompt of the video this executor is making now. Unsigned: it counts only when its hash is the one in the signed start.
+	VideoRequest  []byte `protobuf:"bytes,3,opt,name=video_request,json=videoRequest,proto3" json:"video_request,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1178,6 +1180,13 @@ func (x *ChallengeReceiptResponse) GetReceipt() []byte {
 func (x *ChallengeReceiptResponse) GetMempool() [][]byte {
 	if x != nil {
 		return x.Mempool
+	}
+	return nil
+}
+
+func (x *ChallengeReceiptResponse) GetVideoRequest() []byte {
+	if x != nil {
+		return x.VideoRequest
 	}
 	return nil
 }
@@ -1667,19 +1676,20 @@ const file_devshard_transport_v1_session_proto_rawDesc = "" +
 	"\n" +
 	"voter_slot\x18\x03 \x01(\rR\tvoterSlot\x12\x18\n" +
 	"\amempool\x18\x04 \x03(\fR\amempool\x12!\n" +
-	"\freject_cause\x18\x05 \x01(\tR\vrejectCause\"k\n" +
-	"\x13RequestCheckRequest\x12!\n" +
+	"\freject_cause\x18\x05 \x01(\tR\vrejectCause\"p\n" +
+	"\x18RequestValidationRequest\x12!\n" +
 	"\finference_id\x18\x01 \x01(\x04R\vinferenceId\x121\n" +
-	"\x05diffs\x18\x02 \x03(\v2\x1b.devshard.transport.v1.DiffR\x05diffs\"R\n" +
-	"\x14RequestCheckResponse\x12:\n" +
-	"\x06answer\x18\x01 \x01(\x0e2\".devshard.transport.v1.CheckAnswerR\x06answer\"\xc1\x01\n" +
+	"\x05diffs\x18\x02 \x03(\v2\x1b.devshard.transport.v1.DiffR\x05diffs\"Z\n" +
+	"\x19RequestValidationResponse\x12=\n" +
+	"\x06answer\x18\x01 \x01(\x0e2%.devshard.transport.v1.OnDemandAnswerR\x06answer\"\xc1\x01\n" +
 	"\x17ChallengeReceiptRequest\x12!\n" +
 	"\finference_id\x18\x01 \x01(\x04R\vinferenceId\x128\n" +
 	"\apayload\x18\x02 \x01(\v2\x1e.devshard.transport.v1.PayloadR\apayload\x121\n" +
-	"\x05diffs\x18\x03 \x03(\v2\x1b.devshard.transport.v1.DiffR\x05diffsJ\x04\b\x04\x10\x05R\x10protocol_version\"N\n" +
+	"\x05diffs\x18\x03 \x03(\v2\x1b.devshard.transport.v1.DiffR\x05diffsJ\x04\b\x04\x10\x05R\x10protocol_version\"s\n" +
 	"\x18ChallengeReceiptResponse\x12\x18\n" +
 	"\areceipt\x18\x01 \x01(\fR\areceipt\x12\x18\n" +
-	"\amempool\x18\x02 \x03(\fR\amempool\"5\n" +
+	"\amempool\x18\x02 \x03(\fR\amempool\x12#\n" +
+	"\rvideo_request\x18\x03 \x01(\fR\fvideoRequest\"5\n" +
 	"\x0fGetDiffsRequest\x12\x12\n" +
 	"\x04from\x18\x01 \x01(\x04R\x04from\x12\x0e\n" +
 	"\x02to\x18\x02 \x01(\x04R\x02to\"\\\n" +
@@ -1706,26 +1716,26 @@ const file_devshard_transport_v1_session_proto_rawDesc = "" +
 	"signatures\x1a=\n" +
 	"\x0fSignaturesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\rR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\fR\x05value:\x028\x01*\xad\x02\n" +
-	"\vCheckAnswer\x12\x1c\n" +
-	"\x18CHECK_ANSWER_UNSPECIFIED\x10\x00\x12\x16\n" +
-	"\x12CHECK_ANSWER_TAKEN\x10\x01\x12 \n" +
-	"\x1cCHECK_ANSWER_ALREADY_CHECKED\x10\x02\x12\x1d\n" +
-	"\x19CHECK_ANSWER_NOT_FINISHED\x10\x03\x12\x19\n" +
-	"\x15CHECK_ANSWER_TOO_LATE\x10\x04\x12\x16\n" +
-	"\x12CHECK_ANSWER_QUOTA\x10\x05\x12\x1a\n" +
-	"\x16CHECK_ANSWER_NO_CREDIT\x10\x06\x12\x1b\n" +
-	"\x17CHECK_ANSWER_OWN_ANSWER\x10\a\x12\x1d\n" +
-	"\x19CHECK_ANSWER_CANNOT_CHECK\x10\b\x12\x1c\n" +
-	"\x18CHECK_ANSWER_UNAVAILABLE\x10\t2\xd6\b\n" +
+	"\x05value\x18\x02 \x01(\fR\x05value:\x028\x01*\xdd\x02\n" +
+	"\x0eOnDemandAnswer\x12 \n" +
+	"\x1cON_DEMAND_ANSWER_UNSPECIFIED\x10\x00\x12\x1a\n" +
+	"\x16ON_DEMAND_ANSWER_TAKEN\x10\x01\x12&\n" +
+	"\"ON_DEMAND_ANSWER_ALREADY_VALIDATED\x10\x02\x12!\n" +
+	"\x1dON_DEMAND_ANSWER_NOT_FINISHED\x10\x03\x12\x1d\n" +
+	"\x19ON_DEMAND_ANSWER_TOO_LATE\x10\x04\x12\x1a\n" +
+	"\x16ON_DEMAND_ANSWER_QUOTA\x10\x05\x12\x1e\n" +
+	"\x1aON_DEMAND_ANSWER_NO_CREDIT\x10\x06\x12\x1f\n" +
+	"\x1bON_DEMAND_ANSWER_OWN_ANSWER\x10\a\x12$\n" +
+	" ON_DEMAND_ANSWER_CANNOT_VALIDATE\x10\b\x12 \n" +
+	"\x1cON_DEMAND_ANSWER_UNAVAILABLE\x10\t2\xe0\b\n" +
 	"\x0eSessionService\x12Q\n" +
 	"\x04Chat\x12%.devshard.transport.v1.SignedEnvelope\x1a .devshard.transport.v1.ChatFrame0\x01\x12f\n" +
 	"\x0eSeedHeightSync\x12%.devshard.transport.v1.SignedEnvelope\x1a-.devshard.transport.v1.SeedHeightSyncResponse\x12`\n" +
 	"\x10RepairHeightSync\x12%.devshard.transport.v1.SignedEnvelope\x1a%.devshard.transport.v1.RepairResponse\x12d\n" +
 	"\rVerifyTimeout\x12%.devshard.transport.v1.SignedEnvelope\x1a,.devshard.transport.v1.VerifyTimeoutResponse\x12h\n" +
 	"\x0fVerifyErrorMiss\x12%.devshard.transport.v1.SignedEnvelope\x1a..devshard.transport.v1.VerifyErrorMissResponse\x12j\n" +
-	"\x10ChallengeReceipt\x12%.devshard.transport.v1.SignedEnvelope\x1a/.devshard.transport.v1.ChallengeReceiptResponse\x12b\n" +
-	"\fRequestCheck\x12%.devshard.transport.v1.SignedEnvelope\x1a+.devshard.transport.v1.RequestCheckResponse\x12[\n" +
+	"\x10ChallengeReceipt\x12%.devshard.transport.v1.SignedEnvelope\x1a/.devshard.transport.v1.ChallengeReceiptResponse\x12l\n" +
+	"\x11RequestValidation\x12%.devshard.transport.v1.SignedEnvelope\x1a0.devshard.transport.v1.RequestValidationResponse\x12[\n" +
 	"\bGetDiffs\x12&.devshard.transport.v1.GetDiffsRequest\x1a'.devshard.transport.v1.GetDiffsResponse\x12a\n" +
 	"\n" +
 	"GetMempool\x12(.devshard.transport.v1.GetMempoolRequest\x1a).devshard.transport.v1.GetMempoolResponse\x12[\n" +
@@ -1747,36 +1757,36 @@ func file_devshard_transport_v1_session_proto_rawDescGZIP() []byte {
 var file_devshard_transport_v1_session_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
 var file_devshard_transport_v1_session_proto_msgTypes = make([]protoimpl.MessageInfo, 26)
 var file_devshard_transport_v1_session_proto_goTypes = []any{
-	(CheckAnswer)(0),                 // 0: devshard.transport.v1.CheckAnswer
-	(*Diff)(nil),                     // 1: devshard.transport.v1.Diff
-	(*Payload)(nil),                  // 2: devshard.transport.v1.Payload
-	(*InferenceRequest)(nil),         // 3: devshard.transport.v1.InferenceRequest
-	(*ChatFrame)(nil),                // 4: devshard.transport.v1.ChatFrame
-	(*HeightSyncSection)(nil),        // 5: devshard.transport.v1.HeightSyncSection
-	(*SeedHeightSyncResponse)(nil),   // 6: devshard.transport.v1.SeedHeightSyncResponse
-	(*RepairRequest)(nil),            // 7: devshard.transport.v1.RepairRequest
-	(*RepairResponse)(nil),           // 8: devshard.transport.v1.RepairResponse
-	(*VerifyTimeoutRequest)(nil),     // 9: devshard.transport.v1.VerifyTimeoutRequest
-	(*VerifyTimeoutResponse)(nil),    // 10: devshard.transport.v1.VerifyTimeoutResponse
-	(*VerifyErrorMissRequest)(nil),   // 11: devshard.transport.v1.VerifyErrorMissRequest
-	(*VerifyErrorMissResponse)(nil),  // 12: devshard.transport.v1.VerifyErrorMissResponse
-	(*RequestCheckRequest)(nil),      // 13: devshard.transport.v1.RequestCheckRequest
-	(*RequestCheckResponse)(nil),     // 14: devshard.transport.v1.RequestCheckResponse
-	(*ChallengeReceiptRequest)(nil),  // 15: devshard.transport.v1.ChallengeReceiptRequest
-	(*ChallengeReceiptResponse)(nil), // 16: devshard.transport.v1.ChallengeReceiptResponse
-	(*GetDiffsRequest)(nil),          // 17: devshard.transport.v1.GetDiffsRequest
-	(*DiffRecord)(nil),               // 18: devshard.transport.v1.DiffRecord
-	(*GetDiffsResponse)(nil),         // 19: devshard.transport.v1.GetDiffsResponse
-	(*GetMempoolRequest)(nil),        // 20: devshard.transport.v1.GetMempoolRequest
-	(*GetMempoolResponse)(nil),       // 21: devshard.transport.v1.GetMempoolResponse
-	(*GetStateRequest)(nil),          // 22: devshard.transport.v1.GetStateRequest
-	(*GetStateResponse)(nil),         // 23: devshard.transport.v1.GetStateResponse
-	(*GetSignaturesRequest)(nil),     // 24: devshard.transport.v1.GetSignaturesRequest
-	(*GetSignaturesResponse)(nil),    // 25: devshard.transport.v1.GetSignaturesResponse
-	nil,                              // 26: devshard.transport.v1.GetSignaturesResponse.SignaturesEntry
-	(types.SyncState)(0),             // 27: devshard.v1.SyncState
-	(*types.MsgHeightAck)(nil),       // 28: devshard.v1.MsgHeightAck
-	(*SignedEnvelope)(nil),           // 29: devshard.transport.v1.SignedEnvelope
+	(OnDemandAnswer)(0),               // 0: devshard.transport.v1.OnDemandAnswer
+	(*Diff)(nil),                      // 1: devshard.transport.v1.Diff
+	(*Payload)(nil),                   // 2: devshard.transport.v1.Payload
+	(*InferenceRequest)(nil),          // 3: devshard.transport.v1.InferenceRequest
+	(*ChatFrame)(nil),                 // 4: devshard.transport.v1.ChatFrame
+	(*HeightSyncSection)(nil),         // 5: devshard.transport.v1.HeightSyncSection
+	(*SeedHeightSyncResponse)(nil),    // 6: devshard.transport.v1.SeedHeightSyncResponse
+	(*RepairRequest)(nil),             // 7: devshard.transport.v1.RepairRequest
+	(*RepairResponse)(nil),            // 8: devshard.transport.v1.RepairResponse
+	(*VerifyTimeoutRequest)(nil),      // 9: devshard.transport.v1.VerifyTimeoutRequest
+	(*VerifyTimeoutResponse)(nil),     // 10: devshard.transport.v1.VerifyTimeoutResponse
+	(*VerifyErrorMissRequest)(nil),    // 11: devshard.transport.v1.VerifyErrorMissRequest
+	(*VerifyErrorMissResponse)(nil),   // 12: devshard.transport.v1.VerifyErrorMissResponse
+	(*RequestValidationRequest)(nil),  // 13: devshard.transport.v1.RequestValidationRequest
+	(*RequestValidationResponse)(nil), // 14: devshard.transport.v1.RequestValidationResponse
+	(*ChallengeReceiptRequest)(nil),   // 15: devshard.transport.v1.ChallengeReceiptRequest
+	(*ChallengeReceiptResponse)(nil),  // 16: devshard.transport.v1.ChallengeReceiptResponse
+	(*GetDiffsRequest)(nil),           // 17: devshard.transport.v1.GetDiffsRequest
+	(*DiffRecord)(nil),                // 18: devshard.transport.v1.DiffRecord
+	(*GetDiffsResponse)(nil),          // 19: devshard.transport.v1.GetDiffsResponse
+	(*GetMempoolRequest)(nil),         // 20: devshard.transport.v1.GetMempoolRequest
+	(*GetMempoolResponse)(nil),        // 21: devshard.transport.v1.GetMempoolResponse
+	(*GetStateRequest)(nil),           // 22: devshard.transport.v1.GetStateRequest
+	(*GetStateResponse)(nil),          // 23: devshard.transport.v1.GetStateResponse
+	(*GetSignaturesRequest)(nil),      // 24: devshard.transport.v1.GetSignaturesRequest
+	(*GetSignaturesResponse)(nil),     // 25: devshard.transport.v1.GetSignaturesResponse
+	nil,                               // 26: devshard.transport.v1.GetSignaturesResponse.SignaturesEntry
+	(types.SyncState)(0),              // 27: devshard.v1.SyncState
+	(*types.MsgHeightAck)(nil),        // 28: devshard.v1.MsgHeightAck
+	(*SignedEnvelope)(nil),            // 29: devshard.transport.v1.SignedEnvelope
 }
 var file_devshard_transport_v1_session_proto_depIdxs = []int32{
 	1,  // 0: devshard.transport.v1.InferenceRequest.diffs:type_name -> devshard.transport.v1.Diff
@@ -1787,8 +1797,8 @@ var file_devshard_transport_v1_session_proto_depIdxs = []int32{
 	2,  // 5: devshard.transport.v1.VerifyTimeoutRequest.payload:type_name -> devshard.transport.v1.Payload
 	1,  // 6: devshard.transport.v1.VerifyTimeoutRequest.diffs:type_name -> devshard.transport.v1.Diff
 	1,  // 7: devshard.transport.v1.VerifyErrorMissRequest.diffs:type_name -> devshard.transport.v1.Diff
-	1,  // 8: devshard.transport.v1.RequestCheckRequest.diffs:type_name -> devshard.transport.v1.Diff
-	0,  // 9: devshard.transport.v1.RequestCheckResponse.answer:type_name -> devshard.transport.v1.CheckAnswer
+	1,  // 8: devshard.transport.v1.RequestValidationRequest.diffs:type_name -> devshard.transport.v1.Diff
+	0,  // 9: devshard.transport.v1.RequestValidationResponse.answer:type_name -> devshard.transport.v1.OnDemandAnswer
 	2,  // 10: devshard.transport.v1.ChallengeReceiptRequest.payload:type_name -> devshard.transport.v1.Payload
 	1,  // 11: devshard.transport.v1.ChallengeReceiptRequest.diffs:type_name -> devshard.transport.v1.Diff
 	1,  // 12: devshard.transport.v1.DiffRecord.diff:type_name -> devshard.transport.v1.Diff
@@ -1800,7 +1810,7 @@ var file_devshard_transport_v1_session_proto_depIdxs = []int32{
 	29, // 18: devshard.transport.v1.SessionService.VerifyTimeout:input_type -> devshard.transport.v1.SignedEnvelope
 	29, // 19: devshard.transport.v1.SessionService.VerifyErrorMiss:input_type -> devshard.transport.v1.SignedEnvelope
 	29, // 20: devshard.transport.v1.SessionService.ChallengeReceipt:input_type -> devshard.transport.v1.SignedEnvelope
-	29, // 21: devshard.transport.v1.SessionService.RequestCheck:input_type -> devshard.transport.v1.SignedEnvelope
+	29, // 21: devshard.transport.v1.SessionService.RequestValidation:input_type -> devshard.transport.v1.SignedEnvelope
 	17, // 22: devshard.transport.v1.SessionService.GetDiffs:input_type -> devshard.transport.v1.GetDiffsRequest
 	20, // 23: devshard.transport.v1.SessionService.GetMempool:input_type -> devshard.transport.v1.GetMempoolRequest
 	22, // 24: devshard.transport.v1.SessionService.GetState:input_type -> devshard.transport.v1.GetStateRequest
@@ -1811,7 +1821,7 @@ var file_devshard_transport_v1_session_proto_depIdxs = []int32{
 	10, // 29: devshard.transport.v1.SessionService.VerifyTimeout:output_type -> devshard.transport.v1.VerifyTimeoutResponse
 	12, // 30: devshard.transport.v1.SessionService.VerifyErrorMiss:output_type -> devshard.transport.v1.VerifyErrorMissResponse
 	16, // 31: devshard.transport.v1.SessionService.ChallengeReceipt:output_type -> devshard.transport.v1.ChallengeReceiptResponse
-	14, // 32: devshard.transport.v1.SessionService.RequestCheck:output_type -> devshard.transport.v1.RequestCheckResponse
+	14, // 32: devshard.transport.v1.SessionService.RequestValidation:output_type -> devshard.transport.v1.RequestValidationResponse
 	19, // 33: devshard.transport.v1.SessionService.GetDiffs:output_type -> devshard.transport.v1.GetDiffsResponse
 	21, // 34: devshard.transport.v1.SessionService.GetMempool:output_type -> devshard.transport.v1.GetMempoolResponse
 	23, // 35: devshard.transport.v1.SessionService.GetState:output_type -> devshard.transport.v1.GetStateResponse

@@ -12,9 +12,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"devshard"
-	"devshard/cmd/gateway/checks"
 	"devshard/cmd/gateway/journal"
 	"devshard/cmd/gateway/metrics"
+	"devshard/cmd/gateway/ondemand"
 	"devshard/cmd/gateway/registry"
 	"devshard/cmd/gateway/store"
 	"devshard/host"
@@ -37,8 +37,8 @@ type servedHost struct {
 	server *transport.Server
 }
 
-func (h servedHost) RequestCheck(_ context.Context, inferenceID uint64, diffs []types.Diff) (host.CheckAnswer, error) {
-	return h.server.ServeRequestCheck(inferenceID, diffs), nil
+func (h servedHost) RequestValidation(_ context.Context, inferenceID uint64, diffs []types.Diff) (host.OnDemandAnswer, error) {
+	return h.server.ServeRequestValidation(inferenceID, diffs), nil
 }
 
 func (h servedHost) GetMempool(ctx context.Context) ([]*types.DevshardTx, error) {
@@ -48,11 +48,11 @@ func (h servedHost) GetMempool(ctx context.Context) ([]*types.DevshardTx, error)
 type liveEscrow struct {
 	session *user.Session
 	handle  registry.EscrowSession
-	service *checks.Service
+	service *ondemand.Service
 }
 
-func (e *liveEscrow) HoldSession(escrowID string) (checks.Session, func(), bool) {
-	return e.handle.(checks.Session), func() {}, escrowID == pathEscrow
+func (e *liveEscrow) HoldSession(escrowID string) (ondemand.Session, func(), bool) {
+	return e.handle.(ondemand.Session), func() {}, escrowID == pathEscrow
 }
 
 func newLiveEscrow(t *testing.T, replay devshard.ValidationEngine, slotsPerHost ...int) *liveEscrow {
@@ -92,8 +92,8 @@ func newLiveEscrow(t *testing.T, replay devshard.ValidationEngine, slotsPerHost 
 	t.Cleanup(func() { _ = opened.Close() })
 	events := journal.New(journal.Settings{})
 	t.Cleanup(func() { _ = events.Close() })
-	escrow.service = checks.New(checks.Deps{
-		Store: opened, Escrows: escrow, Recorder: metrics.NewRequestedCheckRecorder(metrics.New()), Narrator: events,
+	escrow.service = ondemand.New(ondemand.Deps{
+		Store: opened, Escrows: escrow, Recorder: metrics.NewOnDemandValidationRecorder(metrics.New()), Narrator: events,
 		Retention: 24 * time.Hour, Now: time.Now,
 	})
 	escrow.service.Start(t.Context())
@@ -111,30 +111,29 @@ func (e *liveEscrow) answer(t *testing.T) uint64 {
 }
 
 // Test flow:
-//  1. Serve a client an answer from a real host in a group of five, while every other host's replay says it is invalid.
-//  2. Let the client send it to a check, and pass one interval for the call and one for the result.
-//  3. Expect the client to read an opened vote with one vote against, or its end if the votes came in the same pass.
+//  1. Finish an answer of a real host in a group of five, while every other host's replay says it is invalid.
+//  2. Let the operator request its validation, and pass one interval for the call and one for the result.
+//  3. Expect the operator to read an opened vote with one vote against, or its end if the votes came in the same pass.
 //  4. Pass two more intervals and expect "invalidated" and the cost back in the escrow.
-func TestAClientCallOpensAVote(t *testing.T) {
+func TestAnOperatorsCallOpensAVote(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		escrow := newLiveEscrow(t, &stub.ValidationEngine{Valid: false}, 1, 1, 1, 1, 1)
-		live := newHarnessWithChecks(t, escrow.service)
-		nonce := escrow.answer(t)
+		live := newHarnessWithOnDemand(t, escrow.service, switchedOn)
+		target := validationPath(escrow.answer(t))
 		require.NoError(t, escrow.session.DrainUnpinnedPending(t.Context()))
-		serveChat(t, live, nonce)
 		paid := escrow.handle.SnapshotStateNoInferences().Balance
 
-		expectReply(t, live, http.MethodPost, "/v1/requests/request-1/check", clientKey, http.StatusAccepted, "")
+		expectReply(t, live, http.MethodPost, target, adminKey, http.StatusAccepted, "")
 		time.Sleep(61 * time.Second)
 		synctest.Wait()
-		verdict := readVerdict(t, live, "/v1/requests/request-1/check", clientKey)
-		require.Equal(t, store.CheckVoteOpen, verdict.State)
+		verdict := readVerdict(t, live, target)
+		require.Equal(t, store.OnDemandVoteOpen, verdict.State)
 		require.EqualValues(t, 1, verdict.VotesInvalid)
 
 		time.Sleep(time.Minute)
 		synctest.Wait()
-		verdict = readVerdict(t, live, "/v1/requests/request-1/check", clientKey)
-		require.Equal(t, store.CheckInvalidated, verdict.State)
+		verdict = readVerdict(t, live, target)
+		require.Equal(t, store.OnDemandInvalidated, verdict.State)
 		require.Greater(t, verdict.VotesInvalid, verdict.VoteThreshold)
 		require.Greater(t, escrow.handle.SnapshotStateNoInferences().Balance, paid)
 	})
@@ -147,34 +146,32 @@ func (unjudgingReplay) Validate(context.Context, devshard.ValidateRequest) (*dev
 }
 
 // Test flow:
-//  1. Finish a client's video in a group of five real hosts that find it right, find it wrong without a vote as in this version, or find it wrong with a vote.
-//  2. Let the client send it to a check by the video's id and run enough steps for every host to be asked.
-//  3. Expect "valid", "no host could check" without a single vote, and "invalidated".
-func TestAClientChecksItsVideoToTheEnd(t *testing.T) {
+//  1. Finish a video in a group of five real hosts that find it right, find it wrong without a vote as in this version, or find it wrong with a vote.
+//  2. Let the operator request its validation and run enough steps for every host to be asked.
+//  3. Expect "valid", "no host could validate" without a single vote, and "invalidated".
+func TestAnOperatorValidatesAVideoToTheEnd(t *testing.T) {
 	for name, test := range map[string]struct {
 		replay devshard.ValidationEngine
-		want   store.CheckState
+		want   store.OnDemandState
 	}{
-		"right":                {&stub.ValidationEngine{Valid: true}, store.CheckValid},
-		"wrong without a vote": {unjudgingReplay{}, store.CheckNoHostCouldCheck},
-		"wrong with a vote":    {&stub.ValidationEngine{Valid: false}, store.CheckInvalidated},
+		"right":                {&stub.ValidationEngine{Valid: true}, store.OnDemandValid},
+		"wrong without a vote": {unjudgingReplay{}, store.OnDemandNoHostCouldValidate},
+		"wrong with a vote":    {&stub.ValidationEngine{Valid: false}, store.OnDemandInvalidated},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				escrow := newLiveEscrow(t, test.replay, 1, 1, 1, 1, 1)
-				live := newHarnessWithChecks(t, escrow.service)
-				video := aVideo("video-1", idOfAPIKey(clientKey), store.VideoCompleted)
-				video.EscrowID, video.Nonce = pathEscrow, escrow.answer(t)
-				live.videos.records[video.ID] = video
+				live := newHarnessWithOnDemand(t, escrow.service, switchedOn)
+				target := validationPath(escrow.answer(t))
 				require.NoError(t, escrow.session.DrainUnpinnedPending(t.Context()))
 
-				expectReply(t, live, http.MethodPost, "/v1/videos/video-1/check", clientKey, http.StatusAccepted, "")
+				expectReply(t, live, http.MethodPost, target, adminKey, http.StatusAccepted, "")
 				time.Sleep(5 * time.Minute)
 				synctest.Wait()
 
-				verdict := readVerdict(t, live, "/v1/videos/video-1/check", clientKey)
+				verdict := readVerdict(t, live, target)
 				require.Equal(t, test.want, verdict.State)
-				if test.want == store.CheckNoHostCouldCheck {
+				if test.want == store.OnDemandNoHostCouldValidate {
 					require.Zero(t, verdict.VotesValid+verdict.VotesInvalid)
 				}
 			})
@@ -182,33 +179,37 @@ func TestAClientChecksItsVideoToTheEnd(t *testing.T) {
 	}
 }
 
-func readVerdict(t *testing.T, live *harness, target, key string) operatorCheckResponse {
+func validationPath(nonce uint64) string {
+	return fmt.Sprintf("/v1/admin/devshards/%s/validation/%d", pathEscrow, nonce)
+}
+
+func readVerdict(t *testing.T, live *harness, target string) onDemandValidationResponse {
 	t.Helper()
-	reply := live.request(t, http.MethodGet, target, "", bearer(key))
+	reply := live.request(t, http.MethodGet, target, "", bearer(adminKey))
 	require.Equal(t, http.StatusOK, reply.Code, reply.Body)
-	var verdict operatorCheckResponse
+	var verdict onDemandValidationResponse
 	require.NoError(t, json.Unmarshal(reply.Body.Bytes(), &verdict))
 	return verdict
 }
 
 // Test flow:
 //  1. Finish five answers of one executor in a group of 16 single-slot hosts, and in one of three hosts with many slots.
-//  2. Send all five to a check at once and run enough steps for every host to be asked.
+//  2. Request all five at once and run enough steps for every host to be asked.
 //  3. Expect the hosts' allowance, 3 and one per four finished answers, used up in full: four "valid", and the fifth without a host.
 //  4. Expect the four spread over as many hosts as the group has beside the executor.
 func TestTheOrderOfAskingUsesTheWholeAllowance(t *testing.T) {
 	groups := map[string]struct {
-		slots    []int
-		checkers int
+		slots       []int
+		validatedBy int
 	}{
-		"16 hosts with one slot": {slots: []int{1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1}, checkers: 4},
-		"3 hosts with 16 slots":  {slots: []int{5, 6, 5}, checkers: 2},
+		"16 hosts with one slot": {slots: []int{1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1}, validatedBy: 4},
+		"3 hosts with 16 slots":  {slots: []int{5, 6, 5}, validatedBy: 2},
 	}
 	for name, test := range groups {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				escrow := newLiveEscrow(t, &stub.ValidationEngine{Valid: true}, test.slots...)
-				live := newHarnessWithChecks(t, escrow.service)
+				live := newHarnessWithOnDemand(t, escrow.service, switchedOn)
 				group := escrow.handle.SnapshotStateNoInferences().Group
 				executor := group[0].ValidatorAddress
 				var answers []uint64
@@ -220,23 +221,23 @@ func TestTheOrderOfAskingUsesTheWholeAllowance(t *testing.T) {
 				}
 				require.NoError(t, escrow.session.DrainUnpinnedPending(t.Context()))
 				for _, nonce := range answers {
-					expectReply(t, live, http.MethodPost, fmt.Sprintf("/v1/admin/devshards/7/checks/%d", nonce), adminKey, http.StatusAccepted, "")
+					expectReply(t, live, http.MethodPost, validationPath(nonce), adminKey, http.StatusAccepted, "")
 				}
 				time.Sleep(3 * time.Minute)
 				synctest.Wait()
-				states, checkers := map[store.CheckState]int{}, map[string]bool{}
+				states, validatedBy := map[store.OnDemandState]int{}, map[string]bool{}
 				for _, nonce := range answers {
-					verdict := readVerdict(t, live, fmt.Sprintf("/v1/admin/devshards/7/checks/%d", nonce), adminKey)
+					verdict := readVerdict(t, live, validationPath(nonce))
 					states[verdict.State]++
 					for address, answer := range verdict.HostAnswers {
 						if answer == "taken" {
-							checkers[address] = true
+							validatedBy[address] = true
 						}
 					}
 				}
-				require.Equal(t, map[store.CheckState]int{store.CheckValid: 4, store.CheckNoHostCouldCheck: 1}, states)
-				require.Len(t, checkers, test.checkers)
-				require.NotContains(t, checkers, executor)
+				require.Equal(t, map[store.OnDemandState]int{store.OnDemandValid: 4, store.OnDemandNoHostCouldValidate: 1}, states)
+				require.Len(t, validatedBy, test.validatedBy)
+				require.NotContains(t, validatedBy, executor)
 			})
 		})
 	}

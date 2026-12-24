@@ -34,13 +34,10 @@ const (
 	maxSeed           = 1<<53 - 1
 )
 
-var (
-	promptKey     = []byte(`"prompt"`)
-	requestFields = []string{
-		"model", "prompt", "negative_prompt", "width", "height", "seconds", "fps",
-		"num_inference_steps", "guidance_scale", "seed", "max_tokens",
-	}
-)
+var requestFields = []string{
+	"model", "prompt", "negative_prompt", "width", "height", "seconds", "fps",
+	"num_inference_steps", "guidance_scale", "seed", "max_tokens",
+}
 
 type aspectRatio struct{ width, height uint64 }
 
@@ -60,18 +57,6 @@ type Request struct {
 	GuidanceScale     *float64 `json:"guidance_scale"`
 	Seed              *int64   `json:"seed"`
 	MaxTokens         uint64   `json:"max_tokens"`
-}
-
-// IsRequest reports a body that asks for a video: a text prompt and no chat messages.
-func IsRequest(body []byte) bool {
-	if !bytes.Contains(body, promptKey) {
-		return false
-	}
-	var request struct {
-		Prompt   *string         `json:"prompt"`
-		Messages json.RawMessage `json:"messages"`
-	}
-	return json.Unmarshal(body, &request) == nil && request.Prompt != nil && request.Messages == nil
 }
 
 // ParseRequest reads a video request and refuses an unknown field, a value out of range and a budget that does not cover the video.

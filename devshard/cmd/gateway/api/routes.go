@@ -33,7 +33,7 @@ type route struct {
 }
 
 func (s *Server) routes() []route {
-	return append(s.requestedCheckRoutes(), []route{
+	return []route{
 		{pattern: "/metrics", alwaysOn: true, handler: s.handleMetrics},
 		{pattern: "/healthz", alwaysOn: true, handler: s.handleHealthz},
 		{pattern: "/v1/models", label: "/v1/models", handler: s.handleModels},
@@ -70,6 +70,7 @@ func (s *Server) routes() []route {
 		{pattern: "/v1/admin/devshards/{id}/activate", label: "/v1/admin/devshards/{id}/activate", admin: true, alwaysOn: true, handler: s.handleAdminDevshardActivate},
 		{pattern: "/v1/admin/devshards/{id}/deactivate", label: "/v1/admin/devshards/{id}/deactivate", admin: true, alwaysOn: true, handler: s.handleAdminDevshardDeactivate},
 		{pattern: "/v1/admin/devshards/{id}/settle", label: "/v1/admin/devshards/{id}/settle", admin: true, alwaysOn: true, handler: s.handleAdminDevshardSettle},
+		{pattern: "/v1/admin/devshards/{id}/validation/{nonce}", label: "/v1/admin/devshards/{id}/validation/{nonce}", admin: true, alwaysOn: true, handler: s.handleAdminOnDemandValidation},
 		{pattern: "/v1/admin/devshards/{id}/participants", label: "/v1/admin/devshards/{id}/participants", admin: true, alwaysOn: true, handler: s.handleAdminDevshardParticipants},
 		{pattern: "/v1/admin/escrows", label: "/v1/admin/escrows", admin: true, alwaysOn: true, handler: s.handleAdminEscrows},
 		{pattern: "/v1/admin/api-keys", label: "/v1/admin/api-keys", admin: true, alwaysOn: true, handler: s.handleAdminAPIKeys},
@@ -94,7 +95,7 @@ func (s *Server) routes() []route {
 		{pattern: "/debug/pprof/trace", admin: true, alwaysOn: true, handler: pprof.Trace},
 
 		{pattern: "/", label: otherRouteLabel, alwaysOn: true, handler: s.handleUnmatched},
-	}...)
+	}
 }
 
 func (s *Server) handleUnmatched(w http.ResponseWriter, r *http.Request) {
@@ -434,7 +435,6 @@ func (s *Server) race(w http.ResponseWriter, r *http.Request, requestID, apiKeyI
 	}()
 	outcome, err := s.inference.Run(r.Context(), engine.Request{
 		RequestID:               requestID,
-		APIKeyID:                apiKeyID,
 		Model:                   normalized.Model,
 		Escrow:                  escrowPin,
 		InputTokens:             prompt.tokens,

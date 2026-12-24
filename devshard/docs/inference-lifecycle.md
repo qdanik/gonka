@@ -240,6 +240,8 @@ challenge-induced voting that may still need the payload to verify.
 A wall-clock-only gate is unsafe in the opposite direction at low
 traffic. Both must pass.
 
+Trigger C never seals a made video, that is a finish that claims no input tokens and some output tokens, because making it may take longer than the whole grace.
+
 **Trigger C is explicitly a temporary measure.** It is the only
 trigger that seals an inference whose validation outcome is still
 formally undecided. It is justified today only because the chain
@@ -255,23 +257,23 @@ Under v2 composition, **Trigger A** waits only for the nonce gate before sealing
 via `GetEscrow`) and do not feed into the state root, so adjusting
 governance defaults only affects newly created sessions.
 
-### Requested check
+### On-demand validation
 
-The escrow owner can ask any host except the executor to check a Finished answer, sampled or not (`SessionService.RequestCheck`). The host answers `TAKEN` or the rule that refuses it, and a taken check runs through the same queue and publishes the same `MsgValidation` as a sampled one. State rules, signed bytes and roots do not change.
+The escrow owner can ask any host except the executor to validate a Finished answer, sampled or not (`SessionService.RequestValidation`). The host answers `TAKEN` or the rule that refuses it, and a taken validation runs through the same queue and publishes the same `MsgValidation` as a sampled one. State rules, signed bytes and roots do not change.
 
 | Answer | Meaning |
 |---|---|
-| `TAKEN` | Queued. This promises an attempt, not a result; the result appears in the host's mempool. The same call sent again answers `ALREADY_CHECKED` while the attempt runs and `CANNOT_CHECK` once it has ended without a verdict, and never counts toward the limit a second time |
+| `TAKEN` | Queued. This promises an attempt, not a result; the result appears in the host's mempool. The same call sent again answers `ALREADY_VALIDATED` while the attempt runs and `CANNOT_VALIDATE` once it has ended without a verdict, and never counts toward the limit a second time |
 | `NOT_FINISHED` | Not live here, or not Finished: still running, vote open, resolved or sealed |
 | `OWN_ANSWER` | One of this address's slots executed it |
-| `ALREADY_CHECKED` | This address has validated it, or is validating it now. Also the answer to a repeated call whose first reply was lost |
-| `TOO_LATE` | The state clock is past `max(ConfirmedAt, StartedAt) + ExecutionTimeout + InferenceSealGraceSeconds/2`, the session is not Active, or fewer than 32 nonces are left before the active limit |
-| `CANNOT_CHECK` | This host cannot judge this answer: it took the check earlier and the attempt ended without a verdict, or its own drawn check found that the answer cannot be compared |
+| `ALREADY_VALIDATED` | This address has validated it, or is validating it now. Also the answer to a repeated call whose first reply was lost |
+| `TOO_LATE` | The state clock is past `max(ConfirmedAt, StartedAt) + ExecutionTimeout + InferenceSealGraceSeconds/2`, the session is not Active, or fewer than 32 nonces are left before the active limit. The state clock does not count for a made video |
+| `CANNOT_VALIDATE` | This host cannot judge this answer: it took the validation earlier and the attempt ended without a verdict, or its own sampled validation found that the answer cannot be compared |
 | `UNAVAILABLE` | The host does not validate, is stopping, has requests disabled or has a full queue |
-| `NO_CREDIT` | No validation credit for the model, the model is not served here, or the answer is a video and the host is checking another one |
-| `QUOTA` | This host's share of the limit is used up, see [attacks.md](attacks.md), "Requested checks" |
+| `NO_CREDIT` | No validation credit for the model, the model is not served here, or the answer is a video and the host is validating another one |
+| `QUOTA` | This host's share of the limit is used up, see [attacks.md](attacks.md), "On-demand validation" |
 
-A "valid" result adds valid weight and leaves the record Finished, so another host can be asked about the same answer. An "invalid" result moves it to Challenged and the usual vote decides. Two cases are treated more carefully than in a sampled validation, see [attacks.md](attacks.md), "Requested checks".
+A "valid" result adds valid weight and leaves the record Finished, so another host can be asked about the same answer. An "invalid" result moves it to Challenged and the usual vote decides. Two cases are treated more carefully than in a sampled validation, see [attacks.md](attacks.md), "On-demand validation".
 
 **A vote that opens after a valid majority.** Opening a vote does not count the tallies. If "valid" weight is already above `VoteThreshold` when the "invalid" result arrives, the record stays Challenged until one more host votes. With the threshold at half of the slots, that vote closes it as Validated whichever way it goes. If no host is left to vote, the record stays Challenged until the final drain and the executor stays paid.
 
@@ -401,7 +403,7 @@ The gateway and every host of a group run one version, so executor and validator
 
 An engine failure costs the executor nothing unless a validator samples it. A sampled one is invalid when a majority of the group can serve the request, even if the executor's node failed only for a moment.
 
-A video request has rules of its own: every failure is a finish at zero cost, and validators check the tokens it claims, with the reason `false_video_claim`, and one step of the video on their own ML node, which gives a valid vote or none ([video-generation.md](./video-generation.md)).
+A video request has rules of its own: every failure is a finish at zero cost, and validators check the tokens it claims, with the reason `false_video_claim`, and one step of the video on their own ML node, which gives a valid vote or none, and an invalid one with the reason `video_not_opened` when the executor does not open its video in time ([video-generation.md](./video-generation.md)).
 
 ## 8. A restarted executor rebuilds a lost finish
 
@@ -411,7 +413,7 @@ An execution-timeout vote challenges the executor once, with no payload and no d
 
 - It works the same for chats and videos. A stored video failure or engine failure (§7) gives its finish at zero cost.
 - It also works while the executor has not applied the `MsgConfirmStart` of the inference, because the voter checks the finish against its own record.
-- With nothing stored the answer has no finish and the timeout stands. The same holds when storage fails three reads in a row or the rebuild takes longer than a minute.
-- A challenge does not wait for a run that a request with the prompt started, because that run may take as long as the model needs.
+- With nothing stored the answer has no finish and the timeout stands, unless the executor shows that it is [still making a video](./video-generation.md#no-execution-timeout). The same holds when storage fails three reads in a row or the rebuild takes longer than a minute.
+- A challenge does not wait for a run that a request with the prompt started, because that run may take as long as the model needs. Only a video whose session has ended is waited for, up to 30 seconds.
 
 [attacks.md](./attacks.md#challenges-that-make-a-host-read-storage) states how much storage work a peer can cause.

@@ -30,6 +30,7 @@ import (
 	"devshard/cmd/gateway/limits"
 	"devshard/cmd/gateway/metrics"
 	"devshard/cmd/gateway/nonces"
+	"devshard/cmd/gateway/ondemand"
 	"devshard/cmd/gateway/perf"
 	"devshard/cmd/gateway/registry"
 	"devshard/cmd/gateway/scheduler"
@@ -153,7 +154,7 @@ type gateway struct {
 	events       *journal.Journal
 	warmup       *warmup.Prober
 	hostPings    *hostping.Pinger
-	checks       *requestedChecks
+	onDemand     *ondemand.Service
 	heights      *heights.Oracle
 	governance   *runtimeParams
 	chain        *commonchain.Client
@@ -255,7 +256,7 @@ func compose(ctx context.Context, values env.Values, storageDir string, gatewayS
 	devshardWork := make(chan struct{}, 1)
 	depletion := &depletionNotice{}
 	finishes := &finishNotice{}
-	answerChecks := &requestedChecks{}
+	onDemand := &onDemandValidations{}
 	shadowProbes := shadow.New(clock, probeBounds{configuration: configHolder, snapshots: observer})
 	escrows, router, prober, err := newRouting(routingDeps{
 		Sessions:     sources.Serving,
@@ -275,14 +276,14 @@ func compose(ctx context.Context, values env.Values, storageDir string, gatewayS
 		Journal:      events,
 		Timeouts:     raceObserver,
 		Shadow:       shadowProbes,
-		Checks:       answerChecks,
+		OnDemand:     onDemand,
 		Now:          clock,
 	})
 	if err != nil {
 		return nil, err
 	}
 	hosts.SetUnvoteableSource(escrows)
-	answerChecks.open(configuration, gatewayStore, escrows, telemetry, events, clock)
+	onDemand.open(configuration, gatewayStore, escrows, telemetry, events, clock)
 	retention := newSessionRetention(storageDir, configuration.Server.SessionRetentionEpochs, gatewayStore, escrows)
 	observer.Subscribe(func(snapshot chain.PhaseSnapshot) { retention.observe(ctx, snapshot) })
 	observer.Subscribe(func(snapshot chain.PhaseSnapshot) { escrows.ShareChainMaxNonce(snapshot.MaxNonce) })
@@ -347,6 +348,7 @@ func compose(ctx context.Context, values env.Values, storageDir string, gatewayS
 		Picker: router, Escrows: escrows, Records: gatewayStore,
 		Hosts: videos.NewHosts(environmentSigner{}, clock), Voter: videoVoter, Events: events, Now: clock,
 	})
+	escrows.SkipVideosBeingMade(videoMaker.IsBeingMade)
 	shadowProbes.Bind(shadow.Binding{
 		Escrows:  escrows,
 		Lifetime: ctx,
@@ -407,7 +409,7 @@ func compose(ctx context.Context, values env.Values, storageDir string, gatewayS
 		metrics.NewFundingCollector(fundingModels(manager), deadlineCounts(manager)),
 	)
 
-	serverDeps := api.Deps{
+	server, err := api.New(api.Deps{
 		Config:     configHolder,
 		Escrows:    escrows,
 		Inference:  races,
@@ -446,11 +448,8 @@ func compose(ctx context.Context, values env.Values, storageDir string, gatewayS
 		StatsTokenizerFallbacks: metrics.NewStatsTokenizerRecorder(telemetry),
 		RequestBodies:           requestBodies,
 		MediaBodies:             mediaBodies,
-	}
-	if answerChecks.service != nil {
-		serverDeps.Checks = answerChecks.service
-	}
-	server, err := api.New(serverDeps)
+		OnDemand:                onDemand.service,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -470,7 +469,7 @@ func compose(ctx context.Context, values env.Values, storageDir string, gatewayS
 		manager:      manager,
 		router:       router,
 		races:        races,
-		checks:       answerChecks,
+		onDemand:     onDemand.service,
 		owedVotes:    owedVotes,
 		videos:       videoMaker,
 		finishes:     finishes,
