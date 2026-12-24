@@ -24,7 +24,7 @@ func expectedProfile(adjust func(*Profile)) Profile {
 			Audio:  modalities.AudioSettings{Policy: modalities.Reject, MaxCount: 10, TokensEstimate: 8192},
 			Files:  modalities.FileSettings{Policy: modalities.Reject, MaxCount: 10},
 
-			VideoGeneration: modalities.VideoGenerationSettings{Policy: modalities.Reject, MaxPerHost: 2, MaxTokens: 500000},
+			VideoGeneration: modalities.VideoGenerationSettings{Policy: modalities.Reject, MaxPerHost: 2, MaxTokens: 500000, Limits: modalities.GeneralVideoLimits(), AspectRatios: []string{}},
 		},
 		ToolsMaxCount: defaultToolsMaxCount, PatternBudgetBytes: defaultPatternBudgetBytes,
 	}
@@ -61,6 +61,13 @@ func TestPresetsDeclareTheirModelDeltas(t *testing.T) {
 		})},
 		{presetGLMFlashForTest, glm53FlashModelID, expectedProfile(func(profile *Profile) { profile.Thinking = ThinkingForceOn })},
 		{PresetDefault, presetsTestQwenModel, expectedProfile(func(*Profile) {})},
+		{presetMinimaxH3ForTest, minimaxH3ModelID, expectedProfile(func(profile *Profile) {
+			profile.Modalities.VideoGeneration.Limits.Seconds = modalities.VideoRange{Lowest: 4, Highest: 15}
+			profile.Modalities.VideoGeneration.Limits.FPS = modalities.VideoRange{Lowest: 24, Highest: 24}
+			profile.Modalities.VideoGeneration.Limits.Width.Lowest = 32
+			profile.Modalities.VideoGeneration.Limits.Height.Lowest = 32
+			profile.Modalities.VideoGeneration.AspectRatios = []string{"21:9", "16:9", "4:3", "1:1", "3:4", "9:16"}
+		})},
 	}
 	for _, testCase := range cases {
 		t.Run(string(testCase.preset), func(t *testing.T) {
@@ -168,9 +175,9 @@ func TestThinkingDispositionTextRoundTrip(t *testing.T) {
 
 // Test flow:
 //  1. List the preset names.
-//  2. Assert all four are present in sorted order and each resolves in the catalog.
+//  2. Assert all five are present in sorted order and each resolves in the catalog.
 func TestPresetCatalog(t *testing.T) {
-	want := []PresetName{PresetDefault, presetGLMFlashForTest, presetKimiForTest, presetMinimaxForTest}
+	want := []PresetName{PresetDefault, presetGLMFlashForTest, presetKimiForTest, presetMinimaxForTest, presetMinimaxH3ForTest}
 	got := PresetNames()
 	if len(got) != len(want) {
 		t.Fatalf("PresetNames() = %v, want %v", got, want)
@@ -203,16 +210,16 @@ func TestModelSettingIsEmpty(t *testing.T) {
 
 // Test flow:
 //  1. Load the embedded preset files.
-//  2. Assert the four presets load, and every built-in model is bound by exactly one of them.
+//  2. Assert the five presets load, and every built-in model is bound by exactly one of them.
 func TestEveryEmbeddedPresetComposes(t *testing.T) {
 	profiles, bindings, err := loadPresets(embeddedPresetFiles)
 	if err != nil {
 		t.Fatalf("loadPresets(embedded) error = %v", err)
 	}
-	if len(profiles) != 4 {
-		t.Errorf("presets = %d, want 4", len(profiles))
+	if len(profiles) != 5 {
+		t.Errorf("presets = %d, want 5", len(profiles))
 	}
-	want := map[string]PresetName{kimiModelID: presetKimiForTest, minimaxModelID: presetMinimaxForTest, glm53FlashModelID: presetGLMFlashForTest}
+	want := map[string]PresetName{kimiModelID: presetKimiForTest, minimaxModelID: presetMinimaxForTest, glm53FlashModelID: presetGLMFlashForTest, minimaxH3ModelID: presetMinimaxH3ForTest}
 	if !reflect.DeepEqual(bindings, want) {
 		t.Errorf("bindings = %v, want %v", bindings, want)
 	}
@@ -222,7 +229,7 @@ func TestEveryEmbeddedPresetComposes(t *testing.T) {
 //  1. Load preset folders with no default, a default that leaves a choice unset, a misspelt knob, an out-of-range floor, and one model bound by two presets.
 //  2. Assert each folder is refused rather than loaded half way, and a folder with only a valid default loads.
 func TestBrokenPresetFilesAreRefused(t *testing.T) {
-	validDefault := &fstest.MapFile{Data: []byte(`{"models":[],"filters":{"thinking_template_key":"enable_thinking","reasoning_effort":{"mode":"forward"},"tools":"allow","parallel_tool_calls":"keep","images":"reject","images_max_count":100,"images_max_pixels":178956970,"image_tokens_cap":4096,"videos":"reject","videos_max_count":10,"video_tokens_estimate":8192,"audio":"reject","audio_max_count":10,"audio_tokens_estimate":8192,"files":"reject","files_max_count":10,"video_generation":"reject","video_generation_max_per_host":2,"video_generation_max_tokens":500000,"tools_max_count":128,"pattern_budget_bytes":4096}}`)}
+	validDefault := &fstest.MapFile{Data: []byte(`{"models":[],"filters":{"thinking_template_key":"enable_thinking","reasoning_effort":{"mode":"forward"},"tools":"allow","parallel_tool_calls":"keep","images":"reject","images_max_count":100,"images_max_pixels":178956970,"image_tokens_cap":4096,"videos":"reject","videos_max_count":10,"video_tokens_estimate":8192,"audio":"reject","audio_max_count":10,"audio_tokens_estimate":8192,"files":"reject","files_max_count":10,"video_generation":"reject","video_generation_max_per_host":2,"video_generation_max_tokens":500000,"video_generation_min_seconds":1,"video_generation_max_seconds":120,"video_generation_min_fps":1,"video_generation_max_fps":120,"video_generation_min_width":16,"video_generation_max_width":4096,"video_generation_min_height":16,"video_generation_max_height":4096,"tools_max_count":128,"pattern_budget_bytes":4096}}`)}
 	cases := map[string]fstest.MapFS{
 		"default_missing":               {"presets/a.json": {Data: []byte(`{"models":[],"filters":{}}`)}},
 		"default_leaves_a_choice_unset": {"presets/default.json": {Data: []byte(`{"models":[],"filters":{}}`)}},

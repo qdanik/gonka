@@ -33,7 +33,7 @@ The `/devshard/{id}/…` prefix pins a request to one escrow instead of letting 
 
 ### Configuring a model's filters
 
-Each model's request filters are a preset, filters set over it, or both (`api/admin_filters.go`). A model nobody configured runs its built-in binding — Kimi-K2.6 `kimi`, MiniMax-M2.7 `minimax`, GLM-5.3-Flash `glm_flash` — or `default`. A setting applies to the next request; no restart.
+Each model's request filters are a preset, filters set over it, or both (`api/admin_filters.go`). A model nobody configured runs its built-in binding — Kimi-K2.6 `kimi`, MiniMax-M2.7 `minimax`, MiniMax-H3 `minimax_h3`, GLM-5.3-Flash `glm_flash` — or `default`. A setting applies to the next request; no restart.
 
 ```sh
 curl -X PUT -H "Authorization: Bearer $DEVSHARD_ADMIN_API_KEY" \
@@ -58,6 +58,7 @@ Every filter a built-in preset uses is a knob; [`filters/README.md`](../filters/
 | `force_zero_penalties`, `reject_structured_outputs`, `allow_safety_identifier`, `keep_reasoning_split`, `default_reasoning_split`, `output_tokens_floor` | as named | Kimi's and MiniMax's deltas, open to any model |
 | `images`, `videos`, `audio`, `files`, `images_max_count`, `videos_max_count`, `audio_max_count`, `files_max_count`, `images_max_pixels`, `image_tokens_cap`, `video_tokens_estimate`, `audio_tokens_estimate` | `allow`/`reject`, integers | whether a request may carry images, video, audio or text files, off for every model, and how much of them ("Media and text files") |
 | `video_generation`, `video_generation_max_per_host`, `video_generation_max_tokens` | `allow`/`reject`, integers | whether the model generates videos through `/v1/videos`, off for every model, how many one host makes at once and the dearest one ("Video generation") |
+| `video_generation_min_seconds`, `video_generation_max_seconds`, `video_generation_min_fps`, `video_generation_max_fps`, `video_generation_min_width`, `video_generation_max_width`, `video_generation_min_height`, `video_generation_max_height`, `video_generation_aspect_ratios` | integers, a list of ratios | the length, frame rate, size and shape of a video the model takes ("Video generation") |
 | `tools_max_count`, `pattern_budget_bytes` | integers, 1 to 256 and 1 to 8192 | how many entries `tools` may carry (default 256) and how many bytes of distinct regular-expression text one request's schemas may carry (default 4096); any value from 1 up to the ceiling is accepted and a value outside that range is a 400; a setting that stores either knob is unreadable to a gateway release that predates it, which runs the model's built-in filters instead |
 
 A new model with a Kimi-like template but its own key and a cooler temperature is one call:
@@ -112,7 +113,10 @@ curl -X PATCH -H "Authorization: Bearer $DEVSHARD_ADMIN_API_KEY" \
     "videos": "reject", "videos_max_count": 10, "video_tokens_estimate": 8192,
     "audio": "reject", "audio_max_count": 10, "audio_tokens_estimate": 8192,
     "files": "reject", "files_max_count": 10,
-    "video_generation": "reject", "video_generation_max_per_host": 2, "video_generation_max_tokens": 500000
+    "video_generation": "reject", "video_generation_max_per_host": 2, "video_generation_max_tokens": 500000,
+    "video_generation_min_seconds": 1, "video_generation_max_seconds": 120, "video_generation_min_fps": 1, "video_generation_max_fps": 120,
+    "video_generation_min_width": 16, "video_generation_max_width": 4096, "video_generation_min_height": 16, "video_generation_max_height": 4096,
+    "video_generation_aspect_ratios": []
   },
   "limits": {"default_max_tokens": 4096, "max_tokens_cap": 4096, "max_model_len": 262144, "source": "global"}
 }
@@ -173,6 +177,23 @@ curl -X PATCH -H "Authorization: Bearer $DEVSHARD_ADMIN_API_KEY" \
 | `video_generation`: `allow` or `reject` | `reject` | | an order for a model that is off is a 400 |
 | `video_generation_max_per_host` | 2 | 1 to 64 | how many videos one host makes for this gateway at once; with every host full an order is a 503 with `Retry-After: 30` |
 | `video_generation_max_tokens` | 500 000 | 1 to 235 929 600 | the dearest video a client may order; a dearer one is a 400 that names both numbers |
+| `video_generation_min_seconds`, `video_generation_max_seconds` | 1, 120 | 1 to 120 | how long a video may be |
+| `video_generation_min_fps`, `video_generation_max_fps` | 1, 120 | 1 to 120 | its frame rate |
+| `video_generation_min_width`, `video_generation_max_width` | 16, 4096 | 16 to 4096 | its width in pixels |
+| `video_generation_min_height`, `video_generation_max_height` | 16, 4096 | 16 to 4096 | its height in pixels |
+| `video_generation_aspect_ratios` | `[]`, any shape | `W:H`, each part 1 to 4096 | the shapes a video may have |
+
+An order outside these is a 400 before any host is asked, for example `model "MiniMaxAI/MiniMax-H3" does not make this video: seconds must be between 4 and 15, got 20`. An order that leaves out `size`, `seconds` or `fps` asks for 1280x720, 4 s and 24 fps, and these are checked like given values. A minimum above its maximum is refused. A size has a ratio when its shape is within 5% of it: 1344x768 and 832x480 count as 16:9, 1280x768 does not. The host sends the engine the nearest of `21:9`, `16:9`, `4:3`, `1:1`, `3:4` and `9:16`, so a model allowed another ratio still gets one of these names.
+
+`MiniMaxAI/MiniMax-H3` has a built-in preset with 4 to 15 seconds, 24 fps, sides of at least 32 pixels and those six ratios; generation stays off until an operator turns it on. 1920x1080 for 15 seconds costs 729 000 tokens, above the default `video_generation_max_tokens`. The engine rounds each side of an H3 video down to a multiple of 32, so 1280x720 is made as 1280x704 and 1920x1080 as 1920x1056, while the gateway checks, prices and shows the size that was ordered; a side under 32 would round to 0.
+
+```sh
+curl -X PATCH -H "Authorization: Bearer $DEVSHARD_ADMIN_API_KEY" \
+  "$GATEWAY/v1/admin/filters/MiniMaxAI/MiniMax-H3" \
+  -d '{"filters":{"video_generation":"allow","video_generation_max_tokens":750000}}'
+```
+
+A gateway older than these filters reads a stored setting that carries one as unreadable and runs the model on its built-in preset, which has video generation off; its PATCH of that model answers 409 until a PUT or DELETE replaces or removes the setting.
 
 With generation on, `video` is among the model's `output_modalities` in `GET /v1/models`.
 

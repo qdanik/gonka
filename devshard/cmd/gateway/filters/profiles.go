@@ -116,6 +116,16 @@ func (profile *Profile) Knobs() FilterKnobs {
 		OutputTokensFloor:         &resolved.OutputTokensFloor,
 		ToolsMaxCount:             &resolved.ToolsMaxCount,
 		PatternBudgetBytes:        &resolved.PatternBudgetBytes,
+
+		VideoGenerationMinSeconds:   &resolved.Modalities.VideoGeneration.Limits.Seconds.Lowest,
+		VideoGenerationMaxSeconds:   &resolved.Modalities.VideoGeneration.Limits.Seconds.Highest,
+		VideoGenerationMinFPS:       &resolved.Modalities.VideoGeneration.Limits.FPS.Lowest,
+		VideoGenerationMaxFPS:       &resolved.Modalities.VideoGeneration.Limits.FPS.Highest,
+		VideoGenerationMinWidth:     &resolved.Modalities.VideoGeneration.Limits.Width.Lowest,
+		VideoGenerationMaxWidth:     &resolved.Modalities.VideoGeneration.Limits.Width.Highest,
+		VideoGenerationMinHeight:    &resolved.Modalities.VideoGeneration.Limits.Height.Lowest,
+		VideoGenerationMaxHeight:    &resolved.Modalities.VideoGeneration.Limits.Height.Highest,
+		VideoGenerationAspectRatios: &resolved.Modalities.VideoGeneration.AspectRatios,
 	}
 }
 
@@ -144,6 +154,7 @@ func (profile *Profile) clone() Profile {
 	copied.ReasoningEffort.Allowed = slices.Clone(profile.ReasoningEffort.Allowed)
 	copied.Sampling = profile.Sampling.clone()
 	copied.TemplateKwargs = profile.TemplateKwargs.clone()
+	copied.Modalities.VideoGeneration.AspectRatios = slices.Clone(profile.Modalities.VideoGeneration.AspectRatios)
 	return copied
 }
 

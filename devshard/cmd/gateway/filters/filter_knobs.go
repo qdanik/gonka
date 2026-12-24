@@ -52,6 +52,16 @@ type FilterKnobs struct {
 	OutputTokensFloor         *uint64                  `json:"output_tokens_floor,omitempty"`
 	ToolsMaxCount             *int                     `json:"tools_max_count,omitempty"`
 	PatternBudgetBytes        *int                     `json:"pattern_budget_bytes,omitempty"`
+
+	VideoGenerationMinSeconds   *uint64   `json:"video_generation_min_seconds,omitempty"`
+	VideoGenerationMaxSeconds   *uint64   `json:"video_generation_max_seconds,omitempty"`
+	VideoGenerationMinFPS       *uint64   `json:"video_generation_min_fps,omitempty"`
+	VideoGenerationMaxFPS       *uint64   `json:"video_generation_max_fps,omitempty"`
+	VideoGenerationMinWidth     *uint64   `json:"video_generation_min_width,omitempty"`
+	VideoGenerationMaxWidth     *uint64   `json:"video_generation_max_width,omitempty"`
+	VideoGenerationMinHeight    *uint64   `json:"video_generation_min_height,omitempty"`
+	VideoGenerationMaxHeight    *uint64   `json:"video_generation_max_height,omitempty"`
+	VideoGenerationAspectRatios *[]string `json:"video_generation_aspect_ratios,omitempty"`
 }
 
 func composeOver(base Profile, knobs FilterKnobs) (*Profile, error) {
@@ -90,6 +100,17 @@ func (knobs FilterKnobs) applyTo(profile *Profile) {
 	setIfPresent(&profile.Modalities.VideoGeneration.Policy, knobs.VideoGeneration)
 	setIfPresent(&profile.Modalities.VideoGeneration.MaxPerHost, knobs.VideoGenerationMaxPerHost)
 	setIfPresent(&profile.Modalities.VideoGeneration.MaxTokens, knobs.VideoGenerationMaxTokens)
+	setIfPresent(&profile.Modalities.VideoGeneration.Limits.Seconds.Lowest, knobs.VideoGenerationMinSeconds)
+	setIfPresent(&profile.Modalities.VideoGeneration.Limits.Seconds.Highest, knobs.VideoGenerationMaxSeconds)
+	setIfPresent(&profile.Modalities.VideoGeneration.Limits.FPS.Lowest, knobs.VideoGenerationMinFPS)
+	setIfPresent(&profile.Modalities.VideoGeneration.Limits.FPS.Highest, knobs.VideoGenerationMaxFPS)
+	setIfPresent(&profile.Modalities.VideoGeneration.Limits.Width.Lowest, knobs.VideoGenerationMinWidth)
+	setIfPresent(&profile.Modalities.VideoGeneration.Limits.Width.Highest, knobs.VideoGenerationMaxWidth)
+	setIfPresent(&profile.Modalities.VideoGeneration.Limits.Height.Lowest, knobs.VideoGenerationMinHeight)
+	setIfPresent(&profile.Modalities.VideoGeneration.Limits.Height.Highest, knobs.VideoGenerationMaxHeight)
+	if knobs.VideoGenerationAspectRatios != nil {
+		profile.Modalities.VideoGeneration.AspectRatios = slices.Clone(*knobs.VideoGenerationAspectRatios)
+	}
 	setIfPresent(&profile.ToolsMaxCount, knobs.ToolsMaxCount)
 	setIfPresent(&profile.PatternBudgetBytes, knobs.PatternBudgetBytes)
 	if knobs.DefaultReasoningSplit != nil {
