@@ -1,11 +1,14 @@
 """One host records a generation, the other one checks one step of it. CPU, small random models."""
 
+import os
+import time
+
 import numpy as np
 import pytest
 import torch
 from diffusers import UniPCMultistepScheduler
 
-from gonka_video import poc, store
+from gonka_video import poc, poc_queue, store
 from gonka_video.calls import Denoiser, Record, Replay
 from gonka_video.commit import Refused, pick
 from gonka_video.poc_models import Reflections
@@ -100,12 +103,13 @@ class Node:
         self.pipeline.run(self.transformer, request)
 
     def record(self, name="host", request=REQUEST, commit=REQUEST, skip=(), change=None):
-        self.pipeline.model.skip, record = skip, Record(commit)
+        self.steps = []
+        self.pipeline.model.skip, record = skip, Record(commit, self.steps.append)
         self.run(record, request)
         rounds = record.rounds()
         if change:
             change(rounds)
-        store.create(name)
+        store.create(name, dict(mode="record", request=commit))
         save(name, commit, rounds)
         store.write(name, "video.mp4", b"video")
         return Generation(name)
@@ -122,6 +126,49 @@ class Node:
 def test_honest_host_passes(family, k):
     numbers = Node(family).check(Node(family).record(), k)
     assert decide(numbers, Limits(difference=0.01, novelty=0.9, part=0.9, chain=0.01)) == []
+
+
+@pytest.mark.parametrize("family", [Wan, H3])
+def test_progress_has_each_step(family):
+    node = Node(family)
+    node.record()
+    assert sorted(set(node.steps)) == list(range(1, STEPS + 1)) and node.steps == sorted(node.steps)
+
+
+def test_checks_go_first_and_one_engine_gets_a_job():
+    for name in ("first", "second", "check"):
+        store.create(name, dict(mode="record", request=REQUEST))
+        store.put(name, first=name == "check")
+    store.remove("first")
+    assert [store.take() for _ in range(3)] == ["check", "second", None]
+
+
+def test_state_of_a_job(monkeypatch):
+    store.create("job", dict(mode="record", request=REQUEST))
+    store.put("job")
+    assert store.state("job")["status"] == "queued"
+    store.take()
+    store.write("job", "progress", b"11 40")
+    now = store.state("job")
+    assert (now["status"], now["step"], now["steps"], now["progress"]) == ("in_progress", 11, 40, 25)
+    monkeypatch.setattr(store, "SILENT", -1)
+    assert store.state("job")["status"] == "failed"
+    store.write("job", "result.json", b'{"status": "completed"}')
+    assert store.state("job")["status"] == "completed"
+
+
+def test_latents_are_deleted_before_the_video():
+    def age(name, hours):
+        os.utime(store.path("job", name), (time.time() - hours * 3600,) * 2)
+        store.sweep()
+
+    store.create("job", dict(mode="record", request=REQUEST))
+    store.write("job", "state-0.bin", b"latents")
+    store.write("job", "video.mp4", b"video")
+    age("state-0.bin", store.KEEP_STATES_HOURS + 1)
+    assert store.has("job", "video.mp4") and not store.has("job", "state-0.bin")
+    age("job.json", store.KEEP_HOURS + 1)
+    assert store.state("job") is None
 
 
 @pytest.mark.parametrize("family", [Wan, H3])
@@ -194,21 +241,59 @@ class Block(torch.nn.Linear):
 
 
 class PoCModel:
-    device, poc_latent, poc_context = "cpu", (4, 2, 16, 16), (8, 16)
+    device, poc_times, poc_latent, poc_text = "cpu", (1000.0, 500.0), (4, 2, 16, 16), (8, 16)
 
     def __init__(self):
         torch.manual_seed(3)
         self.block = Block(16, 16)
-        self.reflect = Reflections([torch.nn.Sequential(self.block)], "Block").set
+        self.reflections = Reflections([torch.nn.Sequential(self.block)], "Block")
 
-    def forward(self, x, t, c):
-        return torch.sin(self.block(x.flatten(1, 2).flatten(1, 2)) * 9 + c.mean((1, 2))[:, None, None]).reshape(x.shape)
+    def forward(self, x, t, text, keys):
+        self.reflections.keys = keys
+        y = self.block(x.flatten(1, 2).flatten(1, 2)) * 9 + text.mean((1, 2))[:, None, None] + t / 1000
+        return torch.sin(y).reshape(x.shape)
 
 
-def test_poc_finds_artifacts_of_another_key():
+def test_poc_finds_artifacts_of_another_key(monkeypatch):
     stat = dict(dist_threshold=0.04, p_mismatch=0.001, fraud_threshold=0.01)
-    artifacts = poc.generate(PoCModel(), "block", "key", list(range(6)), 4)
-    good = poc.validate(PoCModel(), "block", "key", artifacts, 3, **stat)
-    bad = poc.validate(PoCModel(), "block", "other key", artifacts, 3, **stat)
+    artifacts = poc.generate(PoCModel(), "block", "key", list(range(6)))["artifacts"]
+    monkeypatch.setattr(poc, "BATCH", 4)  # each node has its own batch
+    good = poc.validate(PoCModel(), "block", "key", artifacts, **stat)
+    bad = poc.validate(PoCModel(), "block", "other key", artifacts, **stat)
     assert (good["n_mismatch"], good["fraud_detected"]) == (0, False)
     assert (bad["n_mismatch"], bad["fraud_detected"]) == (6, True)
+
+
+def test_poc_queue_does_tasks_first_and_mines_until_the_order_is_gone(monkeypatch):
+    monkeypatch.setenv("GONKA_VIDEO_SECRET", "engine")
+    monkeypatch.setattr(poc, "BATCH", 2)
+    generate, seen = poc.generate, []
+
+    def slow(model, block_hash, public_key, nonces):
+        seen.append(nonces)
+        if len(seen) == 3:
+            poc_queue.take(poc_queue.ORDER)
+        return generate(model, block_hash, public_key, nonces)
+
+    monkeypatch.setattr(poc, "generate", slow)
+    poc_queue.write(poc_queue.ORDER, dict(block_hash="block", public_key="key", start=1, step=10))
+    poc_queue.write("1.task", dict(do="generate", block_hash="block", public_key="key", nonces=[7]))
+    poc_queue.write("2.task", dict(do="unknown"))
+    poc_queue.work(PoCModel())
+    assert seen == [[7], [1, 11], [21, 31]]
+    assert [a["nonce"] for a in poc_queue.take("1.done")["artifacts"]] == [7] and "error" in poc_queue.take("2.done")
+    made = [a["nonce"] for name in poc_queue.names(".nonces") for a in poc_queue.take(name)["artifacts"]]
+    assert made == [1, 11, 21, 31] and poc_queue.names() == []
+
+
+def test_noise_is_the_same_on_all_devices():
+    """These values come from SplitMix64 in plain integers."""
+    mask, key, stream = (1 << 64) - 1, 0x0123456789ABCDEF, 5
+
+    def mix(z):
+        z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & mask
+        z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & mask
+        return z ^ (z >> 31)
+
+    want = b"".join(mix((mix(key + stream) + i * 0x9E3779B97F4A7C15) & mask).to_bytes(8, "little") for i in (1, 2, 3))
+    assert poc.noise(torch.tensor([key]), stream, (4, 5)).numpy().tobytes() == want[:20]

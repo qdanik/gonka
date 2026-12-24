@@ -6,10 +6,10 @@ engine that `MLNODE_VLLM_MODULE` names. The video image sets it to `gonka_video.
 
 ## Image
 
-`ghcr.io/millcreek-rd/mlnode:4.1.0-video-rc3`. The package is private: use `docker login ghcr.io` first. To build it:
+`ghcr.io/millcreek-rd/mlnode:4.1.0-video-rc4`. The package is private: use `docker login ghcr.io` first. To build it:
 
 ```bash
-VERSION=4.1.0-video-rc3 make -C mlnode build-video
+VERSION=4.1.0-video-rc4 make -C mlnode build-video
 ```
 
 The engine uses CUDA 13 and needs an NVIDIA driver of version 580 or newer. A data center GPU can have an older driver:
@@ -38,7 +38,7 @@ the audio track.
 
 ```bash
 docker run -d --gpus all --network host --shm-size 16g -v $PWD/models:/models:ro \
-  ghcr.io/millcreek-rd/mlnode:4.1.0-video-rc3 python -m uvicorn api.app:app --host 0.0.0.0 --port 8080
+  ghcr.io/millcreek-rd/mlnode:4.1.0-video-rc4 python -m uvicorn api.app:app --host 0.0.0.0 --port 8080
 
 curl -X POST localhost:8080/api/v1/inference/up -H 'Content-Type: application/json' -d '{
   "model": "/models/Wan2.2-T2V-A14B-Diffusers", "dtype": "auto", "additional_args": ["--max-num-seqs", "1"]}'
@@ -50,13 +50,28 @@ For a node of the network use `deploy/join/docker-compose.mlnode-video.yml` toge
 
 ## Use
 
+A request goes to the queue of the node and returns at once:
+
 ```bash
 curl -X POST localhost:8080/v1/videos/committed -F prompt="A red fox runs through deep snow" -F size=832x480 \
   -F num_frames=81 -F num_inference_steps=40 -F guidance_scale=4.0 -F guidance_scale_2=3.0 -F flow_shift=12.0 -F seed=0
-curl -o video.mp4 localhost:8080/v1/videos/committed/<id>/content
+
+curl localhost:8080/v1/videos/committed/<id>                          # status, step, progress
+curl -o video.mp4 localhost:8080/v1/videos/committed/<id>/content     # accepts Range
+curl -X DELETE localhost:8080/v1/videos/committed/<id>                # stops the generation at its next step
 ```
 
-Another node checks this video. `request` and `commitment` come from the answer of the first call. `randomness` must come
+| `status` | More fields |
+| --- | --- |
+| `queued` | |
+| `in_progress` | `step`, `steps`, `progress` in percent |
+| `completed` | `commitment` (`id`, `root`), `seconds` |
+| `failed` | `error` |
+
+`content` returns 409 until the status is `completed`. There is no part of the video before the end: the model calculates
+all frames at the same time. All GPUs of a node share one queue, and a check goes before the generations that wait.
+
+Another node checks this video. `request` and `commitment` come from the status of the completed video. `randomness` must come
 from the chain after the commitment. Without it the validator makes a value, which is correct for tests only.
 
 ```bash
@@ -69,8 +84,23 @@ The answer has `valid`, `reasons`, the selected `round` and the four numbers. Th
 [README of the plugin](../packages/video/README.md) explains them and has the limits for each model. The status 502 means
 that the executor did not answer.
 
-PoC uses the MLNode routes `/api/v1/inference/pow/init/generate`, `generate`, `status` and `stop`. Send
-`stat_test.dist_threshold` of 0.04. The default for language models refuses honest nodes.
+## PoC
+
+PoC uses the MLNode routes `/api/v1/inference/pow/init/generate`, `generate`, `status` and `stop`. One nonce of Wan 2.2
+is two calls of the transformer with 16 tokens, one call for each expert. An H100 makes 32,000 nonces in one minute. A
+running generation waits for the PoC between two model calls and continues after it.
+
+A nonce is wrong when more than `dist_threshold` of its 2048 bits differ. The defaults of the plugin are
+`dist_threshold` 0.0145, `p_mismatch` 0.25 and `fraud_threshold` 0.01. They are for Wan 2.2 T2V-A14B: do not send the
+values of a language model. An RTX 3090 checked 1024 nonces of an H100 for each row:
+
+| Weights of the H100 | Different bits, mean | Wrong nonces |
+| --- | --- | --- |
+| BF16 | 1.07% | 12% |
+| int8 | 1.48% | 52% |
+| FP8 | 3.4% | 99.6% |
+| FP4 | 7.1% | 100% |
+| int4 | 10.7% | 100% |
 
 ## Settings
 
@@ -80,7 +110,8 @@ PoC uses the MLNode routes `/api/v1/inference/pow/init/generate`, `generate`, `s
 | `VLLM_PYTHON_PATH` | `/opt/gonka-video/venv/bin/python` | Python of the engine |
 | `MLNODE_HANG_GRACE_SEC` | `0` | The watchdog reads language model metrics, so it is off |
 | `GONKA_VIDEO_STORE` | `/var/lib/gonka-video/store` | Records and videos |
-| `GONKA_VIDEO_KEEP_HOURS` | `3` | Older records are removed |
+| `GONKA_VIDEO_KEEP_HOURS` | `24` | Time for the MP4, the fingerprints and the commitment |
+| `GONKA_VIDEO_KEEP_STATES_HOURS` | `2` | Time for the latents of all steps, 160 MB for one video. After the selection of a step only its latents stay |
 
 To run a language model on this image set `MLNODE_VLLM_MODULE=vllm.entrypoints.openai.api_server`,
 `VLLM_PYTHON_PATH=/usr/bin/python3.12` and `MLNODE_HANG_GRACE_SEC=120`.

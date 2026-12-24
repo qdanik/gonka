@@ -73,10 +73,11 @@ class Denoiser:
 
 
 class Record:
-    """The executor: a normal generation, with a copy of the latents and a fingerprint of each output."""
+    """The executor: a normal generation, with a copy of the latents and a fingerprint of each output. It calls
+    `before_call` with the number of the step before each call of the model."""
 
-    def __init__(self, request: dict):
-        self.fp, self._calls, self._kept = Fingerprint(RAW, seed_of(request)), [], {}
+    def __init__(self, request: dict, before_call=lambda step: None):
+        self.fp, self._calls, self._kept, self.before_call = Fingerprint(RAW, seed_of(request)), [], {}, before_call
 
     def call(self, denoiser, index, forward, args, kwargs):
         marks = {}
@@ -84,6 +85,7 @@ class Record:
             marks[name] = m = _mark(x)
             if m not in self._kept.setdefault(name, {}):
                 self._kept[name][m] = x.detach().to("cpu", copy=True)
+        self.before_call(max(map(len, self._kept.values()), default=0))
         out = forward(*args, **kwargs)
         values = denoiser.values(index, out)
         self._calls.append((marks, [list(v.shape) for v in values], [line for v in values for line in self.fp(v)]))

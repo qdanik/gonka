@@ -9,7 +9,7 @@ import httpx
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
-from . import poc
+from . import poc_queue
 
 router = APIRouter(prefix="/api/v1/pow")
 mining: dict = dict(task=None, config=None, start=0.0, total=0)
@@ -23,11 +23,7 @@ class PoCBase(BaseModel):
     public_key: str
     node_id: int
     node_count: int
-    batch_size: int = poc.BATCH
     url: str | None = None
-
-    def batch(self) -> int:
-        return self.batch_size or poc.BATCH
 
 
 class PoCInit(PoCBase):
@@ -44,9 +40,9 @@ class Validation(BaseModel):
     artifacts: list[Artifact]
 
 
-class StatTest(BaseModel):
-    dist_threshold: float = 0.04
-    p_mismatch: float = 0.001
+class StatTest(BaseModel):  # for Wan 2.2 T2V-A14B, see docs/video-node.md
+    dist_threshold: float = 0.0145
+    p_mismatch: float = 0.25
     fraud_threshold: float = 0.01
 
 
@@ -57,14 +53,26 @@ class PoCGenerate(PoCBase):
     stat_test: StatTest = StatTest()
 
 
-async def rpc(app, method: str, *args) -> dict:
-    out = await app.state.engine_client.collective_rpc(method=method, args=args, timeout=3600)
+async def call_worker(app):
+    """A running generation finds the PoC work itself. This call is for an engine that is free."""
+    out = await app.state.engine_client.collective_rpc(method="gv_poc_work", timeout=24 * 3600)
     while isinstance(out, (list, tuple)):
-        if not out:
-            raise HTTPException(status_code=503, detail=f"{method}: no worker answered")
         out = out[0]
+    if out.get("error"):
+        raise RuntimeError(out["error"])
+
+
+async def do(app, what: str, **body) -> dict:
+    """One task of the worker: `generate` or `validate`, see poc.py."""
+    name = f"{time.time_ns()}-{uuid.uuid4().hex}"
+    poc_queue.write(f"{name}.task", dict(body, do=what))
+    call = asyncio.create_task(call_worker(app))
+    while (out := poc_queue.take(f"{name}.done")) is None:
+        if call.done():
+            call.result()
+        await asyncio.sleep(0.02)
     if "error" in out:
-        raise HTTPException(status_code=500, detail=f"{method}: {out['error']}")
+        raise HTTPException(status_code=500, detail=out["error"])
     return out
 
 
@@ -83,15 +91,27 @@ def meta(body: PoCBase) -> dict:
     return body.model_dump(include={"block_hash", "block_height", "public_key", "node_id"})
 
 
+def background(coro):
+    task = asyncio.create_task(coro)
+    jobs.add(task)
+    task.add_done_callback(jobs.discard)
+
+
 async def mine(app, cfg: PoCInit):
-    nonce, step = cfg.node_id + cfg.group_id * cfg.node_count, cfg.n_groups * cfg.node_count
+    """The worker makes nonces while the order exists. This loop only sends them."""
+    for name in poc_queue.names(".nonces"):  # of the last order
+        poc_queue.take(name)
+    start, step = cfg.node_id + cfg.group_id * cfg.node_count, cfg.n_groups * cfg.node_count
+    order = dict(block_hash=cfg.block_hash, public_key=cfg.public_key, start=start, step=step)
+    poc_queue.write(poc_queue.ORDER, order)
+    background(call_worker(app))
     while True:
-        nonces = [nonce + i * step for i in range(cfg.batch())]
-        nonce += len(nonces) * step
-        out = await rpc(app, "gv_poc_generate", cfg.block_hash, cfg.public_key, nonces, cfg.batch())
-        mining["total"] += len(nonces)
-        if cfg.url:
-            await post(f"{cfg.url}/generated", dict(meta(cfg), encoding=poc.ENCODING, **out))
+        for name in poc_queue.names(".nonces"):
+            out = poc_queue.take(name)
+            mining["total"] += len(out["artifacts"])
+            if cfg.url:
+                background(post(f"{cfg.url}/generated", dict(meta(cfg), **out)))
+        await asyncio.sleep(0.05)
 
 
 def active() -> bool:
@@ -111,6 +131,7 @@ async def stop() -> dict:
     if active():
         mining["task"].cancel()
         await asyncio.gather(mining["task"], return_exceptions=True)
+        poc_queue.take(poc_queue.ORDER)
     return {"status": "OK", "pow_status": {"status": "STOPPED"}}
 
 
@@ -129,16 +150,15 @@ async def status() -> dict:
 
 @router.get("/versions")
 async def versions() -> dict:
-    """The engine puts PoC calls between generations, so a node can validate PoC while it serves."""
+    """A generation waits for the PoC work, so a node can validate PoC while it serves."""
     return {"vllm_version": importlib.metadata.version("vllm"), "poc_validation_inference": True}
 
 
 async def work(app, body: PoCGenerate) -> dict:
+    what = dict(block_hash=body.block_hash, public_key=body.public_key)
     if body.validation is None:
-        out = await rpc(app, "gv_poc_generate", body.block_hash, body.public_key, body.nonces, body.batch())
-        return dict(out, encoding=poc.ENCODING)
-    artifacts, stat = [a.model_dump() for a in body.validation.artifacts], body.stat_test.model_dump()
-    return await rpc(app, "gv_poc_validate", body.block_hash, body.public_key, artifacts, body.batch(), stat)
+        return await do(app, "generate", nonces=body.nonces, **what)
+    return await do(app, "validate", **body.validation.model_dump(), **what, **body.stat_test.model_dump())
 
 
 @router.post("/generate")
@@ -161,9 +181,7 @@ async def generate(body: PoCGenerate, raw: Request) -> dict:
             await post(f"{body.url}/{kind}", dict(meta(body), request_id=request_id, **out))
 
     results[request_id] = dict(status="queued", request_id=request_id)
-    task = asyncio.create_task(job())
-    jobs.add(task)
-    task.add_done_callback(jobs.discard)
+    background(job())
     return {"status": "queued", "request_id": request_id, "queued_count": len(body.nonces)}
 
 

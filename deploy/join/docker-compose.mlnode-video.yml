@@ -4,6 +4,6 @@
 #     docker compose -f docker-compose.mlnode.yml -f docker-compose.mlnode-video.yml up -d
 services:
   mlnode-308:
-    image: ${MLNODE_VIDEO_IMAGE:-ghcr.io/millcreek-rd/mlnode:4.1.0-video-rc3}
+    image: ${MLNODE_VIDEO_IMAGE:-ghcr.io/millcreek-rd/mlnode:4.1.0-video-rc4}
     volumes:
       - ${VIDEO_MODELS_DIR:?folder with the model weights}:/models:ro

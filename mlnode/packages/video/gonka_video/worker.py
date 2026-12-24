@@ -8,7 +8,7 @@ import contextlib
 import json
 import os
 
-from . import poc, store
+from . import poc_queue, store
 from .calls import Denoiser, Record, Replay
 from .commit import Refused
 from .record import Opening, save
@@ -29,9 +29,7 @@ def take_order(req):
 
 class VideoWorkerExtension:
     def execute_model(self, req, *args, **kwargs):
-        if getattr(self, "_gv_denoiser", None) is None:
-            self._gv_denoiser = Denoiser(self.model_runner.pipeline)
-            self._gv_stop_decoders(self.model_runner.pipeline)
+        self._gv_prepare()
         order = take_order(req)
         if order is None:
             return super().execute_model(req, *args, **kwargs)
@@ -44,11 +42,24 @@ class VideoWorkerExtension:
             finally:
                 self._gv_denoiser.run = None
 
-        if order["mode"] == "check":
-            return self._gv_check(order, execute)
-        record = Record(order["request"])
+        return self._gv_check(order, execute) if order["mode"] == "check" else self._gv_record(req, order, execute)
+
+    def _gv_prepare(self):
+        """The hooks on the pipeline, one time, when it is loaded."""
+        if getattr(self, "_gv_denoiser", None) is None:
+            self._gv_denoiser = Denoiser(self.model_runner.pipeline)
+            self._gv_stop_decoders(self.model_runner.pipeline)
+
+    def _gv_record(self, req, order, execute):
+        item, steps = order["id"], req.sampling_params.num_inference_steps
+
+        def before_call(step):
+            store.write(item, "progress", f"{step} {steps}".encode())
+            self.gv_poc_work()
+
+        record = Record(order["request"], before_call)
         out = execute(record)
-        save(order["id"], order["request"], record.rounds())
+        save(item, order["request"], record.rounds())
         return out
 
     def _gv_stop_decoders(self, pipeline):
@@ -97,10 +108,14 @@ class VideoWorkerExtension:
         with set_forward_context(vllm_config=runner.vllm_config, omni_diffusion_config=runner.od_config):
             yield self._gv_poc_model
 
-    def gv_poc_generate(self, block_hash: str, public_key: str, nonces: list, batch: int) -> dict:
-        with self._gv_poc() as model:
-            return dict(artifacts=poc.generate(model, block_hash, public_key, nonces, batch))
-
-    def gv_poc_validate(self, block_hash: str, public_key: str, artifacts: list, batch: int, stat: dict) -> dict:
-        with self._gv_poc() as model:
-            return poc.validate(model, block_hash, public_key, artifacts, batch, **stat)
+    def gv_poc_work(self) -> dict:
+        """Does the PoC work that waits. A generation calls this before each call of the model."""
+        if poc_queue.names(".task") or poc_queue.names(poc_queue.ORDER):
+            self._gv_prepare()
+            run, self._gv_denoiser.run = self._gv_denoiser.run, None
+            try:
+                with self._gv_poc() as model:
+                    poc_queue.work(model)
+            finally:
+                self._gv_denoiser.run = run
+        return {}

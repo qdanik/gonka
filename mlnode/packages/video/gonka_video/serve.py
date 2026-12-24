@@ -16,6 +16,7 @@ def main():
         ap.add_argument(name)
     known, rest = ap.parse_known_args()
     os.environ["GONKA_VIDEO_SECRET"] = os.urandom(16).hex()  # the worker process gets the same value
+    os.environ["GONKA_VIDEO_MODEL"] = known.model
 
     from vllm_omni.entrypoints.openai import api_server
 
