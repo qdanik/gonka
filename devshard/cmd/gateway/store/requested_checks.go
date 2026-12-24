@@ -93,13 +93,14 @@ func (s *Store) UnsettledRequestedChecks(ctx context.Context) ([]RequestedCheck,
 	return checks, rows.Err()
 }
 
-// ClientCheckUse counts the checks a client has asked for of one executor's answers in one escrow, and the answers that executor served it there.
+// ClientCheckUse counts the checks a client has asked for of one executor's answers in one escrow, and the answers and videos that executor served it there.
 func (s *Store) ClientCheckUse(ctx context.Context, clientKeyID, escrowID, executor string) (requested, served int64, err error) {
 	err = s.db.QueryRowContext(ctx, `
 		SELECT
 			(SELECT COALESCE(SUM(client_requests), 0) FROM requested_checks WHERE escrow_id = ?1 AND api_key_id = ?2 AND executor = ?3),
-			(SELECT COUNT(*) FROM request_accounting WHERE escrow_id = ?1 AND api_key_id = ?2 AND winner_participant = ?3 AND outcome = ?4)`,
-		escrowID, clientKeyID, executor, string(RequestSettled)).Scan(&requested, &served)
+			(SELECT COUNT(*) FROM request_accounting WHERE escrow_id = ?1 AND api_key_id = ?2 AND winner_participant = ?3 AND outcome = ?4) +
+			(SELECT COUNT(*) FROM generated_videos WHERE escrow_id = ?1 AND caller = ?2 AND participant = ?3 AND status = ?5)`,
+		escrowID, clientKeyID, executor, string(RequestSettled), string(VideoCompleted)).Scan(&requested, &served)
 	if err != nil {
 		return 0, 0, fmt.Errorf("counting the checks of client %s: %w", clientKeyID, err)
 	}

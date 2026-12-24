@@ -111,12 +111,48 @@ func TestAnAnswerThatIsNotTheClientsOwnLooksUnknown(t *testing.T) {
 }
 
 // Test flow:
+//  1. Send a finished video to a check by its id, read the check back, and expect the order to name the video's nonce and its client.
+//  2. Ask for another client's video, a failed one, one still being made and an unknown id with POST and GET.
+//  3. Expect the reply of an unknown request every time, and no further order.
+func TestClientChecksItsOwnVideo(t *testing.T) {
+	requested := &fakeChecks{}
+	live := newCheckHarness(t, requested)
+	owner := idOfAPIKey(clientKey)
+	for id, video := range map[string]store.VideoRecord{
+		"finished": aVideo("finished", owner, store.VideoCompleted),
+		"failed":   aVideo("failed", owner, store.VideoFailed),
+		"making":   aVideo("making", owner, store.VideoInProgress),
+		"foreign":  aVideo("foreign", idOfAPIKey(secondClientKey), store.VideoCompleted),
+	} {
+		video.EscrowID, video.Nonce = "7", servedNonce
+		live.videos.records[id] = video
+	}
+	expectReply(t, live, http.MethodPost, "/v1/videos/finished/check", clientKey, http.StatusAccepted, "")
+	want := checks.Order{EscrowID: "7", Nonce: servedNonce, ClientKeyID: owner}
+	if len(requested.orders) != 1 || requested.orders[0] != want {
+		t.Fatalf("orders %+v, want one %+v", requested.orders, want)
+	}
+	expectReply(t, live, http.MethodGet, "/v1/videos/finished/check", clientKey, http.StatusOK,
+		`{"request_id":"finished","state":"valid","votes_valid":0,"votes_invalid":0,"vote_threshold":0,"requested_at":"0001-01-01T00:00:00Z","updated_at":"0001-01-01T00:00:00Z"}`+"\n")
+
+	unknown := live.request(t, http.MethodPost, "/v1/requests/nobody/check", "", bearer(clientKey))
+	for _, method := range []string{http.MethodPost, http.MethodGet} {
+		for _, id := range []string{"foreign", "failed", "making", "nobody"} {
+			expectReply(t, live, method, "/v1/videos/"+id+"/check", clientKey, http.StatusNotFound, unknown.Body.String())
+		}
+	}
+	if len(requested.orders) != 1 {
+		t.Fatalf("orders %+v, want no more than the first", requested.orders)
+	}
+}
+
+// Test flow:
 //  1. Ask without a key and with a wrong one, as a client and as an operator.
 //  2. Expect a refusal and no order.
 func TestACheckNeedsAKey(t *testing.T) {
 	requested := &fakeChecks{}
 	live := newCheckHarness(t, requested)
-	for _, target := range []string{"/v1/requests/request-1/check", "/v1/admin/devshards/7/checks/40"} {
+	for _, target := range []string{"/v1/requests/request-1/check", "/v1/videos/video-1/check", "/v1/admin/devshards/7/checks/40"} {
 		for _, headers := range []map[string]string{nil, bearer("wrong")} {
 			if reply := live.request(t, http.MethodPost, target, "", headers); reply.Code != http.StatusUnauthorized && reply.Code != http.StatusForbidden {
 				t.Fatalf("POST %s = %d, want a refusal", target, reply.Code)
@@ -162,7 +198,7 @@ func TestCheckRefusalsHaveAStatus(t *testing.T) {
 // Test flow:
 //  1. Let the records of checks fail and ask with POST and GET, as the client and as the operator.
 //  2. Expect 500 with fixed words for the client, and the cause in the log and in the operator's reply.
-//  3. Let only the lookup of the client's answer fail and expect the same fixed words.
+//  3. Let only the lookup of the client's answer or video fail and expect the same fixed words.
 func TestAClientNeverReadsTheCauseOfABrokenStore(t *testing.T) {
 	const fixedWords = `{"error":{"message":"the gateway cannot use its records of checks now"}}` + "\n"
 	broken := errors.New("disk gone")
@@ -177,18 +213,23 @@ func TestAClientNeverReadsTheCauseOfABrokenStore(t *testing.T) {
 			}
 			expectReply(t, live, method, "/v1/admin/devshards/7/checks/40", adminKey, http.StatusInternalServerError, `{"error":{"message":"disk gone"}}`+"\n")
 
-			requested.err, live.accounting.findErr = nil, broken
+			live.videos.records["video-1"] = aVideo("video-1", idOfAPIKey(clientKey), store.VideoCompleted)
+			expectReply(t, live, method, "/v1/videos/video-1/check", clientKey, http.StatusInternalServerError, fixedWords)
+
+			requested.err, live.accounting.findErr, live.videos.findErr = nil, broken, broken
 			expectReply(t, live, method, "/v1/requests/request-1/check", clientKey, http.StatusInternalServerError, fixedWords)
+			expectReply(t, live, method, "/v1/videos/video-1/check", clientKey, http.StatusInternalServerError, fixedWords)
 		})
 	}
 }
 
 // Test flow:
 //  1. Build the server without the service, which is what the switch does.
-//  2. Expect both paths to be unknown to it.
+//  2. Expect every path to be unknown to it.
 func TestSwitchedOffThereAreNoCheckRoutes(t *testing.T) {
 	live := newCheckHarness(t, nil)
 	unknownPath := live.request(t, http.MethodPost, "/v1/no-such-path", "", bearer(clientKey))
 	expectReply(t, live, http.MethodPost, "/v1/requests/request-1/check", clientKey, unknownPath.Code, unknownPath.Body.String())
+	expectReply(t, live, http.MethodPost, "/v1/videos/video-1/check", clientKey, unknownPath.Code, unknownPath.Body.String())
 	expectReply(t, live, http.MethodPost, "/v1/admin/devshards/7/checks/40", adminKey, unknownPath.Code, unknownPath.Body.String())
 }

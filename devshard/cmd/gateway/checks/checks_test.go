@@ -256,7 +256,7 @@ func TestTheNextHostIsAsked(t *testing.T) {
 }
 
 // Test flow:
-//  1. Request a check of an answer that every host takes and then cannot judge, which is what a generated video is today.
+//  1. Request a check of an answer that every host takes and then cannot judge, as when a video fails its check and such a check gives no vote.
 //  2. Run steps until every host was asked.
 //  3. Expect each host called twice and the state that says no host could check.
 func TestAnAnswerNoHostCanJudge(t *testing.T) {
@@ -472,26 +472,37 @@ func TestAHostThatTookTheCheckIsRememberedAfterNoResult(t *testing.T) {
 }
 
 // Test flow:
-//  1. Let host B take the check and say for ever that it is still at it.
-//  2. Expect no other host asked before the wait for a verdict is over, and host C asked in the step that ends it.
+//  1. Let host B take the check of a text answer and of a video, and say for ever that it is still at it.
+//  2. Expect no other host asked before the wait for a verdict of that kind is over, and host C asked in the step that ends it.
 //  3. Let the verdict of B appear and expect it to decide the check.
 func TestAHostThatDeliversNoVerdictIsNotWaitedForAlone(t *testing.T) {
-	r := newRig(t, "A", "B", "C", "D")
-	r.session.replies["B"] = []reply{{answer: host.CheckAnswerTaken}, {answer: host.CheckAnswerAlreadyChecked}}
-	r.request(testClient)
-	r.stepTimes(int(verdictWait / stepInterval))
-	if slices.Contains(r.session.asked, "C") {
-		t.Fatalf("asked hosts %v before the wait was over, want only B", r.session.asked)
-	}
-	r.stepTimes(1)
-	if last := r.session.asked[len(r.session.asked)-1]; last != "C" {
-		t.Fatalf("the last host asked is %s, want C", last)
-	}
-	r.expectState(store.CheckWaiting, store.CheckNoteNone)
-	r.session.validatedBy("B")
-	r.stepTimes(1)
-	if check := r.expectState(store.CheckValid, store.CheckNoteNone); check.Host != "B" {
-		t.Fatalf("the checker is %q, want B", check.Host)
+	for name, kind := range map[string]struct {
+		inputTokens uint64
+		wait        time.Duration
+	}{
+		"text":  {inputTokens: 80, wait: verdictWait},
+		"video": {inputTokens: 0, wait: videoVerdictWait},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t, "A", "B", "C", "D")
+			r.session.change(func(record *types.InferenceRecord) { record.InputTokens, record.OutputTokens = kind.inputTokens, 40 })
+			r.session.replies["B"] = []reply{{answer: host.CheckAnswerTaken}, {answer: host.CheckAnswerAlreadyChecked}}
+			r.request(testClient)
+			r.stepTimes(int(kind.wait / stepInterval))
+			if slices.Contains(r.session.asked, "C") {
+				t.Fatalf("asked hosts %v before the wait was over, want only B", r.session.asked)
+			}
+			r.stepTimes(1)
+			if last := r.session.asked[len(r.session.asked)-1]; last != "C" {
+				t.Fatalf("the last host asked is %s, want C", last)
+			}
+			r.expectState(store.CheckWaiting, store.CheckNoteNone)
+			r.session.validatedBy("B")
+			r.stepTimes(1)
+			if check := r.expectState(store.CheckValid, store.CheckNoteNone); check.Host != "B" {
+				t.Fatalf("the checker is %q, want B", check.Host)
+			}
+		})
 	}
 }
 

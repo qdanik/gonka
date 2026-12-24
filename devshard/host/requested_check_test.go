@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"math/rand"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -365,7 +367,7 @@ func TestHostRequestCheck_EndedWithoutVerdict(t *testing.T) {
 		stopped bool
 	}{
 		{name: "text answer the engine skips", err: devshard.ErrValidationSkipped},
-		{name: "video answer the engine cannot compare", err: fmt.Errorf("%w: two runs of a video differ", devshard.ErrValidationNotComparable)},
+		{name: "video answer the engine cannot compare", err: fmt.Errorf("%w: a failed check of a video is only logged", devshard.ErrValidationNotComparable)},
 		{name: "credit spent meanwhile", err: devshard.ErrValidationDeferred},
 		{name: "node failed", err: errors.New("node failed")},
 		{name: "host stops before the job runs", stopped: true},
@@ -389,6 +391,74 @@ func TestHostRequestCheck_EndedWithoutVerdict(t *testing.T) {
 			require.Empty(t, h.MempoolTxs())
 		})
 	}
+}
+
+type freeableEngine struct {
+	unjudgingEngine
+	isFree bool
+}
+
+func (e *freeableEngine) CanValidate(string) bool { return e.isFree }
+
+// Test flow:
+//  1. On a fake clock draw a check that the host cannot start yet, free the host, and request a check of the same answer.
+//  2. Expect one job however often the drawn check is due, then let the requested one end because the answer cannot be compared.
+//  3. Expect the drawn check to start after the ordinary cooldown, and a request to be refused while it is under way.
+//  4. Let the drawn check end the same way and expect the host to leave the answer alone.
+func TestHostRequestCheck_LeavesTheDrawnCheckItsOwnTry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := newCheckEscrow(t, 1, 1)
+		e.config.ValidationRate = 10_000
+		id := e.finishBy(t, 1)
+		engine := &freeableEngine{unjudgingEngine: unjudgingEngine{err: devshard.ErrValidationNotComparable}}
+		h := e.newHost(t, 0, engine)
+		h.EnqueueDueValidations()
+		require.Empty(t, h.validationQueue)
+
+		engine.isFree = true
+		require.Equal(t, CheckAnswerTaken, requestCheck(h, id))
+		h.EnqueueDueValidations()
+		require.Len(t, h.validationQueue, 1)
+		h.validateAsync(t.Context(), <-h.validationQueue)
+		h.EnqueueDueValidations()
+		require.Empty(t, h.validationQueue)
+
+		time.Sleep(validationCooldown)
+		h.EnqueueDueValidations()
+		require.Len(t, h.validationQueue, 1)
+		require.Equal(t, CheckAnswerAlreadyChecked, requestCheck(h, id))
+		drawn := <-h.validationQueue
+		require.Equal(t, validationFlowShouldValidate, drawn.flow)
+		h.validateAsync(t.Context(), drawn)
+
+		time.Sleep(validationCooldown)
+		h.EnqueueDueValidations()
+		require.Empty(t, h.validationQueue)
+	})
+}
+
+// Test flow:
+//  1. On a fake clock let a drawn check end because the answer cannot be compared.
+//  2. Request a check of the same answer and expect "cannot check", with no job queued and no quota spent.
+//  3. Expect the host to leave the answer alone after the ordinary cooldown too.
+func TestHostRequestCheck_KeepsTheHoldOfADrawnCheck(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := newCheckEscrow(t, 1, 1)
+		e.config.ValidationRate = 10_000
+		id := e.finishBy(t, 1)
+		h := e.newHost(t, 0, &unjudgingEngine{err: devshard.ErrValidationNotComparable})
+		h.EnqueueDueValidations()
+		require.Len(t, h.validationQueue, 1)
+		h.validateAsync(t.Context(), <-h.validationQueue)
+
+		require.Equal(t, CheckAnswerCannotCheck, requestCheck(h, id))
+		require.Empty(t, h.validationQueue)
+		require.Zero(t, h.requestedChecks[e.signers[1].Address()].taken)
+
+		time.Sleep(validationCooldown)
+		h.EnqueueDueValidations()
+		require.Empty(t, h.validationQueue)
+	})
 }
 
 // Test flow:

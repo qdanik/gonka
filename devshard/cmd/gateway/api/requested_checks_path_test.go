@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"devshard"
 	"devshard/cmd/gateway/checks"
 	"devshard/cmd/gateway/journal"
 	"devshard/cmd/gateway/metrics"
@@ -54,7 +55,7 @@ func (e *liveEscrow) HoldSession(escrowID string) (checks.Session, func(), bool)
 	return e.handle.(checks.Session), func() {}, escrowID == pathEscrow
 }
 
-func newLiveEscrow(t *testing.T, replaysValid bool, slotsPerHost ...int) *liveEscrow {
+func newLiveEscrow(t *testing.T, replay devshard.ValidationEngine, slotsPerHost ...int) *liveEscrow {
 	t.Helper()
 	signers := make([]*signing.Secp256k1Signer, len(slotsPerHost))
 	for i := range signers {
@@ -70,7 +71,7 @@ func newLiveEscrow(t *testing.T, replaysValid bool, slotsPerHost ...int) *liveEs
 	byAddress := make(map[string]user.HostClient, len(signers))
 	for _, signer := range signers {
 		machine := statetest.MustStateMachine(t, pathEscrow, settings, group, pathBalance, owner.Address(), verifier)
-		live, err := host.NewHost(machine, signer, stub.NewInferenceEngine(), pathEscrow, group, nil, host.WithValidator(&stub.ValidationEngine{Valid: replaysValid}), host.WithEpochID(1))
+		live, err := host.NewHost(machine, signer, stub.NewInferenceEngine(), pathEscrow, group, nil, host.WithValidator(replay), host.WithEpochID(1))
 		require.NoError(t, err)
 		live.Start()
 		t.Cleanup(live.Close)
@@ -116,7 +117,7 @@ func (e *liveEscrow) answer(t *testing.T) uint64 {
 //  4. Pass two more intervals and expect "invalidated" and the cost back in the escrow.
 func TestAClientCallOpensAVote(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		escrow := newLiveEscrow(t, false, 1, 1, 1, 1, 1)
+		escrow := newLiveEscrow(t, &stub.ValidationEngine{Valid: false}, 1, 1, 1, 1, 1)
 		live := newHarnessWithChecks(t, escrow.service)
 		nonce := escrow.answer(t)
 		require.NoError(t, escrow.session.DrainUnpinnedPending(t.Context()))
@@ -137,6 +138,48 @@ func TestAClientCallOpensAVote(t *testing.T) {
 		require.Greater(t, verdict.VotesInvalid, verdict.VoteThreshold)
 		require.Greater(t, escrow.handle.SnapshotStateNoInferences().Balance, paid)
 	})
+}
+
+type unjudgingReplay struct{}
+
+func (unjudgingReplay) Validate(context.Context, devshard.ValidateRequest) (*devshard.ValidateResult, error) {
+	return nil, devshard.ErrValidationNotComparable
+}
+
+// Test flow:
+//  1. Finish a client's video in a group of five real hosts that find it right, find it wrong without a vote as in this version, or find it wrong with a vote.
+//  2. Let the client send it to a check by the video's id and run enough steps for every host to be asked.
+//  3. Expect "valid", "no host could check" without a single vote, and "invalidated".
+func TestAClientChecksItsVideoToTheEnd(t *testing.T) {
+	for name, test := range map[string]struct {
+		replay devshard.ValidationEngine
+		want   store.CheckState
+	}{
+		"right":                {&stub.ValidationEngine{Valid: true}, store.CheckValid},
+		"wrong without a vote": {unjudgingReplay{}, store.CheckNoHostCouldCheck},
+		"wrong with a vote":    {&stub.ValidationEngine{Valid: false}, store.CheckInvalidated},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				escrow := newLiveEscrow(t, test.replay, 1, 1, 1, 1, 1)
+				live := newHarnessWithChecks(t, escrow.service)
+				video := aVideo("video-1", idOfAPIKey(clientKey), store.VideoCompleted)
+				video.EscrowID, video.Nonce = pathEscrow, escrow.answer(t)
+				live.videos.records[video.ID] = video
+				require.NoError(t, escrow.session.DrainUnpinnedPending(t.Context()))
+
+				expectReply(t, live, http.MethodPost, "/v1/videos/video-1/check", clientKey, http.StatusAccepted, "")
+				time.Sleep(5 * time.Minute)
+				synctest.Wait()
+
+				verdict := readVerdict(t, live, "/v1/videos/video-1/check", clientKey)
+				require.Equal(t, test.want, verdict.State)
+				if test.want == store.CheckNoHostCouldCheck {
+					require.Zero(t, verdict.VotesValid+verdict.VotesInvalid)
+				}
+			})
+		})
+	}
 }
 
 func readVerdict(t *testing.T, live *harness, target, key string) operatorCheckResponse {
@@ -164,7 +207,7 @@ func TestTheOrderOfAskingUsesTheWholeAllowance(t *testing.T) {
 	for name, test := range groups {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				escrow := newLiveEscrow(t, true, test.slots...)
+				escrow := newLiveEscrow(t, &stub.ValidationEngine{Valid: true}, test.slots...)
 				live := newHarnessWithChecks(t, escrow.service)
 				group := escrow.handle.SnapshotStateNoInferences().Group
 				executor := group[0].ValidatorAddress

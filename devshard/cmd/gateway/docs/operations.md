@@ -15,7 +15,7 @@ Three tiers, and the tier decides both who may call it and whether the kill swit
 | `/devshard/{id}/v1/chat/completions`, `.../models`, `.../status` | as above, pinned to one escrow | no |
 | `/metrics`, `/healthz` | none | yes — the gateway's compose healthcheck reads `/healthz`, which answers 200 without checking anything else ([`deploy/README.md`](../deploy/README.md)); at most 4 scrapes run at once and each is cut at 10 s, both answered 503 ([`metrics/README.md`](../metrics/README.md), "Scrapes") |
 | `/v1/requests/{id}` | admin | yes |
-| `/v1/requests/{id}/check` | the API key the answer was requested with; exists only with `GATEWAY_REQUESTED_CHECKS_ENABLED` ("Requested checks" below) | no |
+| `/v1/requests/{id}/check`, `/v1/videos/{id}/check` | the API key the answer or the video was requested with; exists only with `GATEWAY_REQUESTED_CHECKS_ENABLED` ("Requested checks" below) | no |
 | `/devshard/{id}/v1/finalize`, `.../state`, `.../debug/*` | admin | yes |
 | `/v1/admin/*`, `/v1/debug/rotation`, `/v1/debug/memstats`, `/v1/debug/heightsync` | admin | yes |
 | `/debug/pprof/*` | admin | yes |
@@ -198,12 +198,12 @@ The first two answer the same object:
 
 **Before turning it on**, check that:
 
-- the model's hosts run devshard v6.2.0 or later, with an ML node that serves vLLM-Omni's `/v1/videos` and a node manager that keeps a node locked for as long as a video takes. An older devshard refuses the body as a malformed chat;
+- the model's hosts run devshard v6.2.0 or later, with an ML node that has the video plugin for vLLM-Omni ([`devshard/docs/video-generation.md`](../../../docs/video-generation.md), "What the ML node has to serve") and a node manager that keeps a node locked for as long as a video takes. An older devshard refuses the body as a malformed chat;
 - no shadow host applies to the model. A video order cannot be repeated as a probe, so the nonce of a shadow host would wait for a chat that never comes and the escrow would serve nobody. Where the network names shadow hosts, give the model an empty list: `{"models":{"<model>":{"participants":{"shadow":[]}}}}` ("The participants setting").
 
 **Decide who may order.** No limit is per caller: one caller can take every place on the hosts and spend the escrows up to `max_tokens` a video. Keep the model's `access` at `api_key` or `admin_only`, never `open` ("Who may call what").
 
-**A host's file is not verified.** Validators check the tokens a host claims, not what the video shows, so turn generation on for a model whose hosts you know. The file stays on the host, 24 hours by default, and is gone if the host is.
+**A host's file is not verified.** Validators check the tokens a host claims and one step of the generation, and in this version a failed step is only logged. Nobody checks what the file shows, so turn generation on for a model whose hosts you know. The file stays on the host, 24 hours by default, and is gone if the host is.
 
 `video generated` (Info) and `video not generated` (Warn) carry the video's id as `request`, its `escrow`, `nonce`, `host`, `model` and `duration_ms`, and the second a `reason`: `request_refused`, `host_busy`, `generation_failed`, `timed_out`, `host_unavailable` or `interrupted`. An `error` on it holds only the status when a host refused the nonce, never the host's text. `video request failed` (Warn) is a client's call that failed on a host or on the store: the client reads a general sentence, the line has the cause. `a video's state was not saved` (Error) carries the `escrow` and `nonce`: the store refused the write, so a restart may follow the video from an older state.
 
@@ -925,11 +925,20 @@ curl -sS "$GATEWAY/v1/requests/$REQUEST_ID/check" -H "Authorization: Bearer $API
 {"request_id":"req-1","state":"valid","votes_valid":0,"votes_invalid":0,"vote_threshold":8,"requested_at":"2026-01-01T12:00:00Z","updated_at":"2026-01-01T12:01:30Z"}
 ```
 
-The check always covers the attempt that was served. An unknown id, another client's request, one that failed and one answered from the response cache all get the same 404. A client over its budget gets 429.
+A video is named by its own id, with the same replies; `request_id` is then the video's id:
+
+```bash
+curl -sS -X POST "$GATEWAY/v1/videos/$VIDEO_ID/check" -H "Authorization: Bearer $API_KEY"
+curl -sS "$GATEWAY/v1/videos/$VIDEO_ID/check" -H "Authorization: Bearer $API_KEY"
+```
+
+The check of a video can take half an hour on each host asked. In this version a host votes against a video only when it claims other tokens than it costs. Any other failure gives no vote, and such a check ends `no_host_could_check` ([`checks/README.md`](../checks/README.md), "Flow").
+
+The check always covers the attempt that was served. An unknown id, another client's request or video, one that failed, a video that is not finished or was deleted, and a request answered from the response cache all get the same 404. A client over its budget gets 429.
 
 What a check costs:
 
-- **The host asked** replays the answer once and is not paid for it.
+- **The host asked** replays the answer once, or one step of a video, and is not paid for it.
 - **The other hosts** replay it only if a vote opens.
 - **The executor** hands the payload over once more for every replay, and loses the price of the answer if the vote rejects it.
 - **The escrow** pays the fee of one nonce whenever a pass sequences verdicts. While a check is open the gateway also asks every host of that escrow for its mempool every 30 seconds.

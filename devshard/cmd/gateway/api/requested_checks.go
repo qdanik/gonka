@@ -64,7 +64,8 @@ func (s *Server) requestedCheckRoutes() []route {
 		return nil
 	}
 	return []route{
-		{pattern: "/v1/requests/{id}/check", label: "/v1/requests/{id}/check", handler: s.handleRequestCheck},
+		{pattern: "/v1/requests/{id}/check", label: "/v1/requests/{id}/check", handler: s.handleClientCheck(s.servedRequest)},
+		{pattern: "/v1/videos/{id}/check", label: "/v1/videos/{id}/check", handler: s.handleClientCheck(s.servedVideo)},
 		{pattern: "/v1/admin/devshards/{id}/checks/{nonce}", label: "/v1/admin/devshards/{id}/checks/{nonce}", admin: true, alwaysOn: true, handler: s.handleAdminRequestedCheck},
 	}
 }
@@ -84,30 +85,45 @@ func (s *Server) handleAdminRequestedCheck(w http.ResponseWriter, r *http.Reques
 	s.serveCheck(w, r, checks.Order{EscrowID: r.PathValue("id"), Nonce: nonce}, operatorCheck)
 }
 
-func (s *Server) handleRequestCheck(w http.ResponseWriter, r *http.Request) {
-	if !allowMethods(w, r, http.MethodPost, http.MethodGet, http.MethodHead) {
-		return
+type findServed func(ctx context.Context, id, caller string) (order checks.Order, found bool, err error)
+
+func (s *Server) servedRequest(ctx context.Context, id, caller string) (checks.Order, bool, error) {
+	record, found, err := s.accounting.Find(ctx, id)
+	isServed := found && record.APIKeyID == caller && record.Outcome == store.RequestSettled && record.WinnerNonce != 0
+	return checks.Order{EscrowID: record.EscrowID, Nonce: record.WinnerNonce, ClientKeyID: caller}, isServed, err
+}
+
+func (s *Server) servedVideo(ctx context.Context, id, caller string) (checks.Order, bool, error) {
+	video, found, err := s.videos.Find(ctx, id)
+	isServed := found && video.Caller == caller && video.Status == store.VideoCompleted
+	return checks.Order{EscrowID: video.EscrowID, Nonce: video.Nonce, ClientKeyID: caller}, isServed, err
+}
+
+func (s *Server) handleClientCheck(find findServed) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !allowMethods(w, r, http.MethodPost, http.MethodGet, http.MethodHead) {
+			return
+		}
+		identity := s.resolveCredentials(r)
+		if identity.caller() == callerAnonymous {
+			s.writeErrorFor(w, &AccessDeniedError{Message: "checking an answer requires the API key it was requested with"})
+			return
+		}
+		id := r.PathValue("id")
+		order, found, err := find(r.Context(), id, identity.caller())
+		if err != nil {
+			s.writeCheckFailure(w, r, order, err)
+			return
+		}
+		// One answer for an unknown id, another client's and one nobody was served, so the reply tells a stranger nothing.
+		if !found {
+			writeError(w, http.StatusNotFound, "no such answer")
+			return
+		}
+		s.serveCheck(w, r, order, func(check store.RequestedCheck) any {
+			return clientCheckResponse{RequestID: id, checkVerdict: verdictOf(check)}
+		})
 	}
-	identity := s.resolveCredentials(r)
-	if identity.caller() == callerAnonymous {
-		s.writeErrorFor(w, &AccessDeniedError{Message: "checking an answer requires the API key it was requested with"})
-		return
-	}
-	requestID := r.PathValue("id")
-	record, found, err := s.accounting.Find(r.Context(), requestID)
-	if err != nil {
-		s.writeCheckFailure(w, r, checks.Order{ClientKeyID: identity.caller()}, err)
-		return
-	}
-	// One answer for an unknown request, another client's and one nobody was served, so the reply tells a stranger nothing.
-	if !found || record.APIKeyID != identity.caller() || record.Outcome != store.RequestSettled || record.WinnerNonce == 0 {
-		writeError(w, http.StatusNotFound, "no such answer")
-		return
-	}
-	order := checks.Order{EscrowID: record.EscrowID, Nonce: record.WinnerNonce, ClientKeyID: identity.caller()}
-	s.serveCheck(w, r, order, func(check store.RequestedCheck) any {
-		return clientCheckResponse{RequestID: requestID, checkVerdict: verdictOf(check)}
-	})
 }
 
 func (s *Server) serveCheck(w http.ResponseWriter, r *http.Request, order checks.Order, render func(store.RequestedCheck) any) {

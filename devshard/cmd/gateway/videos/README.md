@@ -67,6 +67,6 @@ The file stays with the host, 24 hours by default (`DEVSHARD_VIDEO_RETENTION`), 
 
 - One byte range is passed on. A request for several gets the whole file: a host would answer it with a multipart body, which is not a video.
 - A failed video has no file, so its record is deleted even when its host cannot be reached or answers 409: a host does so while it still works on a video the gateway has given up, or when it was interrupted. What the host keeps of it goes with the host's retention.
-- The gateway does not look into the file. Validators check that the claimed tokens match the request, not that the video shows what was asked for, so an unknown host can return any file.
+- The gateway does not look into the file, and no other host does. Validators check the tokens the video claims and one step of its generation ([`devshard/docs/video-generation.md`](../../../docs/video-generation.md), "How another host checks a video"), not that the file shows what was asked for, so an unknown host can return any file.
 - The host's text on a refused request may quote the prompt. It is read from the host when the client asks and never stored or logged; the log keeps the status of a refusal.
 - A record is removed a week after its deadline, when the next video is ordered.

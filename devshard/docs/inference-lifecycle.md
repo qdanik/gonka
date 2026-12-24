@@ -266,12 +266,12 @@ The escrow owner can ask any host except the executor to check a Finished answer
 | `OWN_ANSWER` | One of this address's slots executed it |
 | `ALREADY_CHECKED` | This address has validated it, or is validating it now. Also the answer to a repeated call whose first reply was lost |
 | `TOO_LATE` | The state clock is past `max(ConfirmedAt, StartedAt) + ExecutionTimeout + InferenceSealGraceSeconds/2`, the session is not Active, or fewer than 32 nonces are left before the active limit |
-| `CANNOT_CHECK` | This host cannot judge this answer: it took the check earlier and the attempt ended without a verdict. Every kind of answer is treated alike |
+| `CANNOT_CHECK` | This host cannot judge this answer: it took the check earlier and the attempt ended without a verdict, or its own drawn check found that the answer cannot be compared |
 | `UNAVAILABLE` | The host does not validate, is stopping, has requests disabled or has a full queue |
-| `NO_CREDIT` | No validation credit for the model, or the model is not served here |
+| `NO_CREDIT` | No validation credit for the model, the model is not served here, or the answer is a video and the host is checking another one |
 | `QUOTA` | This host's share of the limit is used up, see [attacks.md](attacks.md), "Requested checks" |
 
-A "valid" result adds valid weight and leaves the record Finished, so another host can be asked about the same answer. An "invalid" result moves it to Challenged and the usual vote decides. Three cases are treated more carefully than in a sampled validation, see [attacks.md](attacks.md), "Requested checks".
+A "valid" result adds valid weight and leaves the record Finished, so another host can be asked about the same answer. An "invalid" result moves it to Challenged and the usual vote decides. Two cases are treated more carefully than in a sampled validation, see [attacks.md](attacks.md), "Requested checks".
 
 **A vote that opens after a valid majority.** Opening a vote does not count the tallies. If "valid" weight is already above `VoteThreshold` when the "invalid" result arrives, the record stays Challenged until one more host votes. With the threshold at half of the slots, that vote closes it as Validated whichever way it goes. If no host is left to vote, the record stays Challenged until the final drain and the executor stays paid.
 

@@ -214,11 +214,12 @@ func (h *Host) requestedCheckFactsLocked(inferenceID uint64, rec *types.Inferenc
 	_, inFlight := h.validating[inferenceID]
 	recorded := slices.ContainsFunc(h.addrToSlots[checker], rec.ValidatedBy.IsSet)
 	count := h.requestedCheckCountLocked(executor)
+	until, held := h.validationCooldown[inferenceID]
 	return requestedCheckFacts{
 		record:         rec,
 		ownAnswer:      executor == checker,
 		alreadyChecked: recorded || inFlight || h.hasMempoolValidationOrVote(inferenceID),
-		endedUnjudged:  slices.Contains(h.requestedChecksEnded, inferenceID),
+		endedUnjudged:  slices.Contains(h.requestedChecksEnded, inferenceID) || (held && until.IsZero()),
 		window: requestedCheckWindow{
 			Phase:          h.sm.Phase(),
 			Config:         h.sm.Config(),

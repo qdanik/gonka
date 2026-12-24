@@ -188,7 +188,7 @@ func (s *Service) ask(ctx context.Context, session Session, group []types.SlotAs
 		if ctx.Err() != nil {
 			return
 		}
-		if !recordAnswer(check, answer, err, s.deps.Now()) {
+		if !recordAnswer(check, answer, err, s.deps.Now(), verdictWaitFor(record)) {
 			return
 		}
 		if answer == host.CheckAnswerTooLate && !verdictPending(check) {
@@ -214,7 +214,15 @@ func nextHost(group []types.SlotAssignment, executor string, record types.Infere
 	return noHost
 }
 
-func recordAnswer(check *store.RequestedCheck, answer host.CheckAnswer, err error, now time.Time) (done bool) {
+func verdictWaitFor(record types.InferenceRecord) time.Duration {
+	isVideo := record.InputTokens == 0 && record.OutputTokens > 0
+	if isVideo {
+		return videoVerdictWait
+	}
+	return verdictWait
+}
+
+func recordAnswer(check *store.RequestedCheck, answer host.CheckAnswer, err error, now time.Time, wait time.Duration) (done bool) {
 	switch {
 	case errors.Is(err, transport.ErrRequestCheckUnsupported):
 		check.HostAnswers[check.Host] = answerUnsupported
@@ -226,7 +234,7 @@ func recordAnswer(check *store.RequestedCheck, answer host.CheckAnswer, err erro
 	case answer == host.CheckAnswerTaken, answer == host.CheckAnswerAlreadyChecked:
 		check.SilentCalls = 0
 		check.HostAnswers[check.Host] = answerTaken
-		return !now.Before(check.HostSince.Add(verdictWait))
+		return !now.Before(check.HostSince.Add(wait))
 	case check.HostAnswers[check.Host] == answerTaken:
 		check.HostAnswers[check.Host] = answerCannotCheck
 		return true

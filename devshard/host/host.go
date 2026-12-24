@@ -1716,10 +1716,12 @@ func (h *Host) validateAsync(ctx context.Context, job validateJob) {
 			// A row that is still there, or that we failed to read, waits out
 			// the cooldown. Only a row already gone is retried on the next request.
 			// A skipped row is terminal for this epoch, so the hold lasts until
-			// the inference leaves the validatable set.
+			// the inference leaves the validatable set. An answer that cannot be
+			// compared is held too, but not after a requested check, so a sampled
+			// validation or a vote still gets its own try.
 			switch {
 			case conflict != nil && conflict.Status == devshard.LeaseStatusSkipped,
-				errors.Is(err, devshard.ErrValidationNotComparable):
+				errors.Is(err, devshard.ErrValidationNotComparable) && job.flow != validationFlowRequested:
 				h.holdValidationCooldown(job.inferenceID)
 			case !leased || conflict == nil || !conflict.ReleasedBeforeRead():
 				h.stampValidationCooldown(job.inferenceID)

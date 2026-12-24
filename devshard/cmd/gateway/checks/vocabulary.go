@@ -23,6 +23,7 @@ const (
 	saveTimeout          = 10 * time.Second
 	executorWait         = 10 * time.Minute
 	verdictWait          = 10 * time.Minute
+	videoVerdictWait     = 32 * time.Minute
 	concurrentEscrows    = 4
 	checksAtOnce         = 8
 	silentCallsPerHost   = 2

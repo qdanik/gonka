@@ -146,22 +146,22 @@ func TestValidator_Validate_RequestedCheckJudgesAPictureLikeText(t *testing.T) {
 }
 
 // Test flow:
-//  1. Send a finished video to a requested check, once with an honest claim and once with one token too many.
-//  2. Expect a skip without a verdict for both, which the host answers with "cannot check".
-//  3. Expect only the honest one to be "not comparable", so a later sampled validation of the false claim still runs.
-func TestValidator_Validate_RequestedCheckDoesNotJudgeAVideo(t *testing.T) {
+//  1. Send a finished video to a requested check, once with an honest claim and once with one token too many, on a host that checks no steps.
+//  2. Expect no verdict for the honest one and "invalid" for the false claim, as for a sampled validation.
+func TestValidator_Validate_RequestedCheckJudgesAVideosClaim(t *testing.T) {
 	const made = `{"object":"video","model":"m","status":"completed","usage":{"prompt_tokens":0,"completion_tokens":108000}}`
 	req := faultReq(10)
 	req.Model, req.Requested = "m", true
-	for claimed, isHonest := range map[uint64]bool{videoCostTokens: true, videoCostTokens + 1: false} {
-		req.InputTokens, req.OutputTokens = 0, claimed
+	req.InputTokens, req.OutputTokens = 0, videoCostTokens
 
-		verdict, err := checkStored(req, videoPrompt, made, nodeCompletion)
+	verdict, err := checkStored(req, videoPrompt, made, nodeCompletion)
+	require.Nil(t, verdict)
+	require.ErrorIs(t, err, devshardpkg.ErrValidationNotComparable)
 
-		require.Nil(t, verdict)
-		require.ErrorIs(t, err, devshardpkg.ErrValidationSkipped)
-		require.Equal(t, isHonest, errors.Is(err, devshardpkg.ErrValidationNotComparable))
-	}
+	req.OutputTokens++
+	verdict, err = checkStored(req, videoPrompt, made, nodeCompletion)
+	require.NoError(t, err)
+	require.Equal(t, &devshardpkg.ValidateResult{Reason: falseVideoClaimReason}, verdict)
 }
 
 func openPayloadFetchGate() {

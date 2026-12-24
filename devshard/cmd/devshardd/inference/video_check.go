@@ -38,10 +38,6 @@ func (v *Validator) validateVideo(ctx context.Context, req devshardpkg.ValidateR
 	if err := video.CheckClaim(promptPayload, responsePayload, req.InputTokens, req.OutputTokens); err != nil {
 		logging.Warn("a finish claims what its video does not cost",
 			types.Validation, "inference_id", inferenceID, "executor", req.ExecutorAddress, "error", truncateCause(err.Error()))
-		// A plain skip, because a permanent hold would suppress a later sampled validation, which does vote on the claim.
-		if req.Requested {
-			return nil, fmt.Errorf("%w: a requested check does not judge a video", devshardpkg.ErrValidationSkipped)
-		}
 		return &devshardpkg.ValidateResult{Reason: falseVideoClaimReason}, nil
 	}
 	if v.videoChecks.Checker == nil {

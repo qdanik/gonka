@@ -48,7 +48,7 @@ const (
 	badAnswer     = `{"round":3,"difference":0.4,"novelty":0.9,"part":0.8,"chain":0.01,"reasons":["difference 0.4 is above 0.05"],"valid":false}`
 )
 
-// videoDuel is one video of an executor's host and the host that checks it, both real, in one process. The ML nodes behind them are fakes. The zero value has two honest sides: executorNode sends whole messages, and checkingNode works as the plugin does and finds pluginAnswer. The host of an old executor has no OpenVideo.
+// videoDuel is one video of an executor's host and the host that checks it, both real, in one process. The ML nodes behind them are fakes. The zero value has two honest sides: executorNode sends whole messages, and checkingNode works as the plugin does and finds pluginAnswer. The host of an old executor has no OpenVideo. With isRequested the host has no credit for the check it drew until the owner requests one.
 type videoDuel struct {
 	model          string
 	changeRecord   func(record string) string
@@ -58,10 +58,12 @@ type videoDuel struct {
 	pluginAnswer   string
 	hasNoCallback  bool
 	isInvalidVoted bool
+	isRequested    bool
 }
 
-// checked is what the checking host did with the video. released has the outcome of each ML node it gave back.
+// checked is what the checking host did with the video. released has the outcome of each ML node it gave back, repeated the answer to the same request after the check.
 type checked struct {
+	repeated host.CheckAnswer
 	verdict  *devshardpkg.ValidateResult
 	err      error
 	votes    []bool
@@ -248,7 +250,9 @@ func (d videoDuel) run(t *testing.T) checked {
 		},
 	}), nil, nil)
 	engine.validationBudget = newValidationBudget(time.Hour)
-	engine.earnValidationCredit(t.Context(), d.model)
+	if !d.isRequested {
+		engine.earnValidationCredit(t.Context(), d.model)
+	}
 
 	validator := NewValidator(seen, nil, engine, new(chain.Phase), testutil.RuntimeTestVersion, fixedChainParams{}, nil, nil, true, TapeOff)
 	validator.SetPayloadRPC(checking, transport.ParseRPCEndpoints(transport.EndpointPayload))
@@ -284,6 +288,10 @@ func (d videoDuel) run(t *testing.T) checked {
 		require.NoError(t, err)
 	}
 
+	if d.isRequested {
+		engine.earnValidationCredit(t.Context(), d.model)
+		require.Equal(t, host.CheckAnswerTaken, judging.RequestCheck(duelInference))
+	}
 	result := <-watched.ended
 	votes := func() (votes []bool) {
 		for _, tx := range judging.MempoolTxs() {
@@ -297,6 +305,7 @@ func (d videoDuel) run(t *testing.T) checked {
 		<-watched.published
 	}
 	judging.Close()
+	result.repeated = judging.RequestCheck(duelInference)
 	result.votes, result.credits, result.released = votes(), len(engine.validationBudget.credits[d.model]), released
 	return result
 }
@@ -404,6 +413,39 @@ func TestACheckThatBreaksGivesNoVerdict(t *testing.T) {
 			} else {
 				require.NotContains(t, got.released, nmgen.ReleaseOutcome_TRANSPORT_ERROR)
 			}
+		})
+	}
+}
+
+// Test flow:
+//  1. Let the owner request a check of a video before the drawn one can start: a right one, a wrong one with invalid votes off and on, and one check per way to end without a verdict.
+//  2. Assert the same votes and the same validation credit as for a drawn check.
+//  3. Repeat the request and assert "already checked" after a vote and "cannot check" without one, which sends the owner to the next host.
+func TestARequestedCheckJudgesAVideoLikeADrawnOne(t *testing.T) {
+	notFound := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) }
+	noCommitment := func(record string) string { return strings.Replace(record, `"commitment"`, `"other"`, 1) }
+	for name, testCase := range map[string]struct {
+		duel         videoDuel
+		wantVotes    []bool
+		wantCredits  int
+		wantRepeated host.CheckAnswer
+	}{
+		"right":                          {videoDuel{}, []bool{true}, 0, host.CheckAnswerAlreadyChecked},
+		"wrong":                          {videoDuel{pluginAnswer: badAnswer}, nil, 0, host.CheckAnswerCannotCheck},
+		"wrong, invalid counts":          {videoDuel{pluginAnswer: badAnswer, isInvalidVoted: true}, []bool{false}, 0, host.CheckAnswerAlreadyChecked},
+		"the record has no commitment":   {videoDuel{changeRecord: noCommitment}, nil, 1, host.CheckAnswerCannotCheck},
+		"the executor lost the record":   {videoDuel{executorNode: notFound}, nil, 0, host.CheckAnswerCannotCheck},
+		"the executor's host opens none": {videoDuel{isOldExecutor: true}, nil, 0, host.CheckAnswerCannotCheck},
+		"no plugin on the node":          {videoDuel{checkingNode: notFound}, nil, 0, host.CheckAnswerCannotCheck},
+	} {
+		t.Run(name, func(t *testing.T) {
+			testCase.duel.isRequested = true
+
+			got := testCase.duel.run(t)
+
+			require.Equal(t, testCase.wantVotes, got.votes)
+			require.Equal(t, testCase.wantCredits, got.credits)
+			require.Equal(t, testCase.wantRepeated, got.repeated)
 		})
 	}
 }
