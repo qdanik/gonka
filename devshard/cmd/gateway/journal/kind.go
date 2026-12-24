@@ -30,6 +30,8 @@ const (
 	KindWinnerFinishLanded
 	KindRaceStepUnnamed
 	KindShadowProbe
+	KindVideoFinished
+	KindOnDemandValidation
 	kindCount
 )
 
@@ -60,6 +62,8 @@ var kindNames = [kindCount]string{
 	KindWinnerFinishLanded:  "winner_finish_landed",
 	KindRaceStepUnnamed:     "race_step_unnamed",
 	KindShadowProbe:         "shadow_probe",
+	KindVideoFinished:       "video_finished",
+	KindOnDemandValidation:  "on_demand_validation",
 }
 
 func (k Kind) String() string {

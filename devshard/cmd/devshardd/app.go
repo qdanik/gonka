@@ -24,6 +24,7 @@ import (
 	"devshard/cmd/devshardd/inference"
 	"devshard/cmd/devshardd/session"
 	chaintx "devshard/cmd/devshardd/tx"
+	"devshard/cmd/devshardd/video"
 	"devshard/host"
 	"devshard/hostevents"
 	"devshard/runtimeparams"
@@ -36,7 +37,14 @@ import (
 	"github.com/labstack/echo/v4"
 )
 
-const sessionEpochRetain = devshardstorage.DefaultEpochRetain
+const (
+	sessionEpochRetain = devshardstorage.DefaultEpochRetain
+	videoDirectory     = "videos"
+	noClientTimeout    = 0
+)
+
+// isInvalidVideoVoted makes a video that fails its check count as an invalid vote. Until it is on, such a check is only logged. See docs/video-generation.md for what must hold first.
+const isInvalidVideoVoted = false
 
 type chainEventsRunner interface {
 	Start(context.Context) error
@@ -116,7 +124,8 @@ func buildApp(ctx context.Context, cfg runtimeConfig) (_ *devshardApp, err error
 	}
 	closers.Add(payloadClose)
 
-	manager, err := buildHostManager(ctx, cfg, chainRuntime, mlClient, payloadStore, &closers)
+	videoRelay := newVideoRelay(cfg)
+	manager, err := buildHostManager(ctx, cfg, chainRuntime, mlClient, payloadStore, videoRelay, &closers)
 	if err != nil {
 		return nil, err
 	}
@@ -135,6 +144,9 @@ func buildApp(ctx context.Context, cfg runtimeConfig) (_ *devshardApp, err error
 		})
 	}
 	manager.Register(e.Group(""))
+	if videoRelay != nil {
+		videoRelay.Register(e.Group(""))
+	}
 	startMemoryLog(ctx, manager)
 	chainRuntime.chainEvents.OnReady(func(ready bool) {
 		lifecycle.SetReady(ready)
@@ -274,6 +286,7 @@ func buildHostManager(
 	chainRuntime *chainRuntime,
 	mlClient *mlnodeclient.Client,
 	payloadStore payloads.Storage,
+	videoRelay *video.Relay,
 	closers *closeStack,
 ) (*session.HostManager, error) {
 	availabilityTracker := devshardpkg.NewAvailabilityTracker(true, 0, 0)
@@ -292,6 +305,12 @@ func buildHostManager(
 	mlNodeCapacity := buildMLNodeCapacityCache(ctx, mlClient)
 	vocabularySizes := vocabulary.NewResolver(chainBridge)
 	eng := inference.NewEngine(mlClient, mlNodeMgr, mlNodeCapacity, payloadStore, chainParams, phase, cfg.LogprobsOptimizationEnabled, vocabularySizes)
+	videos, err := video.NewLibrary(filepath.Join(cfg.DataDir, videoDirectory))
+	if err != nil {
+		return nil, err
+	}
+	videoRunner := video.NewRunner(videos, inference.NewNoRedirectClient(noClientTimeout))
+	eng.UseVideos(videoRunner)
 
 	instanceAddr := chainRuntime.identity.GetSignerAddress()
 	leaseOwner, err := newLeaseOwner(instanceAddr)
@@ -358,6 +377,15 @@ func buildHostManager(
 	manager.SetMaxNonceProvider(runtimeparams.MaxNonceFromSnapshot(chainParams))
 	manager.SetParamsProvider(runtimeparams.FromSnapshot(chainParams))
 	manager.SetBinaryVersion(cfg.BinaryLogVersion)
+	manager.SetVideos(videos)
+	manager.SetVideoSteps(videoRunner)
+	if videoRelay != nil {
+		validator.UseVideoChecks(inference.VideoChecks{
+			Checker:        video.NewChecker(videoRelay, inference.NewNoRedirectClient(noClientTimeout)),
+			Randomness:     manager.VideoRandomness,
+			IsInvalidVoted: isInvalidVideoVoted,
+		})
+	}
 	if err := manager.SetHeightSyncFromEnv(ctx, chainRuntime.client, mlClient.NodeManagerClient()); err != nil {
 		return nil, fmt.Errorf("height sync oracle: %w", err)
 	}
@@ -395,6 +423,9 @@ func buildHostManager(
 			if err := payloadStore.DropEpoch(ctx, expiredPayloadEpoch); err != nil {
 				logCleanupError("payload epoch cleanup failed", err)
 			}
+		}
+		if err := videos.RemoveExpired(time.Now()); err != nil {
+			logCleanupError("video cleanup failed", err)
 		}
 	}
 	if cancel := chainParams.OnEpochChange(func(_, newEpoch uint64) {
@@ -490,6 +521,15 @@ func startHostEventsWarm(
 			Log:    slog.Default(),
 		}, sink)
 	}()
+}
+
+// newVideoRelay returns nil when the ML nodes have no address of this host. It then checks no videos.
+func newVideoRelay(cfg runtimeConfig) *video.Relay {
+	if cfg.MLCallbackURL == "" {
+		slog.Warn("devshardd: videos of other hosts are not checked: the ML nodes need this host's address", "env", mlCallbackURLEnv)
+		return nil
+	}
+	return video.NewRelay(cfg.MLCallbackURL + devshardpkg.VersionedRoutePrefix(cfg.RuntimeVersion))
 }
 
 const availabilitySeedTimeout = 3 * time.Second

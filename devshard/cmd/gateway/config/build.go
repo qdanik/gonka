@@ -89,6 +89,7 @@ func Build(values env.Values, overrides Overrides, clientKeys ...string) (*Confi
 	overrideIfSet(&configuration.Limits.HostCutoff.BaseMS, overrides.HostCutoffMS)
 	overrideIfSet(&configuration.Limits.HostCutoff.MaxMS, overrides.HostCutoffMaxMS)
 	overrideIfSet(&configuration.Limits.Access, overrides.Access)
+	overrideIfSet(&configuration.Modes.OnDemandValidationEnabled, overrides.OnDemandValidationEnabled)
 
 	configuration.Server.APIKeys = append(slices.Clone(configuration.Server.EnvAPIKeys), clientKeys...)
 
@@ -142,6 +143,7 @@ func applyTunables(configuration *Config, tunables env.Tunables) {
 	overrideIfSet(&configuration.Limits.ReservedBufferedRequestBytes, tunables.ReservedBufferedRequestBytes)
 	overrideIfSet(&configuration.Limits.MaxConcurrentNormalizations, tunables.MaxConcurrentNormalizations)
 	overrideIfSet(&configuration.Limits.MaxQueuedRequestBytes, tunables.MaxQueuedRequestBytes)
+	overrideIfSet(&configuration.Limits.MaxMediaRequestBytes, tunables.MaxMediaRequestBytes)
 	overrideIfSet(&configuration.Limits.MinClientReadBytesPerSecond, tunables.MinClientReadBytesPerSecond)
 	overrideIfSet(&configuration.Scheduler.WarmNewEscrows, tunables.WarmNewEscrows)
 	overrideIfSet(&configuration.Chain.SnapshotMaxAgeSeconds, tunables.ChainSnapshotMaxAgeSeconds)

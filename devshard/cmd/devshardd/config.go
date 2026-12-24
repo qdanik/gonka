@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -24,6 +25,10 @@ import (
 	cryptotypes "github.com/cosmos/cosmos-sdk/crypto/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/productscience/inference/app"
+)
+
+const (
+	mlCallbackURLEnv = "DEVSHARD_ML_CALLBACK_URL"
 )
 
 var sdkConfigOnce sync.Once
@@ -51,6 +56,7 @@ type runtimeConfig struct {
 	TapeValidation          string
 	TapeSettings            inference.TapeSettings
 	ShutdownGrace           time.Duration
+	MLCallbackURL           string
 	Node                    ChainNodeConfig
 }
 
@@ -162,6 +168,11 @@ func loadRuntimeConfig(args []string, protocolVersion, linkBinaryVersion string)
 		return runtimeConfig{}, err
 	}
 
+	mlCallbackURL, err := parseCallbackURL(mlCallbackURLEnv)
+	if err != nil {
+		return runtimeConfig{}, err
+	}
+
 	return runtimeConfig{
 		Port:                        *port,
 		AdminAddr:                   strings.TrimSpace(os.Getenv("DEVSHARD_ADMIN_ADDR")),
@@ -180,6 +191,7 @@ func loadRuntimeConfig(args []string, protocolVersion, linkBinaryVersion string)
 		TapeValidation:              tapeMode,
 		TapeSettings:                tapeSettings,
 		ShutdownGrace:               shutdownGrace,
+		MLCallbackURL:               mlCallbackURL,
 		Node:                        loadNodeConfigFromEnv(),
 	}, nil
 }
@@ -319,6 +331,19 @@ func loadTapeSettings() (inference.TapeSettings, error) {
 		}
 	}
 	return settings, nil
+}
+
+// parseCallbackURL reads the address of this host that its ML nodes use. Empty means they have none.
+func parseCallbackURL(key string) (string, error) {
+	value := strings.TrimRight(strings.TrimSpace(os.Getenv(key)), "/")
+	if value == "" {
+		return "", nil
+	}
+	address, err := url.Parse(value)
+	if err != nil || address.Host == "" || (address.Scheme != "http" && address.Scheme != "https") || address.User != nil || address.RawQuery != "" || address.Fragment != "" {
+		return "", fmt.Errorf("%s: want http(s)://host[:port][/path]", key)
+	}
+	return value, nil
 }
 
 func envOr(key, fallback string) string {

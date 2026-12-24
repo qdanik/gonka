@@ -64,6 +64,7 @@ type Validator struct {
 	payloadRPCs             map[string]*transport.RPCClient
 	fetchPayloads           payloadFetchFunc
 	executeML               mlExecuteFunc
+	videoChecks             VideoChecks
 }
 
 type payloadFetchFunc func(ctx context.Context, req devshardpkg.ValidateRequest, inferenceID string, epochID uint64) ([]byte, []byte, error)
@@ -105,6 +106,10 @@ func NewValidator(
 }
 
 func (v *Validator) CanValidate(model string) bool {
+	// Asked before the payload is fetched: a video that waits must not use up the executor's rate limit.
+	if v.videoChecks.Checker != nil && v.videoChecks.Checker.IsBusy(model) {
+		return false
+	}
 	return v.engine == nil || v.engine.creditAvailable(model)
 }
 
@@ -114,6 +119,7 @@ func (v *Validator) Validate(ctx context.Context, req devshardpkg.ValidateReques
 	if !v.CanValidate(req.Model) {
 		return nil, devshardpkg.ErrValidationDeferred
 	}
+	startedAt := time.Now()
 	inferenceID := strconv.FormatUint(req.InferenceID, 10)
 
 	epochID := resolveValidationEpoch(v.phase, req.EpochID)
@@ -123,7 +129,7 @@ func (v *Validator) Validate(ctx context.Context, req devshardpkg.ValidateReques
 	if err != nil {
 		return nil, devshardpkg.ErrValidationDeferred
 	}
-	promptPayload, responsePayload, err := v.fetchPayloadsFor(ctx, req, inferenceID, epochID)
+	promptPayload, responsePayload, err := v.fetchPayloadsWithOnDemandRetry(ctx, req, inferenceID, epochID)
 	if err != nil {
 		if verdict := executorFaultVerdict(ctx, v.phase, req, epochID, err, v.voteFalseOnFetchFailure); verdict != nil {
 			return verdict, nil
@@ -142,7 +148,26 @@ func (v *Validator) Validate(ctx context.Context, req devshardpkg.ValidateReques
 		}
 		return nil, observability.Classify(observability.ReasonPayloadFetchErr, observability.WhereRuntimeValidate, fmt.Errorf("fetch payloads from executor: %w", err))
 	}
+	if req.OnDemand && isUnpaidError(req, responsePayload) {
+		return nil, fmt.Errorf("%w: the answer is an error that claims no tokens", devshardpkg.ErrValidationSkipped)
+	}
 
+	if devshardpkg.IsVideoRequest(promptPayload) {
+		checkCtx, cancel := context.WithDeadline(ctx, startedAt.Add(videoCheckTime))
+		defer cancel()
+		return v.validateVideo(checkCtx, req, inferenceID, promptPayload, responsePayload)
+	}
+	if completionapi.IsRequestRefusal(responsePayload) {
+		return v.validateRefusal(ctx, req, epochID, promptPayload)
+	}
+	if hasLinkedMedia(promptPayload) {
+		logging.Warn("an answer was served to a request with a media link, which every host must refuse",
+			types.Validation, "inferenceId", inferenceID, "executor", req.ExecutorAddress)
+		return &devshardpkg.ValidateResult{Reason: linkedMediaServedReason}, nil
+	}
+	if bytes.Equal(responsePayload, engineFailureAnswer) && hasFiles(promptPayload) {
+		return v.validateEngineFailure(ctx, req, epochID, promptPayload)
+	}
 	if _, err := completionapi.ModifyRequestBodyWithLogprobsMode(promptPayload, int32(req.InferenceID), v.chainParams.LogprobsMode()); err != nil {
 		tagged := tagExecutorPayloadFault(err)
 		if verdict := executorFaultVerdict(ctx, v.phase, req, epochID, tagged, v.voteFalseOnFetchFailure); verdict != nil {
@@ -365,7 +390,7 @@ func (v *Validator) executeMLRequest(ctx context.Context, model, escrowID string
 	if v.executeML != nil {
 		return v.executeML(ctx, model, escrowID, body)
 	}
-	resp, err := v.engine.doWithLockedNode(ctx, observability.PathValidate, model, escrowID, func(endpoint string) (*http.Response, error) {
+	resp, err := v.engine.askNodes(ctx, observability.PathValidate, model, escrowID, func(endpoint string) (*http.Response, error) {
 		url := endpoint + "/v1/chat/completions"
 		httpReq, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 		// NewRequest also accepts URLs that the HTTP transport cannot dispatch.
