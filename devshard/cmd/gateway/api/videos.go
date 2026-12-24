@@ -75,7 +75,7 @@ func (s *Server) handleVideos(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	refuse = refuse.forModel(asked.Model)
-	order := videos.Order{ID: id, Caller: identity.caller(), Request: asked}
+	order := videos.Order{ID: id, Caller: identity.caller(), Anonymous: identity.caller() == callerAnonymous, Request: asked}
 	if order.MaxPerHost, err = s.admitVideo(configuration, asked, identity); err != nil {
 		refuse.write(w, err)
 		return
@@ -85,6 +85,7 @@ func (s *Server) handleVideos(w http.ResponseWriter, r *http.Request) {
 		refuse.write(w, err)
 		return
 	}
+	w.Header().Set(RequestIDHeader, video.ID)
 	writeJSON(w, http.StatusOK, s.viewOfVideo(r.Context(), video))
 }
 
