@@ -140,7 +140,7 @@ These are the model's filters under shorter names, one stored setting: a change 
 - its hosts take the kind at all. A host that answers it takes none is passed over for another, and the client gets its 400 only when every host asked said the same; `media_refusals` in `/v1/admin/hosts` counts those answers per host;
 - every host's vLLM can decode audio, checked with one clip per host before `audio` is turned on: a host that answers with a 5xx instead of a refusal takes a miss for each such request, and `media_refusals` does not count it;
 - one real request is answered, and the validation verdicts on it are clean;
-- the model tells pictures apart: ask it about a few pictures whose content you know.
+- the model tells pictures apart: [`modalities/evals/images`](../modalities/evals/images/README.md) asks a live gateway's model whether statements about a golden set of pictures are true, false or undecidable, and scores it.
 
 **Leave video off for clients you do not trust.** The gateway bounds a video's bytes and count, never its length or dimensions, which it cannot read without decoding, so a small file can cost a host a lot of memory. vLLM bounds that memory for one request only from 0.35.0 (GHSA-7rxr-ww25-94x6, GHSA-f5pj-75hm-7f5c), so hosts on 0.30 are still exposed.
 

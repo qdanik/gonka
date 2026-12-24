@@ -12,6 +12,7 @@ A request may carry images, video, audio and text files when its model's profile
 | `text_files.go` | the text that takes the place of a file part |
 | `usage.go` | what one request carries, held against the model's limits |
 | `window.go` | the image limits a model's context window sets |
+| [`evals/images`](./evals/images/README.md) | a golden set that shows whether a live model tells pictures apart; the gateway binary does not import it |
 
 ## Settings
 
