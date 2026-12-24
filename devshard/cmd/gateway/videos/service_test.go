@@ -54,6 +54,12 @@ func (f fakeSession) Inference(uint64) (types.InferenceRecord, bool) {
 
 func (f fakeSession) ArmQuietSettle() {}
 
+func (f fakeSession) Phase() types.SessionPhase {
+	f.world.mu.Lock()
+	defer f.world.mu.Unlock()
+	return f.world.phase
+}
+
 func (f fakeSession) HostDials() []registry.HostDial {
 	dials := make([]registry.HostDial, 0, len(f.hosts))
 	for _, participant := range f.hosts {
@@ -80,6 +86,7 @@ type world struct {
 	send     func(attempt int, answer io.Writer, onReceipt func()) error
 	unsigned bool
 	nonce    types.InferenceStatus
+	phase    types.SessionPhase
 	rejected bool
 	state    func() (HostState, error)
 	hostGone error
@@ -260,6 +267,70 @@ func order(id string) Order {
 func passPolls(count int) {
 	time.Sleep(time.Duration(count)*pollInterval + time.Millisecond)
 	synctest.Wait()
+}
+
+func (w *world) sent() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.sends
+}
+
+func (w *world) escrowIs(phase types.SessionPhase) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.phase = phase
+}
+
+// Test flow:
+//  1. Have a host take a video's nonce and answer no exchange after it, and report the video in progress, then completed or failed.
+//  2. Assert the video stays open while the escrow is active and while it finalizes, and every poll sends the nonce again, because the finish may still be fetched.
+//  3. Settle the escrow; assert a host that no longer has the video leaves it open, then the next poll that hears from it ends the video as the host said, files it once as acknowledged, sends nothing more and gives the escrow back.
+func TestASettledEscrowEndsAVideoAsItsHostSays(t *testing.T) {
+	for _, testCase := range []struct {
+		status  store.VideoStatus
+		failure store.VideoFailure
+		usage   accounting.Usage
+	}{
+		{store.VideoCompleted, store.VideoFailureNone, accounting.UsageWinner},
+		{store.VideoFailed, store.VideoFailureGeneration, accounting.UsageLoser},
+	} {
+		t.Run(string(testCase.status), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				around := newWorld("host-a")
+				around.send = func(_ int, _ io.Writer, onReceipt func()) error { onReceipt(); return errUnreachable }
+				around.hostSays(HostState{Status: store.VideoInProgress}, nil)
+				if _, err := around.service(t).Create(t.Context(), order("video-1")); err != nil {
+					t.Fatalf("Create() = %v", err)
+				}
+				passPolls(1)
+				around.hostSays(HostState{Status: testCase.status}, nil)
+				for _, phase := range []types.SessionPhase{types.PhaseActive, types.PhaseFinalizing} {
+					around.escrowIs(phase)
+					sends := around.sent()
+					passPolls(2)
+					if video := around.of("video-1"); video.Status != store.VideoInProgress || around.sent() != sends+2 {
+						t.Fatalf("in phase %d: %+v, %d more sends", phase, video, around.sent()-sends)
+					}
+				}
+				sends := around.sent()
+				around.escrowIs(types.PhaseSettlement)
+				around.hostSays(HostState{}, ErrNotOnHost)
+				passPolls(1)
+				if video := around.of("video-1"); video.Status != store.VideoInProgress {
+					t.Fatalf("host without the video: %+v", video)
+				}
+				around.hostSays(HostState{Status: testCase.status}, nil)
+				passPolls(1)
+
+				if video := around.of("video-1"); video.Status != testCase.status || video.Failure != testCase.failure {
+					t.Errorf("after the settlement: %+v", video)
+				}
+				if len(around.attempts) != 1 || around.attempts[0].Usage != testCase.usage || !around.attempts[0].Acknowledged || around.sent() != sends || around.holds != 0 {
+					t.Errorf("ledger = %+v, %d more sends, holds = %d", around.attempts, around.sent()-sends, around.holds)
+				}
+			})
+		})
+	}
 }
 
 // Test flow:
