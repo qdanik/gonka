@@ -905,6 +905,7 @@ func isPermanentResolutionFailure(err error) bool {
 // sessionsMutex so a settlement racing create/recover cannot be erased by the
 // unconditional resolutionFailures delete below.
 func (m *HostManager) storeSessionIfAbsent(escrowID string, srv *transport.Server) (*transport.Server, error) {
+	m.resumeVideos(srv.Host())
 	installed, settled := m.installSession(escrowID, srv, time.Now())
 	if settled {
 		closeTransportServer(srv)

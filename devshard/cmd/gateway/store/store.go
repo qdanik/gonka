@@ -144,8 +144,7 @@ var migrations = []string{
 		status TEXT NOT NULL,
 		progress INTEGER NOT NULL,
 		failure TEXT NOT NULL,
-		created_at TEXT NOT NULL,
-		deadline TEXT NOT NULL
+		created_at TEXT NOT NULL
 	);`,
 	`CREATE TABLE IF NOT EXISTS on_demand_validations (
 		escrow_id TEXT NOT NULL,

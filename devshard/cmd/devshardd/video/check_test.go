@@ -332,9 +332,8 @@ func tryNodes(nodes ...string) LockNode {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			answered, err := run(endpoint)
-			if errors.Is(err, ErrNotOpened) || err == nil && answered.StatusCode < http.StatusInternalServerError {
-				return answered, err
+			if answered, err := run(endpoint); err == nil && answered.StatusCode < http.StatusInternalServerError {
+				return answered, nil
 			}
 		}
 		return nil, errors.New("no node left")
@@ -355,7 +354,7 @@ func TestOnlyANodeThatTookNothingIsReplaced(t *testing.T) {
 				var sent map[string]json.RawMessage
 				require.NoError(t, json.Unmarshal(raw, &sent))
 				require.Contains(t, string(sent["request"]), `"fps":8.0`)
-				require.JSONEq(t, `{"difference":0.1,"novelty":0.5,"part":0.25,"chain":0.1}`, string(sent["limits"]))
+				require.JSONEq(t, `{"difference":0.1,"rounding":1.5,"novelty":0.7,"part":0.6,"chain":0.02}`, string(sent["limits"]))
 				require.Equal(t, `"`+hex.EncodeToString(checkedValue)+`"`, string(sent["randomness"]))
 				var address string
 				require.NoError(t, json.Unmarshal(sent["executor_url"], &address))
@@ -469,7 +468,6 @@ func TestAFailedRevealDropsTheVerdict(t *testing.T) {
 	_, err := NewChecker(relay, client).Check(t.Context(), task, tryNodes("http://node"))
 
 	require.ErrorIs(t, err, ErrNotOpened)
-	require.NotErrorIs(t, err, ErrCannotCheck)
 }
 
 // Test flow:

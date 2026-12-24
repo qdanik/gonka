@@ -670,20 +670,23 @@ func (a executorAdapter) ChallengeCatchUp(ctx context.Context, inferenceID uint6
 func (a executorAdapter) ChallengeReceipt(ctx context.Context, inferenceID uint64, payload *host.InferencePayload, diffs []types.Diff) ([]byte, []*types.DevshardTx, []byte, error) {
 	type challenged struct {
 		receipt []byte
-		video   []byte
 		err     error
 	}
 	done := make(chan challenged, 1)
 	go func() {
 		receipt, _, err := a.executor.ChallengeReceipt(ctx, inferenceID, payload, diffs)
-		done <- challenged{receipt: receipt, video: a.executor.VideoRequest(ctx, inferenceID), err: err}
+		done <- challenged{receipt: receipt, err: err}
 	}()
 	select {
 	case result := <-done:
 		if result.err != nil {
 			return nil, nil, nil, result.err
 		}
-		return result.receipt, host.RecoveryTxsFor(a.executor.MempoolTxs(), inferenceID), result.video, nil
+		var videoRequest []byte
+		if payload == nil && len(diffs) == 0 {
+			videoRequest = a.executor.VideoRequest(inferenceID)
+		}
+		return result.receipt, host.RecoveryTxsFor(a.executor.MempoolTxs(), inferenceID), videoRequest, nil
 	case <-ctx.Done():
 		return nil, nil, nil, ctx.Err()
 	case <-a.fleet.released:

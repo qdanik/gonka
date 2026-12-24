@@ -20,7 +20,7 @@ func (c *RPCClient) OpenVideo(ctx context.Context, req *rpcpb.OpenVideoRequest, 
 	readyCtx, cancelReady := context.WithTimeout(ctx, chatReadyTimeout)
 	defer cancelReady()
 	if err := c.WaitReady(readyCtx); err != nil {
-		if readyCtx.Err() != nil && ctx.Err() == nil {
+		if readyCtx.Err() != nil {
 			return fmt.Errorf("open video: %w", ErrPeerPayloadUnanswered)
 		}
 		return fmt.Errorf("open video: %w", err)

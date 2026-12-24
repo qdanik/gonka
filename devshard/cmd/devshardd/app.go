@@ -305,12 +305,11 @@ func buildHostManager(
 	mlNodeCapacity := buildMLNodeCapacityCache(ctx, mlClient)
 	vocabularySizes := vocabulary.NewResolver(chainBridge)
 	eng := inference.NewEngine(mlClient, mlNodeMgr, mlNodeCapacity, payloadStore, chainParams, phase, cfg.LogprobsOptimizationEnabled, vocabularySizes)
-	videos, err := video.NewLibrary(filepath.Join(cfg.DataDir, videoDirectory), cfg.MaxRunningVideos, cfg.VideoRetention)
+	videos, err := video.NewLibrary(filepath.Join(cfg.DataDir, videoDirectory))
 	if err != nil {
 		return nil, err
 	}
 	videoRunner := video.NewRunner(videos, inference.NewNoRedirectClient(noClientTimeout))
-	videoRunner.Limit = cfg.VideoGenerationTimeout
 	eng.UseVideos(videoRunner)
 
 	instanceAddr := chainRuntime.identity.GetSignerAddress()
@@ -384,7 +383,6 @@ func buildHostManager(
 		validator.UseVideoChecks(inference.VideoChecks{
 			Checker:        video.NewChecker(videoRelay, inference.NewNoRedirectClient(noClientTimeout)),
 			Randomness:     manager.VideoRandomness,
-			OpenDeadline:   manager.VideoOpenDeadline,
 			IsInvalidVoted: isInvalidVideoVoted,
 		})
 	}

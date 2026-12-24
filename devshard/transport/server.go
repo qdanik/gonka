@@ -861,7 +861,7 @@ func (s *Server) ServeChallengeReceipt(ctx context.Context, req ChallengeReceipt
 	// Read before the mempool: a video that finishes in between has its finish there.
 	var videoRequest []byte
 	if payload == nil && len(wires) == 0 {
-		videoRequest = s.host.VideoRequest(ctx, req.InferenceID)
+		videoRequest = s.host.VideoRequest(req.InferenceID)
 	}
 
 	// A nil payload with diffs is catch-up. The verifier discards the mempool,

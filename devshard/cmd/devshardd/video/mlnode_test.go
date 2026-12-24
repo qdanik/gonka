@@ -11,10 +11,15 @@ import (
 )
 
 type mlNode struct {
-	createTime      time.Duration
-	createErrors    []error
-	createStatuses  []int
-	createBody      string
+	createTime     time.Duration
+	createErrors   []error
+	createStatuses []int
+	createBody     string
+	// ask answers the question number count about the video; nil answers that it is made of madeCat.
+	ask             func(request *http.Request, count int) (*http.Response, error)
+	madeRequest     string
+	asks            int
+	hangsDownload   bool
 	downloadStatus  int
 	brokenDownloads int
 	downloadTime    time.Duration
@@ -32,6 +37,9 @@ func (m *mlNode) RoundTrip(request *http.Request) (*http.Response, error) {
 	}
 	if request.Method == http.MethodPost && request.URL.Path == committedPath {
 		return m.create(request)
+	}
+	if request.Method == http.MethodGet && !strings.HasSuffix(request.URL.Path, contentSuffix) {
+		return m.question(request)
 	}
 	return m.download(request)
 }
@@ -56,18 +64,50 @@ func (m *mlNode) create(request *http.Request) (*http.Response, error) {
 	if attempt < len(m.createErrors) && m.createErrors[attempt] != nil {
 		return nil, m.createErrors[attempt]
 	}
-	recorder := httptest.NewRecorder()
+	status, body := http.StatusAccepted, m.createBody
 	if attempt < len(m.createStatuses) {
-		recorder.WriteHeader(m.createStatuses[attempt])
+		status = m.createStatuses[attempt]
 	}
-	_, _ = io.WriteString(recorder, m.createBody)
+	if body == "" && status == http.StatusAccepted {
+		body = `{"id":"c0de","status":"queued","created_at":1798128368,"request":` + madeCat + `}`
+	}
+	return jsonAnswer(status, body)
+}
+
+func (m *mlNode) question(request *http.Request) (*http.Response, error) {
+	m.mu.Lock()
+	count := m.asks
+	m.asks++
+	m.mu.Unlock()
+	if m.ask != nil {
+		return m.ask(request, count)
+	}
+	made := m.madeRequest
+	if made == "" {
+		made = madeCat
+	}
+	return jsonAnswer(http.StatusOK, madeAnswer(made))
+}
+
+func jsonAnswer(status int, body string) (*http.Response, error) {
+	recorder := httptest.NewRecorder()
+	recorder.WriteHeader(status)
+	_, _ = io.WriteString(recorder, body)
 	return recorder.Result(), nil
+}
+
+func hang(request *http.Request) error {
+	<-request.Context().Done()
+	return request.Context().Err()
 }
 
 func (m *mlNode) download(request *http.Request) (*http.Response, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.downloads = append(m.downloads, request.Method+" "+request.URL.String())
+	if m.hangsDownload {
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(iotest.ErrReader(hang(request)))}, nil
+	}
 	if m.downloadStatus != 0 {
 		return &http.Response{StatusCode: m.downloadStatus, Body: http.NoBody}, nil
 	}
@@ -91,11 +131,11 @@ func (s *slowReader) Read(destination []byte) (int, error) {
 }
 
 func finishingNode() *mlNode {
-	return &mlNode{createBody: madeAnswer(madeCat)}
+	return &mlNode{}
 }
 
 func madeAnswer(request string) string {
-	return `{"id":"c0de","request":` + request + `,"commitment":{"id":"c0de","root":"beef"},"seconds":186.2}`
+	return `{"id":"c0de","status":"completed","created_at":1798128368,"request":` + request + `,"commitment":{"id":"c0de","root":"beef"},"seconds":186.2}`
 }
 
 func (m *mlNode) creates() []string {

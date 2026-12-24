@@ -22,7 +22,7 @@ const (
 // ErrCannotCheck means that this host will not find out whether the video is right, so it has no verdict.
 var ErrCannotCheck = errors.New("the video cannot be checked")
 
-// ErrNotOpened means that the executor's host did not hand over the step. A later try may still get it.
+// ErrNotOpened means that the executor's host did not hand over the step.
 var ErrNotOpened = errors.New("the executor did not open its video")
 
 // ErrCheckRunning means that this process is checking another video.
@@ -56,13 +56,8 @@ func NewChecker(relay *Relay, client *http.Client) *Checker {
 
 // IsBusy reports that a video of the model would have to wait for the running check. Asking first saves fetching its payload.
 func (c *Checker) IsBusy(model string) bool {
-	return c.CanCheck(model) && c.isRunning.Load()
-}
-
-// CanCheck reports whether videos of the model can be checked. It does not tell whether an inference is a video.
-func (c *Checker) CanCheck(model string) bool {
-	_, isKnown := modelLimits[model]
-	return isKnown
+	_, isChecked := modelLimits[model]
+	return isChecked && c.isRunning.Load()
 }
 
 // Check judges a video whose claim CheckClaim accepted. The error wraps ErrCannotCheck when no later try would help, and ErrNotOpened when the executor's host failed. It is lockNode's own when no ML node took the check, and the context's when the caller stopped it.
@@ -118,7 +113,8 @@ func (c *Checker) Check(ctx context.Context, task CheckTask, lockNode LockNode) 
 		verdict, checkErr = readVerdict(answered)
 		reached, unopened := opening.close()
 		if unopened != nil {
-			return nil, fmt.Errorf("%w: %w", ErrNotOpened, unopened)
+			checkErr = fmt.Errorf("%w: %w", ErrNotOpened, unopened)
+			return handled, nil
 		}
 		// The plugin also answers 502 when the executor failed. That breaks the passage and is not this node's fault.
 		if answered.StatusCode >= http.StatusInternalServerError && reached != broken {
@@ -132,9 +128,6 @@ func (c *Checker) Check(ctx context.Context, task CheckTask, lockNode LockNode) 
 	})
 	if errors.Is(ctx.Err(), context.Canceled) {
 		return Verdict{}, ctx.Err()
-	}
-	if errors.Is(err, ErrNotOpened) {
-		return Verdict{}, err
 	}
 	if checkErr != nil {
 		return Verdict{}, fmt.Errorf("%w: %w", ErrCannotCheck, checkErr)

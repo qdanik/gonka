@@ -2,37 +2,42 @@ package transport
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"testing/synctest"
-	"time"
 
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
 
 	"devshard"
 	"devshard/host"
 	"devshard/internal/testutil"
+	"devshard/transport/rpcpb"
 	"devshard/types"
 )
 
-type slowToEndEngine struct{ devshard.InferenceEngine }
+type heldVideoEngine struct {
+	devshard.InferenceEngine
+	release chan struct{}
+}
 
-func (slowToEndEngine) Execute(_ context.Context, request devshard.ExecuteRequest) (*devshard.ExecuteResult, error) {
-	<-request.SessionEnded
-	time.Sleep(time.Second)
+func (e heldVideoEngine) Execute(context.Context, devshard.ExecuteRequest) (*devshard.ExecuteResult, error) {
+	<-e.release
 	return &devshard.ExecuteResult{ResponseHash: testutil.TestResponseHash, ServedHash: testutil.TestServedHash}, nil
 }
 
 // Test flow:
-//  1. Start a video on a host whose engine takes a second to end it; assert a voter is shown the video and no finish.
-//  2. Take the session out of the active phase and ask again at once.
-//  3. Assert the answer waits for the run and carries its finish: a video that ends during the question is never missing from both.
-func TestAVideoThatEndsDuringTheQuestionShowsItsFinish(t *testing.T) {
+//  1. Start a video on a host whose engine holds it, and ask as a voter does.
+//  2. Assert the answer shows the video and no finish.
+//  3. Let it end, and assert the answer carries the finish and no video.
+func TestAVideoIsShownUntilItsFinishIsQueued(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const inference = uint64(1)
 		prompt := []byte(`{"max_tokens":50,"model":"llama","prompt":"a cat"}`)
 		hash, err := devshard.CanonicalPromptHash(prompt)
 		require.NoError(t, err)
-		env := setupServerEnvEngine(t, slowToEndEngine{}, nil)
+		release := make(chan struct{})
+		env := setupServerEnvEngine(t, heldVideoEngine{release: release}, nil)
 		start := testutil.StartTx(inference)
 		start.GetStartInference().PromptHash = hash
 		start.GetStartInference().InputLength = uint64(len(prompt))
@@ -55,11 +60,34 @@ func TestAVideoThatEndsDuringTheQuestionShowsItsFinish(t *testing.T) {
 		require.JSONEq(t, string(prompt), string(videoRequest))
 		require.False(t, hasFinish)
 
-		finalize := &types.DevshardTx{Tx: &types.DevshardTx_FinalizeRound{FinalizeRound: &types.MsgFinalizeRound{}}}
-		_, err = env.server.host.HandleRequest(t.Context(), host.HostRequest{Diffs: []types.Diff{testutil.SignDiff(t, env.userSigner, "escrow-1", 2, []*types.DevshardTx{finalize})}})
-		require.NoError(t, err)
+		close(release)
+		synctest.Wait()
 		videoRequest, hasFinish = ask()
 		require.Empty(t, videoRequest)
 		require.True(t, hasFinish)
 	})
+}
+
+// Test flow:
+//  1. Encode an answer to a challenge without a video, and with one, for both transports.
+//  2. Assert an unset video adds nothing to either encoding and a set one survives both.
+func TestTheVideoRequestTravelsOnlyWhenSet(t *testing.T) {
+	without := &ChallengeReceiptResponse{Receipt: []byte("r")}
+	with := &ChallengeReceiptResponse{Receipt: []byte("r"), VideoRequest: []byte(`{"prompt":"a"}`)}
+
+	encoded, err := json.Marshal(without)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"receipt":"cg=="}`, string(encoded))
+	message, err := proto.Marshal(ChallengeReceiptResponseToProto(without))
+	require.NoError(t, err)
+	bare, err := proto.Marshal(&rpcpb.ChallengeReceiptResponse{Receipt: []byte("r")})
+	require.NoError(t, err)
+	require.Equal(t, bare, message)
+
+	encoded, err = json.Marshal(with)
+	require.NoError(t, err)
+	var fromJSON ChallengeReceiptResponse
+	require.NoError(t, json.Unmarshal(encoded, &fromJSON))
+	require.Equal(t, with.VideoRequest, fromJSON.VideoRequest)
+	require.Equal(t, with.VideoRequest, ChallengeReceiptResponseFromProto(ChallengeReceiptResponseToProto(with)).VideoRequest)
 }

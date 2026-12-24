@@ -334,7 +334,7 @@ func (h *Host) applyChunkLocked(ctx context.Context, run []types.Diff, applied m
 	if len(vds) > 0 {
 		recs := make([]types.DiffRecord, len(vds))
 		for k, vd := range vds {
-			recs[k] = types.DiffRecord{Diff: run[k], StateHash: vd.Root, WarmKeyDelta: types.ComputeWarmKeyDelta(warm, vd.WarmAfter), CreatedAt: time.Now().Unix()}
+			recs[k] = types.DiffRecord{Diff: run[k], StateHash: vd.Root, WarmKeyDelta: types.ComputeWarmKeyDelta(warm, vd.WarmAfter)}
 			warm = vd.WarmAfter
 		}
 		h.mu.Unlock()
@@ -371,7 +371,6 @@ func (h *Host) afterCommitLocked(diff types.Diff, phaseBefore types.SessionPhase
 		}
 	}
 	h.countFinishedLocked(diff.Txs)
-	h.endVideosAfterActiveLocked()
 	if h.store == nil {
 		return
 	}

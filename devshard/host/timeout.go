@@ -135,9 +135,11 @@ type ExecutorClient interface {
 	// only after the receipt verifies for this escrow, this inference, and
 	// this executor. VerifyRefusedProgress sends the diffs after a verified
 	// executor tip and retries a matching advance; VerifyRefusedTimeout
-	// challenges once with no diffs.
-	//
-	// An execution vote challenges once, with a nil payload and no diffs. The answer is a finish in mempool, or videoRequest: the prompt of the video the executor is still making. It is unsigned, so the caller checks it against the record.
+	// challenges once with no diffs. An execution vote challenges once, with
+	// a nil payload and no diffs, and rejects only when the returned pool
+	// contains a MsgFinishInference for this escrow and inference that would
+	// apply to the started record. That finish is copied into the caller's
+	// sink so the user can sequence it.
 	ChallengeReceipt(ctx context.Context, inferenceID uint64, payload *InferencePayload, diffs []types.Diff) (receipt []byte, mempool []*types.DevshardTx, videoRequest []byte, err error)
 }
 
@@ -331,10 +333,16 @@ func judgeRefusedChallenge(
 //
 // Flow:
 //  1. Check local state: inference must be started (has receipt, no finish).
-//  2. Check deadline has passed. Before it no timeout is accepted, but once the session has left Active the flow goes on, so that the reject reply carries the finish of a video that ended with the session.
+//  2. Check deadline has passed.
 //  3. Check local mempool for a verified MsgFinishInference -- if found, reject.
-//  4. Challenge the executor once, with a nil payload and no diffs. A MsgFinishInference in the returned pool rejects the timeout only when it is for this escrow and this inference and would apply to the started record. That finish is copied into ingest so the reject reply carries it and the user can sequence it. The nil payload does not sign a receipt or run the model; an executor that restarted rebuilds its lost finish from the stored response before it answers. Once the session has left Active the challenge ends after endedSessionWait.
-//  5. While the session is Active, the proven prompt of a video the executor is still making rejects too: a video has no execution timeout.
+//  4. Challenge the executor once, with a nil payload and no diffs.
+//     A MsgFinishInference in the returned pool rejects the timeout only
+//     when it is for this escrow and this inference and would apply to the
+//     started record. That finish is copied into ingest so the reject reply
+//     carries it and the user can sequence it. The nil payload does not sign
+//     a receipt or run the model; an executor that restarted rebuilds its lost
+//     finish from the stored response before it answers.
+//  5. The proven prompt of a video the executor is still making rejects too: a video has no execution timeout.
 //  6. If the executor is unreachable, or neither proof verifies -> accept.
 func VerifyExecutionTimeout(
 	ctx context.Context,
@@ -357,9 +365,7 @@ func VerifyExecutionTimeout(
 
 	// Reject if execution timeout deadline has not passed.
 	// Anchored to ConfirmedAt (executor-signed wall clock), not StartedAt (user-controlled).
-	isDue := nowUnix-rec.ConfirmedAt >= config.ExecutionTimeout
-	isActive := st.Phase == types.PhaseActive
-	if !isDue && isActive {
+	if nowUnix-rec.ConfirmedAt < config.ExecutionTimeout {
 		return false, nil
 	}
 
@@ -372,7 +378,7 @@ func VerifyExecutionTimeout(
 	// start execution. A host that never applied the start has no finish
 	// to return, and the timeout stands.
 	if executorClient != nil {
-		executorMempool, videoRequest, err := askExecutor(ctx, executorClient, inferenceID, isActive)
+		_, executorMempool, videoRequest, err := executorClient.ChallengeReceipt(ctx, inferenceID, nil, nil)
 		if err == nil {
 			if finishTx := verifiedFinish(ev, st.EscrowID, inferenceID, rec, nil, executorMempool); finishTx != nil {
 				if ingest != nil {
@@ -380,7 +386,7 @@ func VerifyExecutionTimeout(
 				}
 				return false, nil
 			}
-			if isActive && provesVideo(videoRequest, rec) {
+			if provesVideo(videoRequest, rec) {
 				return false, nil
 			}
 		}
@@ -388,7 +394,7 @@ func VerifyExecutionTimeout(
 		// that does not verify is not evidence the work completed.
 	}
 
-	return isDue, nil
+	return true, nil
 }
 
 // Reject causes for VerifyErrorMiss. These are the verifier-side labels

@@ -186,7 +186,7 @@ func (f *fakeSession) Close() error {
 
 func (f *fakeSession) UserSession() *user.Session { return nil }
 
-func (f *fakeSession) SweepExecutionTimeouts(_ context.Context, grace time.Duration, budget int, _ func(uint64) bool) SweepReport {
+func (f *fakeSession) SweepExecutionTimeouts(_ context.Context, grace time.Duration, budget int) SweepReport {
 	f.sweptGrace, f.sweptBudget = grace, budget
 	f.sweptBudgets = append(f.sweptBudgets, budget)
 	if f.onSweep != nil {
@@ -201,7 +201,7 @@ func (f *fakeSession) SweepExecutionTimeouts(_ context.Context, grace time.Durat
 }
 
 func (f *fakeSession) SweepBeforeFinalize(ctx context.Context, budget int) (user.SweepReport, error) {
-	f.SweepExecutionTimeouts(ctx, noRaceGrace, budget, never)
+	f.SweepExecutionTimeouts(ctx, noRaceGrace, budget)
 	return f.sweepReport, nil
 }
 
