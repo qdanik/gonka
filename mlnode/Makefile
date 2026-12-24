@@ -97,7 +97,7 @@ build-release:
 		--build-arg MLNODE_RELEASE_VERSION=$(MLNODE_RELEASE_VERSION) \
 		$(PROJECT_ROOT)
 
-# MLNode for video models, see docs/video-node.md: VERSION=4.1.0-video-rc6 make build-video
+# MLNode for video models, see docs/video-node.md: VERSION=4.1.0-video-rc7 make build-video
 VIDEO_IMAGE_NAME ?= ghcr.io/millcreek-rd/mlnode:$(VERSION)
 build-video:
 	docker build \

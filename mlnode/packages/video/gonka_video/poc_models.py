@@ -41,14 +41,14 @@ class Reflections:
 class WanPoc:
     """Wan 2.1, Wan 2.2 T2V-A14B and Wan 2.2 TI2V-5B. The two calls use the two expert transformers of Wan 2.2."""
 
-    poc_times, poc_text, poc_batch, poc_threshold = (1000.0, 500.0), (16, 4096), 512, 0.0145
+    poc_times, poc_text, poc_batch, poc_threshold = (1000.0, 500.0), (64, 4096), 64, 0.0145
 
     def __init__(self, pipeline):
         self.p, self.device = pipeline, pipeline.device
         self.experts = [pipeline.transformer]  # high noise, or the only model
         if getattr(pipeline, "transformer_2", None) is not None:
             self.experts.append(pipeline.transformer_2)  # low noise
-        self.poc_latent = (pipeline.vae.config.z_dim, 1, 8, 8)  # 16 tokens
+        self.poc_latent = (pipeline.vae.config.z_dim, 1, 32, 32)  # 256 tokens
         self.reflections = Reflections(self.experts, "WanTransformerBlock")
 
     def forward(self, x, t, text, keys):
