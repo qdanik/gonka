@@ -6,10 +6,10 @@ engine that `MLNODE_VLLM_MODULE` names. The video image sets it to `gonka_video.
 
 ## Image
 
-`ghcr.io/millcreek-rd/mlnode:4.1.0-video-rc4`. The package is private: use `docker login ghcr.io` first. To build it:
+`ghcr.io/millcreek-rd/mlnode:4.1.0-video-rc5`. The package is private: use `docker login ghcr.io` first. To build it:
 
 ```bash
-VERSION=4.1.0-video-rc4 make -C mlnode build-video
+VERSION=4.1.0-video-rc5 make -C mlnode build-video
 ```
 
 The engine uses CUDA 13 and needs an NVIDIA driver of version 580 or newer. A data center GPU can have an older driver:
@@ -38,7 +38,7 @@ the audio track.
 
 ```bash
 docker run -d --gpus all --network host --shm-size 16g -v $PWD/models:/models:ro \
-  ghcr.io/millcreek-rd/mlnode:4.1.0-video-rc4 python -m uvicorn api.app:app --host 0.0.0.0 --port 8080
+  ghcr.io/millcreek-rd/mlnode:4.1.0-video-rc5 python -m uvicorn api.app:app --host 0.0.0.0 --port 8080
 
 curl -X POST localhost:8080/api/v1/inference/up -H 'Content-Type: application/json' -d '{
   "model": "/models/Wan2.2-T2V-A14B-Diffusers", "dtype": "auto", "additional_args": ["--max-num-seqs", "1"]}'
@@ -101,6 +101,9 @@ values of a language model. An RTX 3090 checked 1024 nonces of an H100 for each 
 | FP8 | 3.4% | 99.6% |
 | FP4 | 7.1% | 100% |
 | int4 | 10.7% | 100% |
+
+An RTX 3090 with the attention code of PyTorch in place of FlashAttention gets the same result for BF16: 1.06% and 11%. The
+compiler of the engine must stay on. An honest node with `--enforce-eager` rounds in another way and gets 38% wrong nonces.
 
 ## Settings
 

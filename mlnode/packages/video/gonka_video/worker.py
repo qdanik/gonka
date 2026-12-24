@@ -8,6 +8,8 @@ import contextlib
 import json
 import os
 
+import torch
+
 from . import poc_queue, store
 from .calls import Denoiser, Record, Replay
 from .commit import Refused
@@ -47,6 +49,11 @@ class VideoWorkerExtension:
     def _gv_prepare(self):
         """The hooks on the pipeline, one time, when it is loaded."""
         if getattr(self, "_gv_denoiser", None) is None:
+            from vllm_omni.diffusion.attention.layer import Attention
+
+            # The attention code of a B200 can become a part of the compiled block, and the block then rounds in another
+            # way. Out of the block for all GPU types, thus all nodes round in the same way.
+            Attention._forward_impl = torch.compiler.disable(Attention._forward_impl)
             self._gv_denoiser = Denoiser(self.model_runner.pipeline)
             self._gv_stop_decoders(self.model_runner.pipeline)
 
