@@ -26,9 +26,7 @@ type VideoFailure string
 const (
 	VideoFailureNone           VideoFailure = ""
 	VideoFailureRequestRefused VideoFailure = "request_refused"
-	VideoFailureHostBusy       VideoFailure = "host_busy"
 	VideoFailureGeneration     VideoFailure = "generation_failed"
-	VideoFailureTimedOut       VideoFailure = "timed_out"
 	VideoFailureHostSilent     VideoFailure = "host_unavailable"
 	VideoFailureInterrupted    VideoFailure = "interrupted"
 )

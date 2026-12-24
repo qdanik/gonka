@@ -240,8 +240,6 @@ challenge-induced voting that may still need the payload to verify.
 A wall-clock-only gate is unsafe in the opposite direction at low
 traffic. Both must pass.
 
-Trigger C never seals a made video, that is a finish that claims no input tokens and some output tokens, because making it may take longer than the whole grace.
-
 **Trigger C is explicitly a temporary measure.** It is the only
 trigger that seals an inference whose validation outcome is still
 formally undecided. It is justified today only because the chain
@@ -267,7 +265,7 @@ The escrow owner can ask any host except the executor to validate a Finished ans
 | `NOT_FINISHED` | Not live here, or not Finished: still running, vote open, resolved or sealed |
 | `OWN_ANSWER` | One of this address's slots executed it |
 | `ALREADY_VALIDATED` | This address has validated it, or is validating it now. Also the answer to a repeated call whose first reply was lost |
-| `TOO_LATE` | The state clock is past `max(ConfirmedAt, StartedAt) + ExecutionTimeout + InferenceSealGraceSeconds/2`, the session is not Active, or fewer than 32 nonces are left before the active limit. The state clock does not count for a made video |
+| `TOO_LATE` | The state clock is past `max(ConfirmedAt, StartedAt) + ExecutionTimeout + InferenceSealGraceSeconds/2`, the session is not Active, or fewer than 32 nonces are left before the active limit |
 | `CANNOT_VALIDATE` | This host cannot judge this answer: it took the validation earlier and the attempt ended without a verdict, or its own sampled validation found that the answer cannot be compared |
 | `UNAVAILABLE` | The host does not validate, is stopping, has requests disabled or has a full queue |
 | `NO_CREDIT` | No validation credit for the model, the model is not served here, or the answer is a video and the host is validating another one |
@@ -297,7 +295,7 @@ A "valid" result adds valid weight and leaves the record Finished, so another ho
     one row to the index and removes the live `Mutable.Inferences`
     entry from future snapshots; payload bytes are untouched.
   - **devshardd videos** (`<data-dir>/videos`) — files on the replica that
-    made them, removed `DEVSHARD_VIDEO_RETENTION` after they were finished
+    made them, removed 24 hours after the last change of their job
     ([video-generation.md](./video-generation.md)).
   Epoch-level partition drops in payload storage and `PruneEpoch` in
   session storage remain the long-tail reclamation path for everything
@@ -403,7 +401,7 @@ The gateway and every host of a group run one version, so executor and validator
 
 An engine failure costs the executor nothing unless a validator samples it. A sampled one is invalid when a majority of the group can serve the request, even if the executor's node failed only for a moment.
 
-A video request has rules of its own: every failure is a finish at zero cost, and validators check the tokens it claims, with the reason `false_video_claim`, and one step of the video on their own ML node, which gives a valid vote or none, and an invalid one with the reason `video_not_opened` when the executor does not open its video in time ([video-generation.md](./video-generation.md)).
+A video request has rules of its own: every failure is a finish at zero cost, and validators check the tokens it claims, with the reason `false_video_claim`, and one step of the video on their own ML node, which gives a valid vote or none, and an invalid one when the executor does not open its video ([video-generation.md](./video-generation.md)).
 
 ## 8. A restarted executor rebuilds a lost finish
 
@@ -413,7 +411,7 @@ An execution-timeout vote challenges the executor once, with no payload and no d
 
 - It works the same for chats and videos. A stored video failure or engine failure (§7) gives its finish at zero cost.
 - It also works while the executor has not applied the `MsgConfirmStart` of the inference, because the voter checks the finish against its own record.
-- With nothing stored the answer has no finish and the timeout stands, unless the executor shows that it is [still making a video](./video-generation.md#no-execution-timeout). The same holds when storage fails three reads in a row or the rebuild takes longer than a minute.
-- A challenge does not wait for a run that a request with the prompt started, because that run may take as long as the model needs. Only a video whose session has ended is waited for, up to 30 seconds.
+- With nothing stored the answer has no finish and the timeout stands. The same holds when storage fails three reads in a row or the rebuild takes longer than a minute.
+- A challenge does not wait for a run that a request with the prompt started, because that run may take as long as the model needs.
 
 [attacks.md](./attacks.md#challenges-that-make-a-host-read-storage) states how much storage work a peer can cause.

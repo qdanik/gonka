@@ -64,7 +64,6 @@ func TestGetPayload_ReadyTimeoutIsUnanswered(t *testing.T) {
 //  2. Assert only the first is the peer's silence.
 func TestOpenVideoTellsASilentPeerFromAClosedConnection(t *testing.T) {
 	prev := chatReadyTimeout
-	chatReadyTimeout = 0
 	t.Cleanup(func() { chatReadyTimeout = prev })
 	stopped, stop := context.WithCancel(t.Context())
 	stop()
@@ -74,14 +73,15 @@ func TestOpenVideoTellsASilentPeerFromAClosedConnection(t *testing.T) {
 		isClosed       bool
 		wantUnanswered bool
 	}{
-		"silent":  {t.Context(), false, true},
-		"stopped": {stopped, false, false},
-		"closed":  {t.Context(), true, false},
+		"silent":                  {t.Context(), false, true},
+		"the caller's time is up": {stopped, false, true},
+		"closed":                  {t.Context(), true, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			signer := devtest.MustGenerateKey(t)
 			pc := NewPeerConn(PeerConnConfig{BaseURL: "http://127.0.0.1:1", HostAddress: "gonka1silentvideo", Signer: signer, DirectMux: true, DoorEscrowID: "escrow-1"})
 			t.Cleanup(pc.Close)
+			chatReadyTimeout = 0
 			if testCase.isClosed {
 				chatReadyTimeout = time.Minute
 				pc.Close()

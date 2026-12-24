@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"time"
 )
 
 const (
@@ -19,6 +20,10 @@ const (
 
 	maxVideoSize     = 512 << 20
 	maxMessageLength = 500
+
+	// An order and a question are answered at once; nodeSilence is how long a node may give no usable answer, and how long one try of a download may last.
+	callTimeout = time.Minute
+	nodeSilence = 10 * time.Minute
 )
 
 var (
@@ -27,7 +32,7 @@ var (
 	errVideoEmpty    = errors.New("the ML node returned an empty video")
 )
 
-// node is the ML node's video plugin: it makes a video in one call that lasts until it is done, hands over the file, opens a step for another host, and checks another host's video.
+// node is the ML node's video plugin: it takes an order for a video and reports on it, hands over the file, opens a step for another host, and checks another host's video.
 type node struct {
 	client   *http.Client
 	endpoint string
@@ -39,7 +44,15 @@ type Commitment struct {
 	Root string `json:"root"`
 }
 
-// committed is the ML node's answer to a finished video. Request stays the node's own JSON: a check compares it by value, and 24.0 is not 24 there.
+// videoState is the ML node's account of a video it took. Error is the node's own text about a failed one, with no code.
+type videoState struct {
+	committed
+	Status   Status `json:"status"`
+	Progress int    `json:"progress"`
+	Error    string `json:"error"`
+}
+
+// committed is what the ML node committed to about a finished video. Request stays the node's own JSON: a check compares it by value, and 24.0 is not 24 there.
 type committed struct {
 	Request    json.RawMessage `json:"request"`
 	Commitment Commitment      `json:"commitment"`
@@ -58,6 +71,32 @@ func (n node) create(ctx context.Context, request Request) (*http.Response, erro
 		return nil, fmt.Errorf("encode video request: %w", err)
 	}
 	return n.call(ctx, http.MethodPost, committedPath, form.FormDataContentType(), &body)
+}
+
+// state asks for a video by its id. A completed video without a commitment is an answer nobody can read.
+func (n node) state(ctx context.Context, videoID string) (videoState, error) {
+	ctx, cancel := context.WithTimeout(ctx, callTimeout)
+	defer cancel()
+	response, err := n.call(ctx, http.MethodGet, committedPath+"/"+url.PathEscape(videoID), "", nil)
+	if err != nil {
+		return videoState{}, fmt.Errorf("ask about the video: %w", err)
+	}
+	defer func() { _ = response.Body.Close() }()
+	if response.StatusCode == http.StatusNotFound {
+		return videoState{}, errVideoGone
+	}
+	if response.StatusCode != http.StatusOK {
+		return videoState{}, fmt.Errorf("ask about the video: the ML node answered %d", response.StatusCode)
+	}
+	var state videoState
+	if err := json.NewDecoder(io.LimitReader(response.Body, maxRecordSize)).Decode(&state); err != nil {
+		return videoState{}, fmt.Errorf("ask about the video: %w", err)
+	}
+	isMade := state.Status == StatusCompleted && state.Commitment.ID != "" && state.Commitment.Root != ""
+	if !isMade && state.Status != StatusQueued && state.Status != StatusInProgress && state.Status != StatusFailed {
+		return videoState{}, errors.New("ask about the video: the ML node gave an unknown status or no commitment")
+	}
+	return state, nil
 }
 
 func (r Request) formFields() [][2]string {
@@ -128,15 +167,18 @@ func tookNoVideo(answered *http.Response, err error) bool {
 	return answered.StatusCode == http.StatusServiceUnavailable
 }
 
-func readCommitted(body io.Reader) (committed, error) {
-	var made committed
-	if err := json.NewDecoder(io.LimitReader(body, maxRecordSize)).Decode(&made); err != nil {
-		return committed{}, fmt.Errorf("read the ML node's commitment: %w", err)
+// readOrdered takes the id out of the answer to an order.
+func readOrdered(answered *http.Response) (string, error) {
+	if answered.StatusCode/100 != 2 {
+		return "", nodeFailure(answered.StatusCode, readNodeMessage(answered.Body))
 	}
-	if made.Commitment.ID == "" || made.Commitment.Root == "" {
-		return committed{}, errors.New("the ML node committed to no video")
+	var ordered struct {
+		ID string `json:"id"`
 	}
-	return made, nil
+	if json.NewDecoder(io.LimitReader(answered.Body, maxRecordSize)).Decode(&ordered) != nil || ordered.ID == "" {
+		return "", errors.New("the ML node gave the video no id")
+	}
+	return ordered.ID, nil
 }
 
 // readNodeMessage takes the message out of an error answer; FastAPI and OpenAI-style bodies both occur.

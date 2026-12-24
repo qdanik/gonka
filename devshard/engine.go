@@ -124,20 +124,8 @@ var ErrValidationLeaseAbandoned = errors.New("validation lease abandoned")
 // else owns the work. Callers that release the lease should also back off.
 var ErrValidationLeaseTTLExceeded = errors.New("elapsed since acquire exceeds lease TTL")
 
-// ErrValidationDeferred leaves the obligation retryable when this host cannot validate yet: it has no credit, it checks another video, or the executor does not open its video. It must never mark a lease skipped.
+// ErrValidationDeferred leaves the obligation retryable when this host cannot validate yet: it has no credit, or it checks another video. It must never mark a lease skipped.
 var ErrValidationDeferred = errors.New("validation deferred")
-
-// DeferredValidation is an ErrValidationDeferred that states how long to wait for the next try.
-type DeferredValidation struct {
-	Wait  time.Duration
-	Cause error
-}
-
-func (d *DeferredValidation) Error() string {
-	return fmt.Sprintf("%v for %s: %v", ErrValidationDeferred, d.Wait, d.Cause)
-}
-
-func (d *DeferredValidation) Unwrap() []error { return []error{ErrValidationDeferred, d.Cause} }
 
 // ErrValidationSkipped signals that a validation attempt was deliberately
 // abandoned without producing a MsgValidation or MsgValidationVote.

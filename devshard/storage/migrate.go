@@ -306,12 +306,12 @@ func migrateLegacyDiffs(src *sql.DB, dest Storage, escrowID string, copiedThroug
 	return nil
 }
 
-// verifyMigratedDiff leaves CreatedAt out, as checkDiffReplayIdentity does: it is the clock of the replica that stored the diff.
 func verifyMigratedDiff(escrowID string, expected, actual types.DiffRecord) error {
 	if expected.Nonce != actual.Nonce ||
 		!bytes.Equal(expected.UserSig, actual.UserSig) ||
 		!bytes.Equal(expected.PostStateRoot, actual.PostStateRoot) ||
-		!bytes.Equal(expected.StateHash, actual.StateHash) {
+		!bytes.Equal(expected.StateHash, actual.StateHash) ||
+		expected.CreatedAt != actual.CreatedAt {
 		return fmt.Errorf("migrated diff conflict for %s nonce %d", escrowID, expected.Nonce)
 	}
 	if !equalWarmKeyDelta(expected.WarmKeyDelta, actual.WarmKeyDelta) {

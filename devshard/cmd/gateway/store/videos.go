@@ -28,20 +28,19 @@ type VideoRecord struct {
 	Progress      int
 	Failure       VideoFailure
 	CreatedAt     time.Time
-	Deadline      time.Time
 }
 
 const videoColumns = `id, caller, request_hash, model, escrow_id, nonce, private_key_env, participant, host_url,
-	width, height, seconds, fps, tokens, status, progress, failure, created_at, deadline`
+	width, height, seconds, fps, tokens, status, progress, failure, created_at`
 
 // SaveVideo writes a video's row; a second save replaces what changes while the video is made.
 func (s *Store) SaveVideo(ctx context.Context, video VideoRecord) error {
 	_, err := s.db.ExecContext(ctx, `INSERT INTO generated_videos (`+videoColumns+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET status = excluded.status, progress = excluded.progress, failure = excluded.failure`,
 		video.ID, video.Caller, video.RequestHash, video.Model, video.EscrowID, video.Nonce, video.PrivateKeyEnv, video.Participant, video.HostURL,
 		video.Width, video.Height, video.Seconds, video.FPS, video.Tokens, video.Status, video.Progress, video.Failure,
-		FormatTime(video.CreatedAt), FormatTime(video.Deadline))
+		FormatTime(video.CreatedAt))
 	if err != nil {
 		return fmt.Errorf("saving video %s: %w", video.ID, err)
 	}
@@ -82,27 +81,6 @@ func (s *Store) UnfinishedVideos(ctx context.Context) ([]VideoRecord, error) {
 	return videos, nil
 }
 
-// VideoNonces lists the nonces of an escrow that asked for a video, finished or not.
-func (s *Store) VideoNonces(ctx context.Context, escrowID string) ([]uint64, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT nonce FROM generated_videos WHERE escrow_id = ? ORDER BY nonce`, escrowID)
-	if err != nil {
-		return nil, fmt.Errorf("listing the videos of escrow %s: %w", escrowID, err)
-	}
-	defer rows.Close()
-	var nonces []uint64
-	for rows.Next() {
-		var nonce uint64
-		if err := rows.Scan(&nonce); err != nil {
-			return nil, fmt.Errorf("listing the videos of escrow %s: %w", escrowID, err)
-		}
-		nonces = append(nonces, nonce)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("listing the videos of escrow %s: %w", escrowID, err)
-	}
-	return nonces, nil
-}
-
 func (s *Store) DeleteVideo(ctx context.Context, id string) error {
 	if _, err := s.db.ExecContext(ctx, `DELETE FROM generated_videos WHERE id = ?`, id); err != nil {
 		return fmt.Errorf("deleting video %s: %w", id, err)
@@ -110,9 +88,9 @@ func (s *Store) DeleteVideo(ctx context.Context, id string) error {
 	return nil
 }
 
-// DeleteVideosBefore forgets every video whose deadline passed before the moment.
+// DeleteVideosBefore forgets every video created before the moment.
 func (s *Store) DeleteVideosBefore(ctx context.Context, moment time.Time) error {
-	if _, err := s.db.ExecContext(ctx, `DELETE FROM generated_videos WHERE deadline < ?`, FormatTime(moment)); err != nil {
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM generated_videos WHERE created_at < ?`, FormatTime(moment)); err != nil {
 		return fmt.Errorf("deleting old videos: %w", err)
 	}
 	return nil
@@ -122,18 +100,15 @@ func scanVideo(row interface {
 	Scan(destinations ...any) error
 }) (VideoRecord, error) {
 	var video VideoRecord
-	var createdAt, deadline string
+	var createdAt string
 	err := row.Scan(&video.ID, &video.Caller, &video.RequestHash, &video.Model, &video.EscrowID, &video.Nonce, &video.PrivateKeyEnv, &video.Participant, &video.HostURL,
 		&video.Width, &video.Height, &video.Seconds, &video.FPS, &video.Tokens, &video.Status, &video.Progress, &video.Failure,
-		&createdAt, &deadline)
+		&createdAt)
 	if err != nil {
 		return VideoRecord{}, err
 	}
 	if video.CreatedAt, err = parseTime(createdAt); err != nil {
 		return VideoRecord{}, fmt.Errorf("parsing created_at %q: %w", createdAt, err)
-	}
-	if video.Deadline, err = parseTime(deadline); err != nil {
-		return VideoRecord{}, fmt.Errorf("parsing deadline %q: %w", deadline, err)
 	}
 	return video, nil
 }

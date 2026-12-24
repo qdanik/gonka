@@ -15,11 +15,6 @@ const (
 	sweepShareDivisor int           = 2
 )
 
-// SkipVideosBeingMade keeps the execution-timeout sweep from voting on the nonces isBeingMade names. Call it before the first sweep.
-func (r *Registry) SkipVideosBeingMade(isBeingMade func(escrowID string, nonce uint64) bool) {
-	r.isBeingMade = isBeingMade
-}
-
 // SweepExecutionTimeouts retries the execution timeouts no race is left to post. The budget is the ceiling for the whole tick, not per escrow, so the added vote traffic has one upper bound whatever the escrow count is; the walk starts one escrow further along each tick, and an escrow takes at most half of it until every escrow has had its turn, so a long backlog on one cannot starve the rest. Each escrow is held for its own sweep, so a retirement waits instead of closing a session mid-vote; the hold makes the escrow busy but is not a request, so it never moves ActiveUsers.
 func (r *Registry) SweepExecutionTimeouts(ctx context.Context, grace time.Duration, budget int) (due, applied, failed int) {
 	states := r.Snapshot()
@@ -65,9 +60,7 @@ func (r *Registry) sweepEscrow(ctx context.Context, state EscrowState, grace tim
 	if session.Phase() != types.PhaseActive {
 		return SweepReport{}
 	}
-	report := session.SweepExecutionTimeouts(ctx, grace, budget, func(nonce uint64) bool {
-		return r.isBeingMade != nil && r.isBeingMade(state.ID, nonce)
-	})
+	report := session.SweepExecutionTimeouts(ctx, grace, budget)
 	if r.sweptVotes != nil && len(report.Votes) > 0 {
 		participants := session.HostParticipantKeyList()
 		if len(participants) == 0 {

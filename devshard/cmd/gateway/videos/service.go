@@ -20,10 +20,10 @@ import (
 )
 
 const (
-	pollInterval     = 5 * time.Second
-	firstSendGrace   = 2 * time.Second
-	videoHostSilence = 10 * time.Minute
-	recordAge        = 7 * 24 * time.Hour
+	pollInterval   = 5 * time.Second
+	hostSilence    = 10 * time.Minute
+	firstSendGrace = 2 * time.Second
+	recordAge      = 7 * 24 * time.Hour
 
 	unknownHostURL = ""
 	neverRepeated  = ""
@@ -208,7 +208,6 @@ func (s *Service) start(ctx context.Context, order Order, requestHash string, pa
 	dueAfter := func(seconds int64) time.Time {
 		return video.CreatedAt.Add(time.Duration(seconds)*time.Second + user.TimeoutBuffer)
 	}
-	video.Deadline = dueAfter(timeouts.ExecutionTimeout)
 	escrow, _, err := s.deps.Records.Devshard(ctx, assignment.Escrow)
 	video.PrivateKeyEnv = escrow.PrivateKeyEnv
 	err = inPlainWords(ErrRecordsUnusable, video.ID, errors.Join(err, s.deps.Records.SaveVideo(ctx, video)))
@@ -243,7 +242,6 @@ func (s *Service) Resume(ctx context.Context) error {
 		return err
 	}
 	for _, video := range unfinished {
-		video = s.extendDeadline(video)
 		s.begin(video, func() { s.followUnprompted(video) })
 	}
 	return nil
@@ -263,18 +261,6 @@ func (s *Service) Stop() {
 	s.stop()
 	s.working.Wait()
 	<-allSent
-}
-
-// IsBeingMade reports whether the nonce's video is still followed, which ends soon after its host goes silent.
-func (s *Service) IsBeingMade(escrowID string, nonce uint64) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, video := range s.making {
-		if video.EscrowID == escrowID && video.Nonce == nonce {
-			return true
-		}
-	}
-	return false
 }
 
 func (s *Service) Find(ctx context.Context, id string) (store.VideoRecord, bool, error) {

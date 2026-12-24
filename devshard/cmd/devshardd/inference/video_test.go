@@ -30,10 +30,10 @@ const (
 	videoRunTime    = time.Minute
 	videoPrompt     = `{"model":"m","prompt":"a cat","width":1280,"height":720,"seconds":5,"fps":24,"max_tokens":108000}`
 	videoCostTokens = 108_000
-	committedVideo  = `{"id":"c0de","request":{"prompt":"a cat","model":"m","seconds":"5","size":"1280x720","fps":24.0,"aspect_ratio":"16:9","num_outputs_per_prompt":1,"seed":7},"commitment":{"id":"c0de","root":"beef"},"seconds":186.2}`
+	committedVideo  = `{"id":"c0de","status":"completed","request":{"prompt":"a cat","model":"m","seconds":"5","size":"1280x720","fps":24.0,"aspect_ratio":"16:9","num_outputs_per_prompt":1,"seed":7},"commitment":{"id":"c0de","root":"beef"},"seconds":186.2}`
 )
 
-func videoTestEngine(t *testing.T, node http.Handler, maxRunning int) (*Engine, func() int) {
+func videoTestEngine(t *testing.T, node http.Handler) (*Engine, func() int) {
 	t.Helper()
 	server := httptest.NewServer(node)
 	t.Cleanup(server.Close)
@@ -41,15 +41,15 @@ func videoTestEngine(t *testing.T, node http.Handler, maxRunning int) (*Engine, 
 		acquireFunc: func(context.Context, *nmgen.AcquireMLNodeRequest) (*nmgen.AcquireMLNodeResponse, error) {
 			return &nmgen.AcquireMLNodeResponse{LockId: "lock", NodeId: "node", Endpoint: server.URL}, nil
 		},
-	}), nil, maxRunning)
+	}), nil)
 }
 
-func videoTestEngineOn(t *testing.T, nodes *mlnodeclient.Client, known *mlnodeclient.Manager, maxRunning int) (*Engine, func() int) {
+func videoTestEngineOn(t *testing.T, nodes *mlnodeclient.Client, known *mlnodeclient.Manager) (*Engine, func() int) {
 	t.Helper()
 	engine, _, freeCredits := creditTestEngine(t, false, nodes, known)
 	stored := &memoryPayloads{}
 	engine.payloadStore, engine.payloadRead, engine.chainParams, engine.phase = stored, stored, fixedChainParams{}, new(chain.Phase)
-	library, err := video.NewLibrary(t.TempDir(), maxRunning, time.Hour)
+	library, err := video.NewLibrary(t.TempDir())
 	require.NoError(t, err)
 	engine.UseVideos(video.NewRunner(library, NewNoRedirectClient(0)))
 	return engine, freeCredits
@@ -65,6 +65,7 @@ func videoNode(create func(http.ResponseWriter)) http.Handler {
 		_, _ = io.Copy(io.Discard, r.Body)
 		create(w)
 	})
+	mux.HandleFunc("GET /v1/videos/committed/c0de", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, committedVideo) })
 	mux.HandleFunc("GET /v1/videos/committed/c0de/content", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, "movie")
 	})
@@ -90,21 +91,21 @@ func videoRequest(t *testing.T, relay http.ResponseWriter, recovery devshardpkg.
 }
 
 // Test flow:
-//  1. Execute a video request and one no host has a place for.
+//  1. Execute a video request and one the node refuses.
 //  2. Assert the finish claims the video's tokens or nothing, and its hashes match the stored and the relayed answer.
 //  3. Assert the same nonce sent again rebuilds the same finish from storage, and only a made video earns a validation credit, once.
 func TestAVideoIsFinishedLikeAnyInference(t *testing.T) {
 	for name, testCase := range map[string]struct {
-		maxRunning  int
+		node        http.Handler
 		wantTokens  uint64
 		wantCredits int
 		wantRelay   string
 	}{
-		"made":     {maxRunning: 1, wantTokens: videoCostTokens, wantCredits: 1, wantRelay: `"sha256"`},
-		"no place": {maxRunning: 0, wantTokens: 0, wantRelay: `"code":429`},
+		"made":    {node: finishedVideoNode(), wantTokens: videoCostTokens, wantCredits: 1, wantRelay: `"sha256"`},
+		"refused": {node: videoNode(func(w http.ResponseWriter) { w.WriteHeader(http.StatusBadRequest) }), wantRelay: `"code":400`},
 	} {
 		t.Run(name, func(t *testing.T) {
-			engine, freeCredits := videoTestEngine(t, finishedVideoNode(), testCase.maxRunning)
+			engine, freeCredits := videoTestEngine(t, testCase.node)
 			relay := httptest.NewRecorder()
 
 			result, err := engine.Execute(runContext(t), videoRequest(t, relay, devshardpkg.RecoveryNone))
@@ -175,7 +176,7 @@ func TestAVideoMovesToAnotherNodeOnlyWhenNoneWasBegun(t *testing.T) {
 						return &nmgen.AcquireMLNodeResponse{LockId: "lock", NodeId: fmt.Sprintf("node-%d", calls.Load()), Endpoint: server.URL}, nil
 					},
 				})
-				engine, _ := videoTestEngineOn(t, nodes, known, 1)
+				engine, _ := videoTestEngineOn(t, nodes, known)
 
 				result, err := engine.Execute(runContext(t), videoRequest(t, nil, devshardpkg.RecoveryNone))
 
@@ -200,7 +201,7 @@ func TestAVideoMovesToAnotherNodeOnlyWhenNoneWasBegun(t *testing.T) {
 //  1. Send again the nonce of a video this host never started, as after a lost disk.
 //  2. Assert there is no finish, so the host does not answer for a video another replica may still be making.
 func TestAVideoStartedElsewhereIsNotStartedAgain(t *testing.T) {
-	engine, _ := videoTestEngine(t, finishedVideoNode(), 1)
+	engine, _ := videoTestEngine(t, finishedVideoNode())
 
 	_, err := engine.Execute(runContext(t), videoRequest(t, nil, devshardpkg.RecoveryStoredOnly))
 
@@ -253,7 +254,7 @@ func TestAValidatorChecksOnlyWhatAVideoClaims(t *testing.T) {
 //  2. Assert the check waits for a credit, then votes invalid and leaves the credit for the next one.
 func TestAHostOfAVideoModelChecksClaims(t *testing.T) {
 	const stored = `{"object":"video","model":"m","status":"completed"}`
-	engine, freeCredits := videoTestEngine(t, finishedVideoNode(), 1)
+	engine, freeCredits := videoTestEngine(t, finishedVideoNode())
 	validator := newFaultTestValidator(10, true, func(context.Context, devshardpkg.ValidateRequest, string, uint64) ([]byte, []byte, error) {
 		return []byte(videoPrompt), []byte(stored), nil
 	}, nil, nil)
@@ -319,7 +320,7 @@ func TestTextAndPictureAnswersKeepTheirSignedBytes(t *testing.T) {
 		"picture": opening + `[{"type":"text","text":"hi"},{"type":"image_url","image_url":{"url":"data:image/png;base64,aGk="}}]}]}`,
 	} {
 		t.Run(name, func(t *testing.T) {
-			engine, _ := videoTestEngine(t, node, 1)
+			engine, _ := videoTestEngine(t, node)
 
 			result, err := engine.Execute(runContext(t), devshardpkg.ExecuteRequest{InferenceID: 7, EscrowID: "42", Model: "m", Prompt: []byte(prompt)})
 

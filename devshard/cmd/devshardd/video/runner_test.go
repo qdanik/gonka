@@ -16,6 +16,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"common/completionapi"
@@ -43,9 +44,9 @@ func lockTestNode(ctx context.Context, run func(string) (*http.Response, error))
 	return nil, errors.New("no node took the video")
 }
 
-func newTestRunner(t *testing.T, scripted *mlNode, directory string, maxRunning int) (*Runner, *Library) {
+func newTestRunner(t *testing.T, scripted *mlNode, directory string) (*Runner, *Library) {
 	t.Helper()
-	library, err := NewLibrary(directory, maxRunning, time.Hour)
+	library, err := NewLibrary(directory)
 	require.NoError(t, err)
 	return NewRunner(library, &http.Client{Transport: scripted}), library
 }
@@ -54,15 +55,9 @@ func catTask(nonce uint64) Task {
 	return Task{EscrowID: testEscrow, Nonce: nonce, Model: "m", Body: []byte(catVideo)}
 }
 
-func resumedCatTask(nonce uint64) Task {
-	task := catTask(nonce)
-	task.IsStartedElsewhere = true
-	return task
-}
-
 func testContext(t *testing.T) context.Context {
 	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithTimeout(context.Background(), testRunBudget)
 	t.Cleanup(cancel)
 	return ctx
 }
@@ -102,7 +97,7 @@ func requireKeptFiles(t *testing.T, directory string, want ...string) {
 func TestAVideoIsMadeOnceAndKept(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		scripted := finishingNode()
-		runner, library := newTestRunner(t, scripted, t.TempDir(), 1)
+		runner, library := newTestRunner(t, scripted, t.TempDir())
 
 		answer, err := runner.Generate(testContext(t), catTask(7), lockTestNode)
 		require.NoError(t, err)
@@ -148,7 +143,7 @@ func TestAVideoIsMadeOnceAndKept(t *testing.T) {
 
 // Test flow:
 //  1. Generate videos the node refuses, fails, breaks off, never finishes, makes for another request or never hands over, and one the host itself refuses. The node's lock moves on after every error and every 5xx, as the engine's does.
-//  2. Assert each still has an answer, at no cost, with the code of the side at fault, at the runner's limit at the latest.
+//  2. Assert each still has an answer, at no cost, with the code of the side at fault, after no more waiting than each call may take.
 //  3. Assert no node was asked a second time for the same video.
 //  4. Assert the node's words about its own failure are in neither the answer nor the host's log, which has their status and length, and the prompt is not in the log.
 //  5. Assert the owner reads the same reason from the host.
@@ -159,6 +154,8 @@ func TestAVideoThatCannotBeMadeCostsNothing(t *testing.T) {
 		createBody     string
 		createError    error
 		createTime     time.Duration
+		ask            func(*http.Request, int) (*http.Response, error)
+		hangsDownload  bool
 		downloadStatus int
 		breaksDownload bool
 		wantCode       int
@@ -175,17 +172,27 @@ func TestAVideoThatCannotBeMadeCostsNothing(t *testing.T) {
 		"the node has no plugin":        {createStatus: 404, createBody: `{"detail":"Not Found"}`, wantCode: http.StatusBadGateway, wantMessage: "could not make", hiddenWords: "Not Found", wantLogged: "answered 404 with 9 bytes"},
 		"the generation breaks down":    {createStatus: 500, createBody: `{"detail":"no file /models/h3"}`, wantCode: http.StatusBadGateway, wantMessage: "could not make", hiddenWords: "no file /models/h3", wantLogged: "answered 500 with 18 bytes"},
 		"the failure quotes the prompt": {createStatus: 500, createBody: `{"detail":"cannot render: a cat"}`, wantCode: http.StatusBadGateway, wantMessage: "could not make", hiddenWords: "cannot render: a cat", wantLogged: "answered 500 with 20 bytes"},
-		"the node's proxy gives up":     {createStatus: 502, createBody: "vLLM connection failed", createTime: 15 * time.Minute, wantCode: http.StatusBadGateway, wantMessage: "could not make", wantTime: 15 * time.Minute},
-		"the connection breaks":         {createError: io.ErrUnexpectedEOF, createTime: 3 * time.Minute, wantCode: http.StatusBadGateway, wantMessage: "could not make", wantTime: 3 * time.Minute},
-		"the node never finishes":       {createTime: 2 * testRunBudget, wantCode: http.StatusGatewayTimeout, wantMessage: "in time", wantTime: testRunBudget},
-		"the node commits to nothing":   {createBody: `{"id":"c0de","request":` + madeCat + `}`, wantCode: http.StatusBadGateway, wantMessage: "could not make"},
-		"fewer steps than asked":        {body: strings.Replace(catVideo, `"fps":24`, `"fps":24,"num_inference_steps":40`, 1), createBody: madeAnswer(strings.Replace(madeCat, `"seed":7`, `"seed":7,"num_inference_steps":1`, 1)), wantCode: http.StatusBadGateway, wantMessage: "could not make", wantLogged: "num_inference_steps"},
-		"the node forgets the video":    {createBody: madeAnswer(madeCat), downloadStatus: 404, wantCode: http.StatusBadGateway, wantMessage: "does not know", wantDownloads: 1},
-		"the file never arrives whole":  {createBody: madeAnswer(madeCat), breaksDownload: true, wantCode: http.StatusBadGateway, wantMessage: "could not make", wantDownloads: maxDownloadTries, wantTime: (maxDownloadTries - 1) * downloadPause},
+		"the node's proxy gives up":     {createStatus: 502, createBody: "vLLM connection failed", createTime: 30 * time.Second, wantCode: http.StatusBadGateway, wantMessage: "could not make", wantTime: 30 * time.Second},
+		"the connection breaks":         {createError: io.ErrUnexpectedEOF, createTime: 3 * time.Second, wantCode: http.StatusBadGateway, wantMessage: "could not make", wantTime: 3 * time.Second},
+		"the order is never answered":   {createTime: time.Hour, wantCode: http.StatusBadGateway, wantMessage: "could not make", wantTime: callTimeout},
+		"the order gets no id":          {createBody: `{"status":"queued"}`, wantCode: http.StatusBadGateway, wantMessage: "could not make"},
+		"the generation fails":          {ask: says(`{"id":"c0de","status":"failed","error":"cannot render: a cat","seconds":1.5}`), wantCode: http.StatusBadGateway, wantMessage: "could not make", hiddenWords: "cannot render: a cat", wantLogged: "failed video with 20 bytes"},
+		"the engine stops":              {ask: says(`{"id":"c0de","status":"failed","error":"the engine stopped"}`), wantCode: http.StatusBadGateway, wantMessage: "could not make", wantLogged: "failed video with 18 bytes"},
+		"an unknown id":                 {ask: answers(http.StatusNotFound, `{"detail":"no generation c0de"}`), wantCode: http.StatusBadGateway, wantMessage: "does not know"},
+		"another request was made":      {ask: says(madeAnswer(strings.Replace(madeCat, "a cat", "a dog", 1))), wantCode: http.StatusBadGateway, wantMessage: "could not make"},
+		"fewer steps than asked":        {body: strings.Replace(catVideo, `"fps":24`, `"fps":24,"num_inference_steps":40`, 1), ask: says(madeAnswer(strings.Replace(madeCat, `"seed":7`, `"seed":7,"num_inference_steps":1`, 1))), wantCode: http.StatusBadGateway, wantMessage: "could not make", wantLogged: "num_inference_steps"},
+		"no commitment":                 {ask: says(`{"status":"completed","request":` + madeCat + `}`), wantCode: http.StatusBadGateway, wantMessage: "could not make", wantTime: nodeSilence},
+		"an unknown status":             {ask: says(`{"status":"paused"}`), wantCode: http.StatusBadGateway, wantMessage: "could not make", wantTime: nodeSilence},
+		"an answer nobody can read":     {ask: says(`<html>`), wantCode: http.StatusBadGateway, wantMessage: "could not make", wantTime: nodeSilence},
+		"a node that answers 500":       {ask: answers(http.StatusInternalServerError, ``), wantCode: http.StatusBadGateway, wantMessage: "could not make", wantTime: nodeSilence},
+		"a question that hangs":         {ask: func(request *http.Request, _ int) (*http.Response, error) { return nil, hang(request) }, wantCode: http.StatusBadGateway, wantMessage: "could not make", wantTime: 10*callTimeout + 9*askPause},
+		"a download that hangs":         {hangsDownload: true, wantCode: http.StatusBadGateway, wantMessage: "could not make", wantDownloads: maxDownloadTries, wantTime: maxDownloadTries*nodeSilence + (maxDownloadTries-1)*askPause},
+		"the node forgets the video":    {downloadStatus: 404, wantCode: http.StatusBadGateway, wantMessage: "does not know", wantDownloads: 1},
+		"the file never arrives whole":  {breaksDownload: true, wantCode: http.StatusBadGateway, wantMessage: "could not make", wantDownloads: maxDownloadTries, wantTime: (maxDownloadTries - 1) * askPause},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				scripted := &mlNode{createBody: testCase.createBody, createTime: testCase.createTime, downloadStatus: testCase.downloadStatus}
+				scripted := &mlNode{createBody: testCase.createBody, createTime: testCase.createTime, ask: testCase.ask, hangsDownload: testCase.hangsDownload, downloadStatus: testCase.downloadStatus}
 				if testCase.createStatus != 0 {
 					scripted.createStatuses = []int{testCase.createStatus}
 				}
@@ -196,20 +203,19 @@ func TestAVideoThatCannotBeMadeCostsNothing(t *testing.T) {
 					scripted.brokenDownloads = maxDownloadTries
 				}
 				directory := t.TempDir()
-				runner, library := newTestRunner(t, scripted, directory, 1)
-				runner.Limit = testRunBudget
+				runner, library := newTestRunner(t, scripted, directory)
 				hostLog := captureLog(t)
 				task := catTask(7)
 				wantCreates := []string{testEndpoint}
 				if testCase.body != "" {
 					task.Body = []byte(testCase.body)
 				}
-				if testCase.createBody == "" && testCase.createError == nil && testCase.createTime == 0 {
+				if testCase.wantMessage == "width" {
 					wantCreates = nil
 				}
 				started := time.Now()
 
-				answer, err := runner.Generate(testContext(t), task, lockTestNode)
+				answer, err := runner.Generate(context.Background(), task, lockTestNode)
 
 				require.NoError(t, err)
 				require.Equal(t, testCase.wantTime, time.Since(started))
@@ -232,50 +238,6 @@ func TestAVideoThatCannotBeMadeCostsNothing(t *testing.T) {
 				requireKeptFiles(t, directory, "42-7.json")
 				require.Equal(t, wantCreates, scripted.creates())
 				require.Len(t, scripted.downloads, testCase.wantDownloads)
-				require.Zero(t, library.running, "the place is free again")
-			})
-		})
-	}
-}
-
-// Test flow:
-//  1. Generate a video that takes six hours: without a limit, with a limit it keeps, with one it does not, and in a session that ends on the way.
-//  2. Assert the first two are made, and the others end at that moment with a timeout at no cost.
-func TestAVideoEndsOnlyAtItsLimitOrWithItsSession(t *testing.T) {
-	const createTime = 6 * time.Hour
-	for name, testCase := range map[string]struct {
-		limit, sessionEndsAfter time.Duration
-		wantTime                time.Duration
-		isMade                  bool
-	}{
-		"no limit":          {wantTime: createTime, isMade: true},
-		"a limit it keeps":  {limit: createTime + time.Hour, wantTime: createTime, isMade: true},
-		"a limit it breaks": {limit: time.Hour, wantTime: time.Hour},
-		"the session ends":  {sessionEndsAfter: 10 * time.Minute, wantTime: 10 * time.Minute},
-	} {
-		t.Run(name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				scripted := finishingNode()
-				scripted.createTime = createTime
-				runner, _ := newTestRunner(t, scripted, t.TempDir(), 1)
-				runner.Limit = testCase.limit
-				task := catTask(7)
-				if testCase.sessionEndsAfter > 0 {
-					sessionEnded := make(chan struct{})
-					time.AfterFunc(testCase.sessionEndsAfter, func() { close(sessionEnded) })
-					task.SessionEnded = sessionEnded
-				}
-				started := time.Now()
-
-				answer, err := runner.Generate(testContext(t), task, lockTestNode)
-
-				require.NoError(t, err)
-				require.Equal(t, testCase.wantTime, time.Since(started))
-				require.Equal(t, testCase.isMade, answer.Tokens > 0)
-				require.Equal(t, testCase.isMade, !IsFailure(answer.Response))
-				if !testCase.isMade {
-					require.Equal(t, http.StatusGatewayTimeout, decodeResponse(t, answer).Error.Code)
-				}
 			})
 		})
 	}
@@ -286,12 +248,12 @@ func TestAVideoEndsOnlyAtItsLimitOrWithItsSession(t *testing.T) {
 //  2. Assert the next node makes it, once, and the file comes from that node.
 func TestAVideoNoNodeBeganMovesToTheNextNode(t *testing.T) {
 	for name, scripted := range map[string]*mlNode{
-		"a failed dial": {createBody: madeAnswer(madeCat), createErrors: []error{&net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}}},
-		"no backend":    {createBody: madeAnswer(madeCat), createStatuses: []int{http.StatusServiceUnavailable}},
+		"a failed dial": {createErrors: []error{&net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}}},
+		"no backend":    {createStatuses: []int{http.StatusServiceUnavailable}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				runner, _ := newTestRunner(t, scripted, t.TempDir(), 1)
+				runner, _ := newTestRunner(t, scripted, t.TempDir())
 
 				answer, err := runner.Generate(testContext(t), catTask(7), lockTestNode)
 
@@ -319,8 +281,8 @@ func TestARecordIsNeverLongerThanAGatewayReads(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				prompt := strings.Repeat("<", testCase.length)
-				scripted := &mlNode{createBody: madeAnswer(strings.Replace(madeCat, "a cat", prompt, 1))}
-				runner, _ := newTestRunner(t, scripted, t.TempDir(), 1)
+				scripted := &mlNode{madeRequest: strings.Replace(madeCat, "a cat", prompt, 1)}
+				runner, _ := newTestRunner(t, scripted, t.TempDir())
 				task := catTask(7)
 				task.Body = []byte(strings.Replace(catVideo, "a cat", prompt, 1))
 
@@ -353,191 +315,130 @@ func mustEncode(t *testing.T, request Request) []byte {
 func TestAFailedDownloadNamesNoPath(t *testing.T) {
 	kept := errors.Join(fmt.Errorf("keep a video file: %w", errVideoEmpty), errors.New("remove /data/videos/42-7.mp4"))
 
-	failure := describeFailure(context.Background(), kept)
+	failure := describeFailure(kept)
 
 	require.Equal(t, http.StatusBadGateway, failure.Code)
 	require.Equal(t, errVideoEmpty.Error(), failure.Message)
 }
 
 // Test flow:
-//  1. Fill the host's only place with a video the node works on for ten minutes.
-//  2. Assert the next one is refused at no cost, never reaches the node and its owner can read why, while the running one reads as in progress.
-//  3. Let the first finish and assert the place is free.
-func TestAHostMakesNoMoreVideosAtOnceThanItsLimit(t *testing.T) {
+//  1. Leave a job as a stopped process does, with the node's id of the video and no file.
+//  2. Assert a new process asks about it, downloads it without ordering a second one, and signs what an undisturbed run signs.
+func TestARestartedHostGoesOnWithItsVideo(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
+		undisturbed, _ := newTestRunner(t, finishingNode(), t.TempDir())
+		want, err := undisturbed.Generate(context.Background(), catTask(7), lockTestNode)
+		require.NoError(t, err)
 		scripted := finishingNode()
-		scripted.createTime = 10 * time.Minute
-		runner, library := newTestRunner(t, scripted, t.TempDir(), 1)
-		first := make(chan error, 1)
-		go func() {
-			_, err := runner.Generate(testContext(t), catTask(1), lockTestNode)
-			first <- err
-		}()
-		synctest.Wait()
-		state, err := library.State(testEscrow, 1)
-		require.NoError(t, err)
-		require.Equal(t, State{Status: StatusInProgress}, state)
-		require.ErrorIs(t, library.Delete(testEscrow, 1), ErrStillRunning)
+		directory := t.TempDir()
+		runner, library := newTestRunner(t, scripted, directory)
+		leaveJob(t, library, "c0de", time.Now().Add(-2*videoRetention))
 
-		second, err := runner.Generate(testContext(t), catTask(2), lockTestNode)
-		require.NoError(t, err)
-		require.Zero(t, second.Tokens)
-		refusal := decodeResponse(t, second).Error
-		require.Equal(t, http.StatusTooManyRequests, refusal.Code)
-		state, err = library.State(testEscrow, 2)
-		require.NoError(t, err)
-		require.Equal(t, State{Status: StatusFailed, Error: refusal}, state)
-		require.Len(t, scripted.creates(), 1)
+		answer, err := runner.Generate(context.Background(), catTask(7), lockTestNode)
 
-		require.NoError(t, <-first)
-		third, err := runner.Generate(testContext(t), catTask(3), lockTestNode)
-		require.NoError(t, err)
-		require.NotZero(t, third.Tokens)
-	})
-}
-
-// Test flow:
-//  1. Leave a job on disk as a stopped process does: the node has committed to the video, and its file is not here yet.
-//  2. Assert a new process reports it as interrupted, then downloads it without asking for a second video, even with no free place.
-//  3. Assert the record is the one an undisturbed run signs, and that the video is as old as the node's answer and not as its download.
-func TestARestartedHostFetchesTheFinishedVideo(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		scripted := finishingNode()
-		undisturbed, _ := newTestRunner(t, finishingNode(), t.TempDir(), 1)
-		want, err := undisturbed.Generate(testContext(t), catTask(7), lockTestNode)
-		require.NoError(t, err)
-		runner, library := newTestRunner(t, scripted, t.TempDir(), 0)
-		leaveJob(t, library, committedCat(), time.Now().Add(-2*watcherTimeout))
-
-		state, err := library.State(testEscrow, 7)
-		require.NoError(t, err)
-		require.Equal(t, State{Status: StatusInterrupted}, state)
-
-		answer, err := runner.Generate(testContext(t), resumedCatTask(7), lockTestNode)
 		require.NoError(t, err)
 		require.Equal(t, want, answer)
 		require.Empty(t, scripted.creates())
-		for made, age := range map[*Runner]time.Duration{undisturbed: 0, runner: 2 * watcherTimeout} {
-			madeAt, err := made.MadeAt(testEscrow, 7)
-			require.NoError(t, err)
-			require.Equal(t, age, time.Since(madeAt))
-		}
+		stored, err := library.load(videoKey{testEscrow, 7})
+		require.NoError(t, err)
+		require.Zero(t, stored.MadeAt, "a video a restarted process saw made has no known age")
+		requireKeptFiles(t, directory, "42-7.json", "42-7.mp4")
 	})
 }
 
 // Test flow:
-//  1. Leave a job whose process stopped before the node committed to the video, on a host with no free place.
-//  2. Assert the video fails at no cost and no node is asked: it may still be making the first one.
-func TestAVideoLostInARestartIsNotStartedAgain(t *testing.T) {
+//  1. Leave a job whose process stopped while it was ordering, so the node's id is not known.
+//  2. Assert the video fails at no cost and no node is asked: it may be making the first one.
+func TestAVideoLostWhileOrderedIsNotStartedAgain(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		scripted := finishingNode()
-		runner, library := newTestRunner(t, scripted, t.TempDir(), 0)
-		leaveJob(t, library, nil, time.Now().Add(-2*watcherTimeout))
+		runner, library := newTestRunner(t, scripted, t.TempDir())
+		leaveJob(t, library, "", time.Now())
 
-		answer, err := runner.Generate(testContext(t), resumedCatTask(7), lockTestNode)
+		answer, err := runner.Generate(context.Background(), catTask(7), lockTestNode)
 
 		require.NoError(t, err)
 		require.Zero(t, answer.Tokens)
 		require.Equal(t, http.StatusBadGateway, decodeResponse(t, answer).Error.Code)
 		require.Empty(t, scripted.creates())
+		require.Zero(t, scripted.asks)
 	})
 }
 
 // Test flow:
-//  1. Send again a nonce whose video another process of this host is still generating, and one nobody here began.
-//  2. Assert neither gives an answer, so the host never signs two finishes for one video.
-func TestAVideoOfAnotherProcessIsLeftAlone(t *testing.T) {
+//  1. Order a video whose prompt holds characters JSON may escape, on a node that reports progress for hours, with a silence of nine minutes twice.
+//  2. Assert the node's id and the signed prompt are on disk before the first question and are read back byte for byte.
+//  3. Assert the progress is served while it runs, the job stays fresh, the video is made, and one order was placed.
+func TestAVideoIsAskedAboutUntilItIsMade(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
+		const hours = 4 * time.Hour
+		prompt := strings.Replace(catVideo, "a cat", "<a&cat>", 1)
 		scripted := finishingNode()
-		runner, library := newTestRunner(t, scripted, t.TempDir(), 1)
-		leaveJob(t, library, nil, time.Now())
+		scripted.madeRequest = strings.Replace(madeCat, "a cat", "<a&cat>", 1)
+		directory := t.TempDir()
+		runner, library := newTestRunner(t, scripted, directory)
+		started := time.Now()
+		scripted.ask = func(_ *http.Request, count int) (*http.Response, error) {
+			if count == 0 {
+				stored, err := library.load(videoKey{testEscrow, 7})
+				require.NoError(t, err)
+				require.Equal(t, "c0de", stored.VideoID)
+				prompts, err := runner.Prompts(testEscrow)
+				require.NoError(t, err)
+				require.Equal(t, map[uint64][]byte{7: []byte(prompt)}, prompts)
+			}
+			elapsed := time.Since(started)
+			silent := elapsed > time.Hour && elapsed < time.Hour+9*time.Minute || elapsed > 2*time.Hour && elapsed < 2*time.Hour+9*time.Minute
+			switch {
+			case silent:
+				return nil, io.ErrUnexpectedEOF
+			case elapsed < hours:
+				return jsonAnswer(http.StatusOK, `{"status":"in_progress","progress":41}`)
+			}
+			return jsonAnswer(http.StatusOK, madeAnswer(scripted.madeRequest))
+		}
+		task := catTask(7)
+		task.Body = []byte(prompt)
+		done := make(chan Answer, 1)
+		go func() {
+			answer, err := runner.Generate(context.Background(), task, lockTestNode)
+			assert.NoError(t, err)
+			done <- answer
+		}()
 
+		time.Sleep(3 * time.Hour)
+		synctest.Wait()
 		state, err := library.State(testEscrow, 7)
 		require.NoError(t, err)
-		require.Equal(t, StatusInProgress, state.Status)
-		for _, nonce := range []uint64{7, 8} {
-			_, err := runner.Generate(testContext(t), resumedCatTask(nonce), lockTestNode)
-			require.ErrorIs(t, err, ErrNotStarted)
-		}
-		require.Empty(t, scripted.creates())
-		require.Empty(t, scripted.downloads)
-	})
-}
-
-// Test flow:
-//  1. Leave a job the ML node finished whose files are older than the retention, and resume it.
-//  2. Assert the video is delivered: the clean-up spares the job that was just resumed.
-func TestAResumedVideoOutlivesItsRetention(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		directory := t.TempDir()
-		runner, library := newTestRunner(t, finishingNode(), directory, 1)
-		leaveJob(t, library, committedCat(), time.Now().Add(-2*time.Hour))
-
-		answer, err := runner.Generate(testContext(t), resumedCatTask(7), lockTestNode)
-
+		require.Equal(t, State{Status: StatusInProgress, Progress: 41}, state)
+		require.ErrorIs(t, library.Delete(testEscrow, 7), ErrStillRunning)
+		info, err := os.Stat(library.path(videoKey{testEscrow, 7}, jobSuffix))
 		require.NoError(t, err)
-		require.NotZero(t, answer.Tokens)
-		requireKeptFiles(t, directory, "42-7.json", "42-7.mp4")
+		require.Less(t, time.Since(info.ModTime()), time.Minute)
+
+		require.NotZero(t, (<-done).Tokens)
+		require.Len(t, scripted.creates(), 1)
+		stored, err := library.load(videoKey{testEscrow, 7})
+		require.NoError(t, err)
+		require.WithinDuration(t, started.Add(hours), stored.MadeAt, askPause)
 	})
 }
 
-func committedCat() *committed {
-	return &committed{Request: json.RawMessage(madeCat), Commitment: Commitment{ID: "c0de", Root: "beef"}}
-}
-
-func leaveJob(t *testing.T, library *Library, made *committed, touchedAt time.Time) {
+func leaveJob(t *testing.T, library *Library, videoID string, changedAt time.Time) {
 	t.Helper()
 	key := videoKey{testEscrow, 7}
 	require.NoError(t, library.save(key, job{
-		Endpoint: testEndpoint, Committed: made, MadeAt: touchedAt, Deadline: time.Now().Add(testRunBudget),
-		State: State{Status: StatusInProgress},
+		Endpoint: testEndpoint, VideoID: videoID, Prompt: []byte(catVideo), State: State{Status: StatusInProgress},
 	}))
-	require.NoError(t, os.Chtimes(library.path(key, jobSuffix), touchedAt, touchedAt))
+	require.NoError(t, os.Chtimes(library.path(key, jobSuffix), changedAt, changedAt))
 }
 
-// Test flow:
-//  1. Let a run spend ten minutes waiting for a free node, another ten minutes in the one call that makes the video, and another on one download.
-//  2. Halfway, assert the video does not look abandoned and another process of the host leaves it alone.
-//  3. Assert it is made once.
-func TestALongStepDoesNotLookAbandoned(t *testing.T) {
-	const longStep = 10 * time.Minute
-	for name, testCase := range map[string]struct {
-		waitForNode, createTime, downloadTime time.Duration
-		wantStatus                            Status
-	}{
-		"waiting for a node": {waitForNode: longStep, wantStatus: StatusQueued},
-		"generating":         {createTime: longStep, wantStatus: StatusInProgress},
-		"downloading":        {downloadTime: longStep, wantStatus: StatusInProgress},
-	} {
-		t.Run(name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				scripted := finishingNode()
-				scripted.createTime, scripted.downloadTime = testCase.createTime, testCase.downloadTime
-				directory := t.TempDir()
-				runner, _ := newTestRunner(t, scripted, directory, 1)
-				otherProcess, library := newTestRunner(t, scripted, directory, 1)
-				first := make(chan error, 1)
-				go func() {
-					_, err := runner.Generate(testContext(t), catTask(7), func(ctx context.Context, run func(string) (*http.Response, error)) (*http.Response, error) {
-						time.Sleep(testCase.waitForNode)
-						return lockTestNode(ctx, run)
-					})
-					first <- err
-				}()
-				time.Sleep(longStep / 2)
+func says(body string) func(*http.Request, int) (*http.Response, error) {
+	return answers(http.StatusOK, body)
+}
 
-				state, err := library.State(testEscrow, 7)
-				require.NoError(t, err)
-				require.Equal(t, testCase.wantStatus, state.Status)
-				_, err = otherProcess.Generate(testContext(t), resumedCatTask(7), lockTestNode)
-				require.ErrorIs(t, err, ErrNotStarted)
-
-				require.NoError(t, <-first)
-				require.Len(t, scripted.creates(), 1)
-				requireKeptFiles(t, directory, "42-7.json", "42-7.mp4")
-			})
-		})
-	}
+func answers(status int, body string) func(*http.Request, int) (*http.Response, error) {
+	return func(*http.Request, int) (*http.Response, error) { return jsonAnswer(status, body) }
 }
 
 // Test flow:
@@ -548,7 +449,7 @@ func TestABrokenDownloadIsTriedAgain(t *testing.T) {
 		scripted := finishingNode()
 		scripted.brokenDownloads = 2
 		directory := t.TempDir()
-		runner, _ := newTestRunner(t, scripted, directory, 1)
+		runner, _ := newTestRunner(t, scripted, directory)
 
 		answer, err := runner.Generate(testContext(t), catTask(7), lockTestNode)
 
@@ -567,7 +468,7 @@ func TestAVideoTheHostCannotRecordCostsNothing(t *testing.T) {
 		scripted := finishingNode()
 		directory := t.TempDir()
 		scripted.onCreate = func() { _ = os.RemoveAll(directory) }
-		runner, _ := newTestRunner(t, scripted, directory, 1)
+		runner, _ := newTestRunner(t, scripted, directory)
 
 		answer, err := runner.Generate(testContext(t), catTask(7), lockTestNode)
 
@@ -583,7 +484,7 @@ func TestAVideoTheHostCannotRecordCostsNothing(t *testing.T) {
 //  2. Assert the later one is kept whole and no partial file is left, also after a write that fails.
 func TestTwoWritersOfOneFileDoNotMix(t *testing.T) {
 	directory := t.TempDir()
-	library, err := NewLibrary(directory, 1, time.Hour)
+	library, err := NewLibrary(directory)
 	require.NoError(t, err)
 	path := library.path(videoKey{testEscrow, 7}, fileSuffix)
 	write := func(content string) func(io.Writer) (int64, error) {
@@ -614,14 +515,14 @@ func TestTwoWritersOfOneFileDoNotMix(t *testing.T) {
 func TestVideosLeaveTheDisk(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		directory := t.TempDir()
-		runner, library := newTestRunner(t, finishingNode(), directory, 1)
+		runner, library := newTestRunner(t, finishingNode(), directory)
 		makeVideo := func(nonce uint64) {
 			_, err := runner.Generate(testContext(t), catTask(nonce), lockTestNode)
 			require.NoError(t, err)
 		}
 		makeVideo(1)
 		makeVideo(2)
-		expired := time.Now().Add(-2 * time.Hour)
+		expired := time.Now().Add(-2 * videoRetention)
 		for _, suffix := range []string{jobSuffix, fileSuffix} {
 			require.NoError(t, os.Chtimes(library.path(videoKey{testEscrow, 1}, suffix), expired, expired))
 		}
@@ -653,4 +554,21 @@ func TestTheNodesOwnWordsReachTheOwner(t *testing.T) {
 	} {
 		require.Equal(t, want, readNodeMessage(strings.NewReader(body)))
 	}
+}
+
+// Test flow:
+//  1. Leave an unfinished job older than the retention, and one older than the time an unfinished one is kept.
+//  2. Assert the clean-up keeps the first, so that its video is not ordered again, and removes the second.
+func TestAnUnfinishedVideoOutlivesTheRetention(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		directory := t.TempDir()
+		_, library := newTestRunner(t, finishingNode(), directory)
+		leaveJob(t, library, "c0de", time.Now().Add(-2*videoRetention))
+
+		require.NoError(t, library.RemoveExpired(time.Now()))
+		requireKeptFiles(t, directory, "42-7.json")
+
+		require.NoError(t, library.RemoveExpired(time.Now().Add(unfinishedRetention)))
+		requireKeptFiles(t, directory)
+	})
 }

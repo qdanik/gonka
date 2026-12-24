@@ -73,7 +73,7 @@ func TestAVideosStateIsReadAsTheEscrowsOwner(t *testing.T) {
 		{`{"status":"in_progress","progress":40}`, HostState{Status: store.VideoInProgress, Progress: 40}, store.VideoFailureGeneration},
 		{`{"status":"completed","progress":4000}`, HostState{Status: store.VideoCompleted, Progress: 100}, store.VideoFailureNone},
 		{`{"status":"failed","error":{"code":400,"message":"too long"}}`, HostState{Status: store.VideoFailed, Error: &HostFailure{Code: 400, Message: "too long"}}, store.VideoFailureRequestRefused},
-		{`{"status":"failed","error":{"code":504,"message":"late"}}`, HostState{Status: store.VideoFailed, Error: &HostFailure{Code: 504, Message: "late"}}, store.VideoFailureTimedOut},
+		{`{"status":"failed","error":{"code":502,"message":"broke"}}`, HostState{Status: store.VideoFailed, Error: &HostFailure{Code: 502, Message: "broke"}}, store.VideoFailureGeneration},
 	} {
 		answer = testCase.answer
 		got, err := hosts.State(t.Context(), video)

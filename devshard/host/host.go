@@ -163,10 +163,9 @@ type Host struct {
 	slotToAddr  map[uint32]string   // slotID -> validator address
 	addrToSlots map[string][]uint32 // address -> all slotIDs owned
 
-	sortedSlots []uint32            // deterministic slot order for this host
-	executing   map[uint64]struct{} // inference IDs with in-flight execution
+	sortedSlots []uint32          // deterministic slot order for this host
+	executing   map[uint64][]byte // in-flight executions by inference ID, with the prompt of a video
 	rebuilds    storedFinishRebuilds
-	videos      videoRuns
 	validating  map[uint64]struct{} // inference IDs with queued or in-flight validation
 	// validationCooldown is inference ID -> not-before. The zero time holds the
 	// inference until it leaves the validatable set; any other time expires.
@@ -302,9 +301,8 @@ func NewHost(
 		slotToAddr:         slotToAddr,
 		addrToSlots:        addrToSlots,
 		sortedSlots:        sortedSlots,
-		executing:          make(map[uint64]struct{}),
+		executing:          make(map[uint64][]byte),
 		rebuilds:           newStoredFinishRebuilds(),
-		videos:             newVideoRuns(),
 		validating:         make(map[uint64]struct{}),
 		validationCooldown: make(map[uint64]time.Time),
 		finishObs:          make(map[uint64]inferenceFinishObs),
@@ -321,7 +319,6 @@ func NewHost(
 	h.repairResponder = heightsync.NewRepairResponderBudget(h.repairCfg, uint32(len(group)), h.heartbeatCfg.Interval)
 	h.closeReady = heightsync.NewCloseReady(h.PrimarySlot(), h.heartbeatCfg)
 	h.installOwedValidations()
-	h.endVideosAfterActiveLocked()
 	return h, nil
 }
 
@@ -1135,11 +1132,12 @@ func (h *Host) signReceipt(ctx context.Context, req HostRequest, hdr *blocks.Hea
 			// Started with no finish anywhere here: an earlier process ran
 			// the model and lost its finish. Publish it from storage. The
 			// model never runs again for a started inference; a video its
-			// ML node still works on is waited for.
+			// ML node still works on is resumed when the escrow is loaded.
 			job := h.newExecuteRequest(inferenceID, rec, req.Payload)
 			job.LogprobsOptimizationOverride = req.LogprobsOptimizationOverride
 			job.Recovery = devshard.RecoveryStoredOnly
-			h.executing[inferenceID] = struct{}{}
+			// A lookup of a stored response runs nothing, so it proves no video.
+			h.executing[inferenceID] = nil
 			outcome.executionExpected = true
 			outcome.reason = observability.ReasonOK
 			return nil, 0, job, nil, outcome, nil
@@ -1178,7 +1176,7 @@ func (h *Host) signReceipt(ctx context.Context, req HostRequest, hdr *blocks.Hea
 	if !startedHere && h.storedResponse != nil {
 		job.Recovery = devshard.RecoveryStoredFirst
 	}
-	h.executing[inferenceID] = struct{}{}
+	h.executing[inferenceID] = videoPrompt(job.Prompt)
 	outcome.executionExpected = true
 	outcome.reason = observability.ReasonOK
 	return sig, confirmedAt, job, nil, outcome, nil
@@ -1273,6 +1271,20 @@ func storedResponseEpochs(epochID uint64) []uint64 {
 	return epochs
 }
 
+// ResumeVideo goes on with a video an earlier process of this host began, when its record still waits for a finish. A response already stored is published instead.
+func (h *Host) ResumeVideo(ctx context.Context, inferenceID uint64, prompt []byte) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	rec, isKnown := h.sm.GetInference(inferenceID)
+	if !isKnown || !h.slotIDs[rec.ExecutorSlot] || !takesFinish(rec.Status) {
+		return
+	}
+	h.executing[inferenceID] = videoPrompt(prompt)
+	job := h.newExecuteRequest(inferenceID, rec, &InferencePayload{Prompt: prompt})
+	job.Recovery = devshard.RecoveryStoredFirst
+	h.RunExecutionDetached(ctx, job)
+}
+
 // executeAsync runs inference and adds MsgFinishInference to the mempool.
 // Delegates to RunExecution. A later request replays the body from payload storage.
 // The caller must not wait for the inference: it holds a request context whose
@@ -1280,11 +1292,10 @@ func storedResponseEpochs(epochID uint64) []uint64 {
 // already signed. Detaching from cancellation keeps MsgFinishInference on track
 // even after the challenging host hangs up.
 //
-// The detached context still carries a deadline. ReleaseExecution only runs when
+// The detached context of a text still carries a deadline. ReleaseExecution only runs when
 // RunExecution returns, so under a plain uncancellable context a wedged engine
 // would hold h.executing[id] for the process lifetime and permanently block this
-// inference; engine node-acquire loops also treat ctx as their only exit. A
-// video has no deadline and ends with its session instead.
+// inference; engine node-acquire loops also treat ctx as their only exit.
 func (h *Host) executeAsync(ctx context.Context, job *devshard.ExecuteRequest) {
 	execCtx, cancel := h.ExecutionContext(ctx, job)
 	go func() {
@@ -1295,10 +1306,9 @@ func (h *Host) executeAsync(ctx context.Context, job *devshard.ExecuteRequest) {
 
 // ExecutionContext detaches a signed execution from the request that started
 // it. Once the receipt is out the inference is owed: a client that leaves must
-// not stop the model run, the payload store, or the Finish. The caller must run
-// job next: RunExecution releases what this call records for a video.
+// not stop the model run, the payload store, or the Finish. A video has no deadline.
 func (h *Host) ExecutionContext(ctx context.Context, job *devshard.ExecuteRequest) (context.Context, context.CancelFunc) {
-	if h.startVideoRun(job) {
+	if videoPrompt(job.Prompt) != nil {
 		return context.WithCancel(context.WithoutCancel(ctx))
 	}
 	return context.WithTimeout(context.WithoutCancel(ctx), h.executionBudget())
@@ -1323,7 +1333,6 @@ func (h *Host) executionBudget() time.Duration {
 func (h *Host) ReleaseExecution(inferenceID uint64) {
 	h.mu.Lock()
 	delete(h.executing, inferenceID)
-	h.releaseVideoRunLocked(inferenceID)
 	h.mu.Unlock()
 }
 
@@ -1718,7 +1727,6 @@ func (h *Host) validateAsync(ctx context.Context, job validateJob) {
 		OnDemand:        job.flow == validationFlowOnDemand,
 	})
 	if err != nil {
-		var deferred *devshard.DeferredValidation
 		var conflict *devshard.LeaseConflict
 		errors.As(err, &conflict)
 		leased := conflict != nil || errors.Is(err, devshard.ErrValidationAlreadyLeased)
@@ -1730,8 +1738,6 @@ func (h *Host) validateAsync(ctx context.Context, job validateJob) {
 			// compared is held too, but not after an on-demand validation, so a sampled
 			// validation or a vote still gets its own try.
 			switch {
-			case errors.As(err, &deferred):
-				h.delayValidation(job.inferenceID, deferred.Wait)
 			case conflict != nil && conflict.Status == devshard.LeaseStatusSkipped,
 				errors.Is(err, devshard.ErrValidationNotComparable) && job.flow != validationFlowOnDemand:
 				h.holdValidationCooldown(job.inferenceID)
@@ -1964,12 +1970,8 @@ func (h *Host) logValidationLeaseConflict(ctx context.Context, job validateJob, 
 }
 
 func (h *Host) stampValidationCooldown(inferenceID uint64) {
-	h.delayValidation(inferenceID, validationCooldown)
-}
-
-func (h *Host) delayValidation(inferenceID uint64, wait time.Duration) {
 	h.mu.Lock()
-	h.validationCooldown[inferenceID] = time.Now().Add(wait)
+	h.validationCooldown[inferenceID] = time.Now().Add(validationCooldown)
 	h.mu.Unlock()
 }
 
