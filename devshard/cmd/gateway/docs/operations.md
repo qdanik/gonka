@@ -382,7 +382,6 @@ Signing keys are addressed **by the name of the variable that holds them**, neve
 | `GATEWAY_TIMEOUT_SWEEP_GRACE_SECONDS` | 120 | how far past its deadline a nonce must be before the sweep claims it from its own race |
 | `DEVSHARD_POC_REQUEST_MODE` | relaxed | `relaxed` keeps serving through proof-of-compute; `off` refuses new requests while the chain blocks them; in either mode the funding planner funds through a confirmation PoC and pauses only for an epoch PoC (in `relaxed` mode outside the bridge window) |
 | `GATEWAY_HEIGHT_SYNC_ENABLED` | true | whether the escrow's heartbeat cadence runs. Turn it off for a fleet whose hosts do not carry height sync, or every interval logs a heartbeat it could not stamp ([`docs/escrows.md`](escrows.md), "Height sync") |
-| `GATEWAY_REQUESTED_CHECKS_ENABLED` | false | whether an operator can send a finished answer to a check by another host ("Requested checks" below) |
 | `DEVSHARD_HEIGHTSYNC_HEARTBEAT` | false | whether a quiet escrow composes heartbeat turns; on only for true/1/on. A finished request's leftovers settle either way ([`docs/escrows.md`](escrows.md), "Height sync") |
 | `DEVSHARD_REQUIRE_HEIGHT_SEED` | true | whether a session chases a host-signed tip from the moment it opens and reports `seed_incomplete` when it cannot. It does not refuse requests — see [`docs/escrows.md`](escrows.md), "Height sync". Off in the e2e stand |
 | `DEVSHARD_HEIGHTSYNC_K` / `DEVSHARD_HEIGHTSYNC_SLOTS` | 10 / 1 | the anchor cadence carried on the height-sync envelope |
@@ -460,7 +459,7 @@ These are read the same way and rarely need changing. Where a knob has a longer 
 7. the refusal votes a previous process left owed in the store are owed again, each holding its escrow until it posts, so the lifecycle below does not settle an escrow ahead of the vote; a vote whose escrow did not open in step 5 is dropped ([race.md](./race.md), "Owed refusal votes across a restart");
 8. the videos a previous process left unfinished are followed again ([`videos/README.md`](../videos/README.md), "Restart");
 9. the escrow lifecycle manager starts its 15 s tick;
-10. the requested checks start their 30 s step when `GATEWAY_REQUESTED_CHECKS_ENABLED` is on, after the escrows they read are published;
+10. the on-demand validations start their 30 s step, after the escrows they read are published;
 11. the store's write notifications start republishing escrows on change, and on a timer while step 5 left an escrow unopened; the same loop probes the chain for participants absent when an escrow's session opened, and reopens that escrow once one is listed again, all of a model's such escrows in the same probe while another escrow of the model with no dead slot serves it ([routing.md](./routing.md), "A slot the chain did not list at open");
 12. the HTTP listener opens — **last**, so the first request meets a gateway that is fully assembled.
 
@@ -468,7 +467,7 @@ These are read the same way and rarely need changing. Where a knob has a longer 
 
 ## Shutdown
 
-`app/lifecycle.go`, `serve` and `shutdownOrder`. Before the first step, `serve` cancels the background context the chain observer, warmup prober, host pings, nonce ledger, escrow lifecycle, requested checks and devshard-write republish were started under (`stopThenShutDown`), after a boot that failed as after a signal. Then sixteen steps, in this order, bounded by the grace period, with up to one more second from the journal step's floor:
+`app/lifecycle.go`, `serve` and `shutdownOrder`. Before the first step, `serve` cancels the background context the chain observer, warmup prober, host pings, nonce ledger, escrow lifecycle, on-demand validation and devshard-write republish were started under (`stopThenShutDown`), after a boot that failed as after a signal. Then sixteen steps, in this order, bounded by the grace period, with up to one more second from the journal step's floor:
 
 | # | Step | Why here |
 | --- | --- | --- |
@@ -476,7 +475,7 @@ These are read the same way and rarely need changing. Where a knob has a longer 
 | 2 | races | in-flight requests finish, and the losers post the votes they owe if those fall due inside the grace period (10 s); a refused nonce's vote falls due about 65 s after its refusal, so one refused in the last minute before a restart is left in the store and posted by the next boot (step 7 of "Boot"), unless its prompt was over 1 MiB or the store's queue was full, in which case finalize pays it in full |
 | 3 | videos | the nonces committed last get up to 2 s to go out, then the waits for hosts end and nothing is voted; the hosts go on generating and the next boot follows them (step 8 of "Boot") |
 | 4 | dispatchers | nothing new reaches a host |
-| 5 | requested checks | the step in progress ends before the sessions and the store it uses go; open checks go on after the next start |
+| 5 | on-demand validation | the step in progress ends before the sessions and the store it uses go; open validations go on after the next start |
 | 6 | escrow lifecycle | no rotation starts mid-drain |
 | 7 | chain observer | nothing above still needs a snapshot |
 | 8 | nonce sweep | the nonce ledger's sweep stops and the step waits for the sweep in progress, so no sweep reads a closing session or retires an escrow once the live set is emptied |
@@ -692,8 +691,8 @@ The families no question above needs, with the help text each one exports.
 | `devshard_gateway_participant_prefill_seconds_per_input_token` | Receipt-to-first-content time divided by input tokens, by participant and model. |
 | `devshard_gateway_participant_receipt_seconds` | Time from inference send until receipt confirmation by participant and model. |
 | `devshard_gateway_participant_total_attempt_seconds` | Total inference attempt time by participant and model. |
-| `devshard_gateway_requested_checks_invalid_total` | Requested checks in which the asked host found the participant's answer invalid. |
-| `devshard_gateway_requested_checks_total` | Requested checks by result. |
+| `devshard_gateway_on_demand_validations_invalid_total` | On-demand validations in which the asked host found the participant's answer invalid. |
+| `devshard_gateway_on_demand_validations_total` | On-demand validations by result. |
 | `devshard_gateway_served_bindings_total` | Total served streams checked against the Finish their host signed, by verdict. |
 | `devshard_gateway_stream_log_replays_total` | Repeated streamed requests that took over a live stream log, counted when the takeover starts. Like a cache hit it runs no race; it is not counted in the cache hits. |
 
@@ -898,35 +897,43 @@ A chat request whose prompt and `max_tokens` its model's context cannot hold is 
 | what shuts down when | `app/lifecycle.go`, `shutdownOrder` |
 | a metric or its labels | `metrics/` |
 
-## Requested checks
+## On-demand validation
 
-With `GATEWAY_REQUESTED_CHECKS_ENABLED=true` an answer that somebody knows to be broken can be sent to another host for a check. A negative result opens the ordinary validation vote, and an answer the vote rejects is refunded to the escrow. [`checks/README.md`](../checks/README.md) has the states and the order in which hosts are asked.
+An answer that somebody knows to be broken can be validated by another host on the operator's demand. A negative result opens the ordinary validation vote, and an answer the vote rejects is refunded to the escrow. [`ondemand/README.md`](../ondemand/README.md) has the states and the order in which hosts are asked.
 
-The operator names an answer or a video by its escrow and nonce. For an answer, `GET /v1/requests/{id}` with its `X-Request-Id` returns them as `escrow_id` and `winner_nonce`; for a video, the `video generated` line carries `escrow` and `nonce` beside the video's id. `POST` answers 202 with the check as it stands, `GET` on the same path reads it, also after a restart and after the escrow settled:
+The switch is `on_demand_validation_enabled` in the admin settings, off by default. A change applies to the next call:
 
 ```bash
-curl -sS -X POST "$GATEWAY/v1/admin/devshards/93033/checks/412" -H "Authorization: Bearer $ADMIN_KEY"
-curl -sS "$GATEWAY/v1/admin/devshards/93033/checks/412" -H "Authorization: Bearer $ADMIN_KEY"
+curl -sS -X POST "$GATEWAY/v1/admin/settings" -H "Authorization: Bearer $ADMIN_KEY" -d '{"on_demand_validation_enabled":true}'
+```
+
+With the switch off a `POST` is refused with 409. `GET` still reads earlier results, and validations already started are followed to their end.
+
+The operator names an answer or a video by its escrow and nonce. For an answer, `GET /v1/requests/{id}` with its `X-Request-Id` returns them as `escrow_id` and `winner_nonce`; for a video, the `video generated` line carries `escrow` and `nonce` beside the video's id. An answer served from the response cache has no request record, so its id gets 404 there. `POST` answers 202 with the validation as it stands, `GET` on the same path reads it, also after a restart and after the escrow settled:
+
+```bash
+curl -sS -X POST "$GATEWAY/v1/admin/devshards/93033/validation/412" -H "Authorization: Bearer $ADMIN_KEY"
+curl -sS "$GATEWAY/v1/admin/devshards/93033/validation/412" -H "Authorization: Bearer $ADMIN_KEY"
 ```
 
 ```json
-{"escrow_id":"93033","nonce":412,"state":"vote_open","votes_valid":0,"votes_invalid":1,"vote_threshold":8,"requested_at":"2026-01-01T12:00:00Z","updated_at":"2026-01-01T12:01:30Z","executor":"gonka1executor","asked_by":"operator","requests":1,"host_answers":{"gonka1checker":"taken"}}
+{"escrow_id":"93033","nonce":412,"state":"vote_open","votes_valid":0,"votes_invalid":1,"vote_threshold":8,"requested_at":"2026-01-01T12:00:00Z","updated_at":"2026-01-01T12:01:30Z","executor":"gonka1executor","requests":1,"host_answers":{"gonka1other":"taken"}}
 ```
 
-The check of a video can take half an hour on each host asked. In this version a host votes against a video only when it claims other tokens than it costs. Any other failure gives no vote, and such a check ends `no_host_could_check` ([`checks/README.md`](../checks/README.md), "Flow").
+The validation of a video can take half an hour on each host asked. In this version a host votes against a video only when it claims other tokens than it costs. Any other failure gives no vote, and such a validation ends `no_host_could_validate` ([`ondemand/README.md`](../ondemand/README.md), "Flow").
 
-An unknown escrow or nonce gets 404.
+An unknown escrow or nonce gets 404. On an escrow without traffic the finish of the newest answer is sent only after `DEVSHARD_QUIET_SETTLE_DELAY` (5 minutes by default), so its validation stays `waiting` until then.
 
-What a check costs:
+What a validation costs:
 
 - **The host asked** replays the answer once, or one step of a video, and is not paid for it.
 - **The other hosts** replay it only if a vote opens.
 - **The executor** hands the payload over once more for every replay, and loses the price of the answer if the vote rejects it.
-- **The escrow** pays the fee of one nonce whenever a pass sequences verdicts. While a check is open the gateway also asks every host of that escrow for its mempool every 30 seconds.
+- **The escrow** pays the fee of one nonce whenever a pass sequences verdicts. While a validation is open the gateway also asks every host of that escrow for its mempool every 30 seconds.
 
-The hosts limit an escrow to 3 checks per executor and one more for every 4 answers that executor finished. A dishonest gateway can therefore make the others replay about a quarter of an executor's answers without paying for it, pick the answers most likely to look wrong, and pick the moment. It cannot invent a result: the asked host replays the answer itself, a majority of the slots has to agree before anything is refunded, and an error answer that claims no tokens or a single missed fetch does not count against the executor ([`devshard/docs/attacks.md`](../../../docs/attacks.md), "Requested checks").
+The hosts limit an escrow to 3 on-demand validations per executor and one more for every 4 answers that executor finished. A dishonest gateway can therefore make the others replay about a quarter of an executor's answers without paying for it, pick the answers most likely to look wrong, and pick the moment. It cannot invent a result: the asked host replays the answer itself, a majority of the slots has to agree before anything is refunded, and an error answer that claims no tokens or a single missed fetch does not count against the executor ([`devshard/docs/attacks.md`](../../../docs/attacks.md), "On-demand validation").
 
-`devshard_gateway_requested_checks_total` counts how checks end, and `devshard_gateway_requested_checks_invalid_total` counts, per executor, those that said "invalid"; that includes an executor that did not hand the payload over. Each finished check writes one `requested check finished` line.
+`devshard_gateway_on_demand_validations_total` counts how on-demand validations end, and `devshard_gateway_on_demand_validations_invalid_total` counts, per executor, those that said "invalid"; that includes an executor that did not hand the payload over. Each finished one writes one `on-demand validation finished` line.
 
 ## One process per escrow set
 

@@ -37,7 +37,7 @@ type routingDeps struct {
 	Timeouts     timeoutSink
 	Shadow       *shadow.Runner
 	Now          func() time.Time
-	Checks       *requestedChecks
+	OnDemand     *onDemandValidations
 }
 
 // newRouting joins the escrow set to the picker through the capacity model; an unjoined escrow serves nothing.
@@ -56,7 +56,7 @@ func newRouting(deps routingDeps) (*registry.Registry, *scheduler.Scheduler, *wa
 		Narrator:         deps.Journal,
 		Retiring: func(escrowID string, session registry.EscrowSession) {
 			deps.Ledger.EscrowRetiring(escrowID, session)
-			deps.Checks.escrowRetiring(escrowID, session)
+			deps.OnDemand.escrowRetiring(escrowID, session)
 		},
 		Closing:        deps.Ledger.EscrowClosing,
 		Rehydrated:     deps.Ledger.EscrowRehydrated,

@@ -173,11 +173,11 @@ const (
 	Removed         = "removed"
 )
 
-// What came of an answer that was sent to a check.
+// How an on-demand validation ended.
 const (
 	Executor     = "executor"
 	Result       = "result"
-	CheckedBy    = "checked_by"
+	ValidatedBy  = "validated_by"
 	VotesValid   = "votes_valid"
 	VotesInvalid = "votes_invalid"
 )

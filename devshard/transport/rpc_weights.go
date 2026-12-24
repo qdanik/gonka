@@ -33,7 +33,7 @@ func RPCProcedureWeight(procedure string) int {
 		return RPCWeightRepair
 	case rpcpbconnect.SessionServiceVerifyTimeoutProcedure,
 		rpcpbconnect.SessionServiceVerifyErrorMissProcedure,
-		rpcpbconnect.SessionServiceRequestCheckProcedure:
+		rpcpbconnect.SessionServiceRequestValidationProcedure:
 		return RPCWeightVerify
 	case rpcpbconnect.SessionServiceChallengeReceiptProcedure:
 		return RPCWeightChallenge

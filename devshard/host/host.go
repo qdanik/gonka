@@ -207,9 +207,9 @@ type Host struct {
 	// the live record gone (sealed/drained). Not part of consensus.
 	finishObs map[uint64]inferenceFinishObs
 
-	requestedChecks map[string]*requestedCheckCount
-	// requestedChecksEnded holds, oldest first, the inferences whose requested check ended without a verdict.
-	requestedChecksEnded []uint64
+	onDemandCounts map[string]*onDemandCount
+	// onDemandUnjudged holds, oldest first, the inferences whose on-demand validation ended without a verdict.
+	onDemandUnjudged []uint64
 }
 
 // SnapshotInterval controls how often hosts persist full state snapshots.
@@ -306,7 +306,7 @@ func NewHost(
 		validating:         make(map[uint64]struct{}),
 		validationCooldown: make(map[uint64]time.Time),
 		finishObs:          make(map[uint64]inferenceFinishObs),
-		requestedChecks:    make(map[string]*requestedCheckCount),
+		onDemandCounts:     make(map[string]*onDemandCount),
 		ownSeed:            ownSeed,
 		peerSeen:           heightsync.NewPeerSeen(uint32(len(group)), 0),
 		heartbeatCfg:       heightsync.DefaultHeartbeatConfig(),
@@ -1417,7 +1417,7 @@ type validationFlow string
 const (
 	validationFlowShouldValidate validationFlow = "should_validate"
 	validationFlowChallenged     validationFlow = "challenged"
-	validationFlowRequested      validationFlow = "requested"
+	validationFlowOnDemand       validationFlow = "on_demand"
 )
 
 // collectValidationJobs finds inferences this host still owes a validation for.
@@ -1653,8 +1653,8 @@ func (h *Host) validateAsync(ctx context.Context, job validateJob) {
 	defer func() {
 		h.mu.Lock()
 		delete(h.validating, job.inferenceID)
-		if job.flow == validationFlowRequested && !published {
-			h.rememberEndedCheckLocked(job.inferenceID)
+		if job.flow == validationFlowOnDemand && !published {
+			h.rememberUnjudgedLocked(job.inferenceID)
 		}
 		h.mu.Unlock()
 		h.validationLifecycleMu.RLock()
@@ -1706,7 +1706,7 @@ func (h *Host) validateAsync(ctx context.Context, job validateJob) {
 		EscrowID:        job.escrowID,
 		ExecutorAddress: job.executorAddress,
 		EpochID:         job.epochID,
-		Requested:       job.flow == validationFlowRequested,
+		OnDemand:        job.flow == validationFlowOnDemand,
 	})
 	if err != nil {
 		var conflict *devshard.LeaseConflict
@@ -1717,11 +1717,11 @@ func (h *Host) validateAsync(ctx context.Context, job validateJob) {
 			// the cooldown. Only a row already gone is retried on the next request.
 			// A skipped row is terminal for this epoch, so the hold lasts until
 			// the inference leaves the validatable set. An answer that cannot be
-			// compared is held too, but not after a requested check, so a sampled
+			// compared is held too, but not after an on-demand validation, so a sampled
 			// validation or a vote still gets its own try.
 			switch {
 			case conflict != nil && conflict.Status == devshard.LeaseStatusSkipped,
-				errors.Is(err, devshard.ErrValidationNotComparable) && job.flow != validationFlowRequested:
+				errors.Is(err, devshard.ErrValidationNotComparable) && job.flow != validationFlowOnDemand:
 				h.holdValidationCooldown(job.inferenceID)
 			case !leased || conflict == nil || !conflict.ReleasedBeforeRead():
 				h.stampValidationCooldown(job.inferenceID)
@@ -1737,7 +1737,7 @@ func (h *Host) validateAsync(ctx context.Context, job validateJob) {
 			return // Keep the obligation eligible after cooldown.
 		}
 		// Payload already pruned on the executor, or an answer that no replay
-		// or no requested check may judge. Drop silently -- no MsgValidation,
+		// or no on-demand validation may judge. Drop silently -- no MsgValidation,
 		// no challenge, no error in the executor receipt path.
 		if errors.Is(err, devshard.ErrValidationSkipped) {
 			logging.Info("validation skipped",
@@ -1886,8 +1886,8 @@ func (h *Host) validateAsync(ctx context.Context, job validateJob) {
 		"validation_reason", result.Reason,
 		"result_valid", result.Valid,
 	}
-	if job.flow == validationFlowRequested {
-		observability.IncRequestedCheckResult(validationResultLabel(result.Valid))
+	if job.flow == validationFlowOnDemand {
+		observability.IncOnDemandValidationResult(validationResultLabel(result.Valid))
 	}
 	fields = append(fields, result.Details...)
 	observability.Log(ctx, observability.LevelInfo, "validation tx published", observability.StageVotePublished, observability.WhereHostPublishValidation, h.escrowID, observability.ReasonOK, nil, fields...)

@@ -13,7 +13,6 @@ import (
 	json "github.com/goccy/go-json"
 
 	"devshard/cmd/gateway/chain"
-	"devshard/cmd/gateway/checks"
 	"devshard/cmd/gateway/config"
 	"devshard/cmd/gateway/engine"
 	"devshard/cmd/gateway/env"
@@ -23,6 +22,7 @@ import (
 	"devshard/cmd/gateway/internal/strictjson"
 	"devshard/cmd/gateway/journal"
 	"devshard/cmd/gateway/limits"
+	"devshard/cmd/gateway/ondemand"
 	"devshard/cmd/gateway/registry"
 	"devshard/cmd/gateway/scheduler"
 	"devshard/cmd/gateway/store"
@@ -210,7 +210,7 @@ func statusForError(err error) int {
 	case errors.Is(err, ErrDevshardNotActivatable), errors.Is(err, store.ErrAPIKeyIDTaken), errors.Is(err, ErrLastAPIKey), errors.Is(err, ErrEnvAPIKey):
 		return http.StatusConflict
 	case errors.Is(err, ErrUnknownDevshard), errors.Is(err, ErrUnknownParticipant), errors.Is(err, ErrUnknownAPIKey),
-		errors.Is(err, videos.ErrNotOnHost), errors.Is(err, checks.ErrUnknownAnswer), errors.Is(err, checks.ErrUnknownEscrow):
+		errors.Is(err, videos.ErrNotOnHost), errors.Is(err, ondemand.ErrUnknownAnswer), errors.Is(err, ondemand.ErrUnknownEscrow):
 		return http.StatusNotFound
 	case errors.Is(err, escrow.ErrEscrowPruned), errors.Is(err, escrow.ErrEscrowSettledOnChain):
 		return http.StatusGone
@@ -251,8 +251,8 @@ func writeControlFailure(w http.ResponseWriter, err error) bool {
 	return true
 }
 
-func (s *Server) writeCheckFailure(w http.ResponseWriter, err error) {
-	if errors.Is(err, checks.ErrUnknownAnswer) || errors.Is(err, checks.ErrUnknownEscrow) {
+func (s *Server) writeOnDemandFailure(w http.ResponseWriter, err error) {
+	if errors.Is(err, ondemand.ErrUnknownAnswer) || errors.Is(err, ondemand.ErrUnknownEscrow) {
 		s.writeErrorFor(w, err)
 		return
 	}

@@ -33,28 +33,28 @@ const (
 	VideoFailureInterrupted    VideoFailure = "interrupted"
 )
 
-// CheckState is where a requested check stands, as a row stores it and a caller reads it. See ../checks/README.md, "States".
-type CheckState string
+// OnDemandState is where an on-demand validation stands, as a row stores it and a caller reads it. See ../ondemand/README.md, "States".
+type OnDemandState string
 
 const (
-	CheckWaiting          CheckState = "waiting"
-	CheckValid            CheckState = "valid"
-	CheckVoteOpen         CheckState = "vote_open"
-	CheckInvalidated      CheckState = "invalidated"
-	CheckValidatedByVote  CheckState = "validated_by_vote"
-	CheckVoteUnresolved   CheckState = "vote_unresolved"
-	CheckNoHostCouldCheck CheckState = "no_host_could_check"
-	CheckNoResult         CheckState = "no_result"
-	CheckNotChecked       CheckState = "not_checked"
+	OnDemandWaiting             OnDemandState = "waiting"
+	OnDemandValid               OnDemandState = "valid"
+	OnDemandVoteOpen            OnDemandState = "vote_open"
+	OnDemandInvalidated         OnDemandState = "invalidated"
+	OnDemandValidatedByVote     OnDemandState = "validated_by_vote"
+	OnDemandVoteUnresolved      OnDemandState = "vote_unresolved"
+	OnDemandNoHostCouldValidate OnDemandState = "no_host_could_validate"
+	OnDemandNoResult            OnDemandState = "no_result"
+	OnDemandNotValidated        OnDemandState = "not_validated"
 )
 
-// CheckNote is why a requested check waits or was not made, as a row stores it and a caller reads it.
-type CheckNote string
+// OnDemandNote is why an on-demand validation waits or was not made, as a row stores it and a caller reads it.
+type OnDemandNote string
 
 const (
-	CheckNoteNone                CheckNote = ""
-	CheckNoteTooLate             CheckNote = "too_late"
-	CheckNoteNotFinished         CheckNote = "not_finished"
-	CheckNoteExecutorUnreachable CheckNote = "executor_unreachable"
-	CheckNoteEscrowClosed        CheckNote = "escrow_closed"
+	OnDemandNoteNone                OnDemandNote = ""
+	OnDemandNoteTooLate             OnDemandNote = "too_late"
+	OnDemandNoteNotFinished         OnDemandNote = "not_finished"
+	OnDemandNoteExecutorUnreachable OnDemandNote = "executor_unreachable"
+	OnDemandNoteEscrowClosed        OnDemandNote = "escrow_closed"
 )

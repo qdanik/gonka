@@ -105,9 +105,9 @@ In `race`, the second `X-Devshard-ID` write is the authoritative one for a reply
 
 `HTTPServer` gives every request a context derived from one it returns the cancel of (`BaseContext`), and `Shutdown` alone never calls it, so a request that ends within the shutdown's graceful share is never cut. Nothing else ends an SSE stream: the shutdown calls the cancel only once that share has passed with requests still open, so a stream that would never end cannot hold the shutdown for the whole grace period ([`docs/operations.md`](../docs/operations.md), "Shutdown"); a race whose client is cancelled this way detaches and drains like any other client departure.
 
-## Requested checks
+## On-demand validation
 
-`requested_checks.go` has the operator's call, which names an answer or a video by escrow and nonce. The route is registered only when `checks.Service` exists, so with the switch off the path is as unknown as any other. It is described in [`docs/operations.md`](../docs/operations.md), "Requested checks".
+`on_demand_validation.go` has the operator's call, described in [`docs/operations.md`](../docs/operations.md), "On-demand validation".
 
 ## The request row carries two kinds of token count
 

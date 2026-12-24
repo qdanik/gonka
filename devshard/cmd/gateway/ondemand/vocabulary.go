@@ -1,4 +1,4 @@
-package checks
+package ondemand
 
 import (
 	"errors"
@@ -21,16 +21,16 @@ const (
 	verdictWait        = 10 * time.Minute
 	videoVerdictWait   = 32 * time.Minute
 	concurrentEscrows  = 4
-	checksAtOnce       = 8
+	validationsAtOnce  = 8
 	silentCallsPerHost = 2
 )
 
 var (
-	answerTaken       = host.CheckAnswerTaken.String()
-	answerCannotCheck = host.CheckAnswerCannotCheck.String()
+	answerTaken          = host.OnDemandAnswerTaken.String()
+	answerCannotValidate = host.OnDemandAnswerCannotValidate.String()
 )
 
-// Why a check was not opened: no such answer, or no session here.
+// Why a validation was not opened: no such answer, or no session here.
 var (
 	ErrUnknownAnswer = errors.New("no such answer")
 	ErrUnknownEscrow = errors.New("escrow is not open here")

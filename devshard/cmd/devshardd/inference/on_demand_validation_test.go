@@ -25,7 +25,7 @@ const (
 	streamedEmptyAnswer = `{"events":["data: {\"id\":\"test\",\"choices\":[]}","data: [DONE]"]}`
 )
 
-func checkStored(req devshardpkg.ValidateRequest, prompt, stored, replay string) (*devshardpkg.ValidateResult, error) {
+func judgeStored(req devshardpkg.ValidateRequest, prompt, stored, replay string) (*devshardpkg.ValidateResult, error) {
 	fetch := func(context.Context, devshardpkg.ValidateRequest, string, uint64) ([]byte, []byte, error) {
 		return []byte(prompt), []byte(stored), nil
 	}
@@ -38,8 +38,8 @@ func checkStored(req devshardpkg.ValidateRequest, prompt, stored, replay string)
 // Test flow:
 //  1. Store an error answer that claims no tokens, plain and streamed, and an empty answer without an error.
 //  2. Run each as a sampled validation on a host whose node serves the prompt and expect "invalid", which is what every voter says.
-//  3. Run each as a requested check and expect no verdict for the errors, but still "invalid" for the empty answer and for an error that claims tokens.
-func TestValidator_Validate_RequestedCheckDoesNotJudgeAnError(t *testing.T) {
+//  3. Run each as an on-demand validation and expect no verdict for the errors, but still "invalid" for the empty answer and for an error that claims tokens.
+func TestValidator_Validate_OnDemandValidationDoesNotJudgeAnError(t *testing.T) {
 	tests := []struct {
 		name         string
 		stored       string
@@ -58,12 +58,12 @@ func TestValidator_Validate_RequestedCheckDoesNotJudgeAnError(t *testing.T) {
 			req := faultReq(10)
 			req.InputTokens, req.OutputTokens = 0, tt.outputTokens
 
-			sampled, err := checkStored(req, `{"messages":[]}`, tt.stored, nodeCompletion)
+			sampled, err := judgeStored(req, `{"messages":[]}`, tt.stored, nodeCompletion)
 			require.NoError(t, err)
 			require.False(t, sampled.Valid)
 
-			req.Requested = true
-			requested, err := checkStored(req, `{"messages":[]}`, tt.stored, nodeCompletion)
+			req.OnDemand = true
+			requested, err := judgeStored(req, `{"messages":[]}`, tt.stored, nodeCompletion)
 			if tt.judged {
 				require.NoError(t, err)
 				require.False(t, requested.Valid)
@@ -78,15 +78,15 @@ func TestValidator_Validate_RequestedCheckDoesNotJudgeAnError(t *testing.T) {
 // Test flow:
 //  1. Execute a request that ends in a refusal: a plain 400, a 400 inside a 200 event stream, and a media link the host refuses itself.
 //  2. Assert the stored bytes read as an error answer that claims no tokens.
-//  3. Send each to a requested check on a host whose node serves the prompt, and expect a plain skip, which holds back no later sampled validation.
-func TestValidator_Validate_RequestedCheckDoesNotJudgeAStoredRefusal(t *testing.T) {
+//  3. Send each to an on-demand validation on a host whose node serves the prompt, and expect a plain skip, which holds back no later sampled validation.
+func TestValidator_Validate_OnDemandValidationDoesNotJudgeAStoredRefusal(t *testing.T) {
 	for name, testCase := range map[string]struct {
 		part, contentType, body string
 		status                  int
 	}{
-		"plain":              {part: inlineImage, status: http.StatusBadRequest, contentType: "application/json", body: nodeRefusal},
-		"streamed":           {part: inlineImage, status: http.StatusOK, contentType: "text/event-stream", body: refusalStream},
-		"refused by a check": {part: linkedImage},
+		"plain":                   {part: inlineImage, status: http.StatusBadRequest, contentType: "application/json", body: nodeRefusal},
+		"streamed":                {part: inlineImage, status: http.StatusOK, contentType: "text/event-stream", body: refusalStream},
+		"refused by a validation": {part: linkedImage},
 	} {
 		t.Run(name, func(t *testing.T) {
 			prompt := promptWithPart(testCase.part)
@@ -95,12 +95,12 @@ func TestValidator_Validate_RequestedCheckDoesNotJudgeAStoredRefusal(t *testing.
 			})
 			require.NoError(t, executed.err)
 			req := faultReq(10)
-			req.Model, req.Requested = "m", true
+			req.Model, req.OnDemand = "m", true
 			req.InputTokens, req.OutputTokens = executed.result.InputTokens, executed.result.OutputTokens
 			require.True(t, completionapi.IsErrorAnswer(executed.stored), "stored %s", executed.stored)
 			require.True(t, isUnpaidError(req, executed.stored))
 
-			verdict, err := checkStored(req, prompt, string(executed.stored), nodeCompletion)
+			verdict, err := judgeStored(req, prompt, string(executed.stored), nodeCompletion)
 
 			require.Nil(t, verdict)
 			require.ErrorIs(t, err, devshardpkg.ErrValidationSkipped)
@@ -110,10 +110,10 @@ func TestValidator_Validate_RequestedCheckDoesNotJudgeAStoredRefusal(t *testing.
 }
 
 // Test flow:
-//  1. Execute a chat with a picture and one without, and send each answer to a requested check.
-//  2. Let the checking host's node repeat the answer, then report far fewer tokens than the answer claims.
+//  1. Execute a chat with a picture and one without, and send each answer to an on-demand validation.
+//  2. Let the validating host's node repeat the answer, then report far fewer tokens than the answer claims.
 //  3. Expect "valid" and then "invalid" for both, and the picture in the request the node gets.
-func TestValidator_Validate_RequestedCheckJudgesAPictureLikeText(t *testing.T) {
+func TestValidator_Validate_OnDemandValidationJudgesAPictureLikeText(t *testing.T) {
 	const cheaperReplay = `{"id":"x","object":"chat.completion","model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"logprobs":{"content":[{"token":"42","logprob":-0.5,"top_logprobs":[{"token":"42","logprob":-0.5}]}]}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}`
 	for name, part := range map[string]string{"picture": inlineImage, "text": `{"type":"text","text":"a cat"}`} {
 		t.Run(name, func(t *testing.T) {
@@ -123,7 +123,7 @@ func TestValidator_Validate_RequestedCheckJudgesAPictureLikeText(t *testing.T) {
 			})
 			require.NoError(t, executed.err)
 			req := faultReq(10)
-			req.Model, req.Requested = "m", true
+			req.Model, req.OnDemand = "m", true
 			req.InputTokens, req.OutputTokens = executed.result.InputTokens, executed.result.OutputTokens
 
 			for replay, wantValid := range map[string]bool{nodeCompletion: true, cheaperReplay: false} {
@@ -146,20 +146,20 @@ func TestValidator_Validate_RequestedCheckJudgesAPictureLikeText(t *testing.T) {
 }
 
 // Test flow:
-//  1. Send a finished video to a requested check, once with an honest claim and once with one token too many, on a host that checks no steps.
+//  1. Send a finished video to an on-demand validation, once with an honest claim and once with one token too many, on a host that checks no steps of a video.
 //  2. Expect no verdict for the honest one and "invalid" for the false claim, as for a sampled validation.
-func TestValidator_Validate_RequestedCheckJudgesAVideosClaim(t *testing.T) {
+func TestValidator_Validate_OnDemandValidationJudgesAVideosClaim(t *testing.T) {
 	const made = `{"object":"video","model":"m","status":"completed","usage":{"prompt_tokens":0,"completion_tokens":108000}}`
 	req := faultReq(10)
-	req.Model, req.Requested = "m", true
+	req.Model, req.OnDemand = "m", true
 	req.InputTokens, req.OutputTokens = 0, videoCostTokens
 
-	verdict, err := checkStored(req, videoPrompt, made, nodeCompletion)
+	verdict, err := judgeStored(req, videoPrompt, made, nodeCompletion)
 	require.Nil(t, verdict)
 	require.ErrorIs(t, err, devshardpkg.ErrValidationNotComparable)
 
 	req.OutputTokens++
-	verdict, err = checkStored(req, videoPrompt, made, nodeCompletion)
+	verdict, err = judgeStored(req, videoPrompt, made, nodeCompletion)
 	require.NoError(t, err)
 	require.Equal(t, &devshardpkg.ValidateResult{Reason: falseVideoClaimReason}, verdict)
 }
@@ -171,9 +171,9 @@ func openPayloadFetchGate() {
 
 // Test flow:
 //  1. Let the first fetch fail in one way per row and, where a row has one, the second fetch as well. Every row runs on a fake clock.
-//  2. Expect a requested check to fetch again only after an unavailable executor, exactly one delay later, and to say "invalid" only when that fetch fails too.
+//  2. Expect an on-demand validation to fetch again only after an unavailable executor, exactly one delay later, and to say "invalid" only when that fetch fails too.
 //  3. Expect a wrong hash, and any fault of a sampled validation, to be final at once.
-func TestValidator_Validate_RequestedCheckRetriesAnUnavailableExecutor(t *testing.T) {
+func TestValidator_Validate_OnDemandValidationRetriesAnUnavailableExecutor(t *testing.T) {
 	openPayloadFetchGate()
 	unavailable := classifyPayloadFetchError(context.Background(), transport.ErrPeerPayloadUnanswered)
 	wrongHash := tagExecutorPayloadFault(commonvalidation.ErrHashMismatch)
@@ -185,10 +185,10 @@ func TestValidator_Validate_RequestedCheckRetriesAnUnavailableExecutor(t *testin
 		wantWait    time.Duration
 		wantVerdict bool
 	}{
-		{name: "one miss", requested: true, faults: []error{unavailable}, wantFetches: 2, wantWait: requestedCheckRefetchDelay},
-		{name: "two misses", requested: true, faults: []error{unavailable, unavailable}, wantFetches: 2, wantWait: requestedCheckRefetchDelay, wantVerdict: true},
+		{name: "one miss", requested: true, faults: []error{unavailable}, wantFetches: 2, wantWait: onDemandRefetchDelay},
+		{name: "two misses", requested: true, faults: []error{unavailable, unavailable}, wantFetches: 2, wantWait: onDemandRefetchDelay, wantVerdict: true},
 		{name: "wrong hash", requested: true, faults: []error{wrongHash}, wantFetches: 1, wantVerdict: true},
-		{name: "wrong hash after a miss", requested: true, faults: []error{unavailable, wrongHash}, wantFetches: 2, wantWait: requestedCheckRefetchDelay, wantVerdict: true},
+		{name: "wrong hash after a miss", requested: true, faults: []error{unavailable, wrongHash}, wantFetches: 2, wantWait: onDemandRefetchDelay, wantVerdict: true},
 		{name: "sampled, one miss", faults: []error{unavailable}, wantFetches: 1, wantVerdict: true},
 	}
 	for _, tt := range tests {
@@ -204,7 +204,7 @@ func TestValidator_Validate_RequestedCheckRetriesAnUnavailableExecutor(t *testin
 				}
 				req := faultReq(10)
 				req.InputTokens, req.OutputTokens = 0, 0
-				req.Requested = tt.requested
+				req.OnDemand = tt.requested
 				start := time.Now()
 				result, err := newFaultTestValidator(10, true, fetch, nil, nil).Validate(context.Background(), req)
 
@@ -224,9 +224,9 @@ func TestValidator_Validate_RequestedCheckRetriesAnUnavailableExecutor(t *testin
 }
 
 // Test flow:
-//  1. Let the first fetch of a requested check fail because the executor is unavailable, and cancel the validation during the wait.
+//  1. Let the first fetch of an on-demand validation fail because the executor is unavailable, and cancel the validation during the wait.
 //  2. Expect no second fetch and no verdict.
-func TestValidator_Validate_RequestedCheckStopsWaitingWithTheHost(t *testing.T) {
+func TestValidator_Validate_OnDemandValidationStopsWaitingWithTheHost(t *testing.T) {
 	openPayloadFetchGate()
 	synctest.Test(t, func(t *testing.T) {
 		fetches := 0
@@ -234,10 +234,10 @@ func TestValidator_Validate_RequestedCheckStopsWaitingWithTheHost(t *testing.T) 
 			fetches++
 			return nil, nil, classifyPayloadFetchError(context.Background(), transport.ErrPeerPayloadUnanswered)
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), requestedCheckRefetchDelay/2)
+		ctx, cancel := context.WithTimeout(context.Background(), onDemandRefetchDelay/2)
 		defer cancel()
 		req := faultReq(10)
-		req.Requested = true
+		req.OnDemand = true
 		result, err := newFaultTestValidator(10, true, fetch, nil, nil).Validate(ctx, req)
 		require.Nil(t, result)
 		require.ErrorIs(t, err, context.DeadlineExceeded)

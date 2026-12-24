@@ -99,28 +99,28 @@ message VerifyErrorMissResponse {
   string         reject_cause = 5;
 }
 
-// RequestCheckRequest asks this host to validate another host's finished answer.
-message RequestCheckRequest {
+// RequestValidationRequest asks this host to validate another host's finished answer on demand.
+message RequestValidationRequest {
   uint64        inference_id = 1;
   repeated Diff diffs        = 2;
 }
 
-// CheckAnswer is TAKEN when the check is queued, or the rule that refuses it. CANNOT_CHECK means that this host cannot judge this answer.
-enum CheckAnswer {
-  CHECK_ANSWER_UNSPECIFIED     = 0;
-  CHECK_ANSWER_TAKEN           = 1;
-  CHECK_ANSWER_ALREADY_CHECKED = 2;
-  CHECK_ANSWER_NOT_FINISHED    = 3;
-  CHECK_ANSWER_TOO_LATE        = 4;
-  CHECK_ANSWER_QUOTA           = 5;
-  CHECK_ANSWER_NO_CREDIT       = 6;
-  CHECK_ANSWER_OWN_ANSWER      = 7;
-  CHECK_ANSWER_CANNOT_CHECK    = 8;
-  CHECK_ANSWER_UNAVAILABLE     = 9;
+// OnDemandAnswer is TAKEN when the validation is queued, or the rule that refuses it. CANNOT_VALIDATE means that this host cannot judge this answer.
+enum OnDemandAnswer {
+  ON_DEMAND_ANSWER_UNSPECIFIED       = 0;
+  ON_DEMAND_ANSWER_TAKEN             = 1;
+  ON_DEMAND_ANSWER_ALREADY_VALIDATED = 2;
+  ON_DEMAND_ANSWER_NOT_FINISHED      = 3;
+  ON_DEMAND_ANSWER_TOO_LATE          = 4;
+  ON_DEMAND_ANSWER_QUOTA             = 5;
+  ON_DEMAND_ANSWER_NO_CREDIT         = 6;
+  ON_DEMAND_ANSWER_OWN_ANSWER        = 7;
+  ON_DEMAND_ANSWER_CANNOT_VALIDATE   = 8;
+  ON_DEMAND_ANSWER_UNAVAILABLE       = 9;
 }
 
-message RequestCheckResponse {
-  CheckAnswer answer = 1;
+message RequestValidationResponse {
+  OnDemandAnswer answer = 1;
 }
 
 message ChallengeReceiptRequest {
@@ -180,7 +180,7 @@ service SessionService {
   rpc VerifyTimeout(SignedEnvelope) returns (VerifyTimeoutResponse);
   rpc VerifyErrorMiss(SignedEnvelope) returns (VerifyErrorMissResponse);
   rpc ChallengeReceipt(SignedEnvelope) returns (ChallengeReceiptResponse);
-  rpc RequestCheck(SignedEnvelope) returns (RequestCheckResponse);
+  rpc RequestValidation(SignedEnvelope) returns (RequestValidationResponse);
   rpc GetDiffs(GetDiffsRequest) returns (GetDiffsResponse);
   rpc GetMempool(GetMempoolRequest) returns (GetMempoolResponse);
   rpc GetState(GetStateRequest) returns (GetStateResponse);

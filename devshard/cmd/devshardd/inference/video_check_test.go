@@ -63,7 +63,7 @@ type videoDuel struct {
 
 // checked is what the checking host did with the video. released has the outcome of each ML node it gave back, repeated the answer to the same request after the check.
 type checked struct {
-	repeated host.CheckAnswer
+	repeated host.OnDemandAnswer
 	verdict  *devshardpkg.ValidateResult
 	err      error
 	votes    []bool
@@ -290,7 +290,7 @@ func (d videoDuel) run(t *testing.T) checked {
 
 	if d.isRequested {
 		engine.earnValidationCredit(t.Context(), d.model)
-		require.Equal(t, host.CheckAnswerTaken, judging.RequestCheck(duelInference))
+		require.Equal(t, host.OnDemandAnswerTaken, judging.RequestValidation(duelInference))
 	}
 	result := <-watched.ended
 	votes := func() (votes []bool) {
@@ -305,7 +305,7 @@ func (d videoDuel) run(t *testing.T) checked {
 		<-watched.published
 	}
 	judging.Close()
-	result.repeated = judging.RequestCheck(duelInference)
+	result.repeated = judging.RequestValidation(duelInference)
 	result.votes, result.credits, result.released = votes(), len(engine.validationBudget.credits[d.model]), released
 	return result
 }
@@ -418,25 +418,25 @@ func TestACheckThatBreaksGivesNoVerdict(t *testing.T) {
 }
 
 // Test flow:
-//  1. Let the owner request a check of a video before the drawn one can start: a right one, a wrong one with invalid votes off and on, and one check per way to end without a verdict.
-//  2. Assert the same votes and the same validation credit as for a drawn check.
-//  3. Repeat the request and assert "already checked" after a vote and "cannot check" without one, which sends the owner to the next host.
-func TestARequestedCheckJudgesAVideoLikeADrawnOne(t *testing.T) {
+//  1. Let the owner request a validation of a video before the drawn one can start: a right one, a wrong one with invalid votes off and on, and one validation per way to end without a verdict.
+//  2. Assert the same votes and the same validation credit as for a drawn validation.
+//  3. Repeat the request and assert "already validated" after a vote and "cannot validate" without one, which sends the owner to the next host.
+func TestAnOnDemandValidationJudgesAVideoLikeADrawnOne(t *testing.T) {
 	notFound := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) }
 	noCommitment := func(record string) string { return strings.Replace(record, `"commitment"`, `"other"`, 1) }
 	for name, testCase := range map[string]struct {
 		duel         videoDuel
 		wantVotes    []bool
 		wantCredits  int
-		wantRepeated host.CheckAnswer
+		wantRepeated host.OnDemandAnswer
 	}{
-		"right":                          {videoDuel{}, []bool{true}, 0, host.CheckAnswerAlreadyChecked},
-		"wrong":                          {videoDuel{pluginAnswer: badAnswer}, nil, 0, host.CheckAnswerCannotCheck},
-		"wrong, invalid counts":          {videoDuel{pluginAnswer: badAnswer, isInvalidVoted: true}, []bool{false}, 0, host.CheckAnswerAlreadyChecked},
-		"the record has no commitment":   {videoDuel{changeRecord: noCommitment}, nil, 1, host.CheckAnswerCannotCheck},
-		"the executor lost the record":   {videoDuel{executorNode: notFound}, nil, 0, host.CheckAnswerCannotCheck},
-		"the executor's host opens none": {videoDuel{isOldExecutor: true}, nil, 0, host.CheckAnswerCannotCheck},
-		"no plugin on the node":          {videoDuel{checkingNode: notFound}, nil, 0, host.CheckAnswerCannotCheck},
+		"right":                          {videoDuel{}, []bool{true}, 0, host.OnDemandAnswerAlreadyValidated},
+		"wrong":                          {videoDuel{pluginAnswer: badAnswer}, nil, 0, host.OnDemandAnswerCannotValidate},
+		"wrong, invalid counts":          {videoDuel{pluginAnswer: badAnswer, isInvalidVoted: true}, []bool{false}, 0, host.OnDemandAnswerAlreadyValidated},
+		"the record has no commitment":   {videoDuel{changeRecord: noCommitment}, nil, 1, host.OnDemandAnswerCannotValidate},
+		"the executor lost the record":   {videoDuel{executorNode: notFound}, nil, 0, host.OnDemandAnswerCannotValidate},
+		"the executor's host opens none": {videoDuel{isOldExecutor: true}, nil, 0, host.OnDemandAnswerCannotValidate},
+		"no plugin on the node":          {videoDuel{checkingNode: notFound}, nil, 0, host.OnDemandAnswerCannotValidate},
 	} {
 		t.Run(name, func(t *testing.T) {
 			testCase.duel.isRequested = true

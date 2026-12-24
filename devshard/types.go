@@ -83,7 +83,7 @@ type ValidateRequest struct {
 	EpochID         uint64 // Epoch when the executor stored the payload
 	ExecutorAddress string // Executor's validator address for signature verification
 
-	Requested bool // the escrow owner asked for this validation, it was not sampled
+	OnDemand bool // the escrow owner asked for this validation, it was not sampled
 }
 
 // ValidateResult contains the outcome of a validation.

@@ -147,7 +147,7 @@ var migrations = []string{
 		created_at TEXT NOT NULL,
 		deadline TEXT NOT NULL
 	);`,
-	`CREATE TABLE IF NOT EXISTS requested_checks (
+	`CREATE TABLE IF NOT EXISTS on_demand_validations (
 		escrow_id TEXT NOT NULL,
 		nonce INTEGER NOT NULL,
 		executor TEXT NOT NULL,

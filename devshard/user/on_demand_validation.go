@@ -17,25 +17,25 @@ type mempoolReader interface {
 	GetMempool(ctx context.Context) ([]*types.DevshardTx, error)
 }
 
-// CheckRequester is implemented by host clients that can ask the host to check another host's finished answer. A host build without the call fails with transport.ErrRequestCheckUnsupported.
-type CheckRequester interface {
-	RequestCheck(ctx context.Context, inferenceID uint64, diffs []types.Diff) (host.CheckAnswer, error)
+// ValidationRequester is implemented by host clients that can ask the host to validate another host's finished answer. A host build without the call fails with transport.ErrRequestValidationUnsupported.
+type ValidationRequester interface {
+	RequestValidation(ctx context.Context, inferenceID uint64, diffs []types.Diff) (host.OnDemandAnswer, error)
 }
 
-// RequestCheck brings the host up to date and asks it to check a live inference.
-func (s *Session) RequestCheck(ctx context.Context, hostIdx int, inferenceID uint64) (host.CheckAnswer, error) {
+// RequestValidation brings the host up to date and asks it to validate a live inference.
+func (s *Session) RequestValidation(ctx context.Context, hostIdx int, inferenceID uint64) (host.OnDemandAnswer, error) {
 	if _, live := s.sm.GetInference(inferenceID); !live {
-		return host.CheckAnswerNotFinished, nil
+		return host.OnDemandAnswerNotFinished, nil
 	}
-	requester, ok := s.clients[hostIdx].(CheckRequester)
+	requester, ok := s.clients[hostIdx].(ValidationRequester)
 	if !ok {
-		return host.CheckAnswerUnspecified, fmt.Errorf("%T does not request checks", s.clients[hostIdx])
+		return host.OnDemandAnswerUnspecified, fmt.Errorf("%T cannot ask for an on-demand validation", s.clients[hostIdx])
 	}
 	diffs, err := s.catchUpDiffsForVerifier(ctx, hostIdx)
 	if err != nil {
-		return host.CheckAnswerUnspecified, fmt.Errorf("catch up host %s: %w", s.HostLabel(hostIdx), err)
+		return host.OnDemandAnswerUnspecified, fmt.Errorf("catch up host %s: %w", s.HostLabel(hostIdx), err)
 	}
-	return requester.RequestCheck(ctx, inferenceID, diffs)
+	return requester.RequestValidation(ctx, inferenceID, diffs)
 }
 
 // verdictCallTimeout bounds the catch-up and the mempool read, so one host that never replies cannot use up the pass of the others.
@@ -47,7 +47,7 @@ func (s *Session) CollectVerdicts(ctx context.Context, inferenceIDs map[uint64]s
 		return nil, fmt.Errorf("collect verdicts: session phase %d, want active", phase)
 	}
 	if err := s.catchUpWithin(ctx, verdictCallTimeout); err != nil {
-		logging.Warn("collect verdicts: some hosts are behind", "subsystem", "sync", "escrow", s.escrowID, "error", err)
+		logging.Warn("on-demand validation: some hosts are behind", "subsystem", "sync", "escrow", s.escrowID, "error", err)
 	}
 	var (
 		mu       sync.Mutex
@@ -65,7 +65,7 @@ func (s *Session) CollectVerdicts(ctx context.Context, inferenceIDs map[uint64]s
 			defer cancel()
 			txs, err := reader.GetMempool(readCtx)
 			if err != nil {
-				logging.Debug("collect verdicts: mempool not read", "subsystem", "sync", "escrow", s.escrowID, "host", s.HostLabel(target.idx), "error", err)
+				logging.Debug("on-demand validation: mempool not read", "subsystem", "sync", "escrow", s.escrowID, "host", s.HostLabel(target.idx), "error", err)
 				return
 			}
 			s.mu.Lock()

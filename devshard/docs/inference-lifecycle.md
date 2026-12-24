@@ -255,23 +255,23 @@ Under v2 composition, **Trigger A** waits only for the nonce gate before sealing
 via `GetEscrow`) and do not feed into the state root, so adjusting
 governance defaults only affects newly created sessions.
 
-### Requested check
+### On-demand validation
 
-The escrow owner can ask any host except the executor to check a Finished answer, sampled or not (`SessionService.RequestCheck`). The host answers `TAKEN` or the rule that refuses it, and a taken check runs through the same queue and publishes the same `MsgValidation` as a sampled one. State rules, signed bytes and roots do not change.
+The escrow owner can ask any host except the executor to validate a Finished answer, sampled or not (`SessionService.RequestValidation`). The host answers `TAKEN` or the rule that refuses it, and a taken validation runs through the same queue and publishes the same `MsgValidation` as a sampled one. State rules, signed bytes and roots do not change.
 
 | Answer | Meaning |
 |---|---|
-| `TAKEN` | Queued. This promises an attempt, not a result; the result appears in the host's mempool. The same call sent again answers `ALREADY_CHECKED` while the attempt runs and `CANNOT_CHECK` once it has ended without a verdict, and never counts toward the limit a second time |
+| `TAKEN` | Queued. This promises an attempt, not a result; the result appears in the host's mempool. The same call sent again answers `ALREADY_VALIDATED` while the attempt runs and `CANNOT_VALIDATE` once it has ended without a verdict, and never counts toward the limit a second time |
 | `NOT_FINISHED` | Not live here, or not Finished: still running, vote open, resolved or sealed |
 | `OWN_ANSWER` | One of this address's slots executed it |
-| `ALREADY_CHECKED` | This address has validated it, or is validating it now. Also the answer to a repeated call whose first reply was lost |
+| `ALREADY_VALIDATED` | This address has validated it, or is validating it now. Also the answer to a repeated call whose first reply was lost |
 | `TOO_LATE` | The state clock is past `max(ConfirmedAt, StartedAt) + ExecutionTimeout + InferenceSealGraceSeconds/2`, the session is not Active, or fewer than 32 nonces are left before the active limit |
-| `CANNOT_CHECK` | This host cannot judge this answer: it took the check earlier and the attempt ended without a verdict, or its own drawn check found that the answer cannot be compared |
+| `CANNOT_VALIDATE` | This host cannot judge this answer: it took the validation earlier and the attempt ended without a verdict, or its own sampled validation found that the answer cannot be compared |
 | `UNAVAILABLE` | The host does not validate, is stopping, has requests disabled or has a full queue |
-| `NO_CREDIT` | No validation credit for the model, the model is not served here, or the answer is a video and the host is checking another one |
-| `QUOTA` | This host's share of the limit is used up, see [attacks.md](attacks.md), "Requested checks" |
+| `NO_CREDIT` | No validation credit for the model, the model is not served here, or the answer is a video and the host is validating another one |
+| `QUOTA` | This host's share of the limit is used up, see [attacks.md](attacks.md), "On-demand validation" |
 
-A "valid" result adds valid weight and leaves the record Finished, so another host can be asked about the same answer. An "invalid" result moves it to Challenged and the usual vote decides. Two cases are treated more carefully than in a sampled validation, see [attacks.md](attacks.md), "Requested checks".
+A "valid" result adds valid weight and leaves the record Finished, so another host can be asked about the same answer. An "invalid" result moves it to Challenged and the usual vote decides. Two cases are treated more carefully than in a sampled validation, see [attacks.md](attacks.md), "On-demand validation".
 
 **A vote that opens after a valid majority.** Opening a vote does not count the tallies. If "valid" weight is already above `VoteThreshold` when the "invalid" result arrives, the record stays Challenged until one more host votes. With the threshold at half of the slots, that vote closes it as Validated whichever way it goes. If no host is left to vote, the record stays Challenged until the final drain and the executor stays paid.
 

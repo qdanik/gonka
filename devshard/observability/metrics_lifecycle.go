@@ -22,8 +22,8 @@ var (
 	receiptOrphanTotal       *prometheus.CounterVec
 	validationTotal          *prometheus.CounterVec
 	validationOrphanTotal    *prometheus.CounterVec
-	requestedChecksTotal     *prometheus.CounterVec
-	requestedCheckResults    *prometheus.CounterVec
+	onDemandValidationsTotal *prometheus.CounterVec
+	onDemandResultsTotal     *prometheus.CounterVec
 	validationFaultTotal     *prometheus.CounterVec
 	validationQueueDrops     prometheus.Counter
 	payloadRequestTotal      *prometheus.CounterVec
@@ -136,13 +136,13 @@ func initRegistry() {
 		Name: "devshard_validation_orphan_total",
 		Help: "Validation jobs that did not publish expected validation txs.",
 	}, []string{"reason"})
-	requestedChecksTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
-		Name: "devshard_requested_checks_total",
-		Help: "Requests by an escrow owner to check a finished inference, by this host's answer.",
+	onDemandValidationsTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "devshard_on_demand_validations_total",
+		Help: "Requests by an escrow owner to validate a finished inference, by this host's answer.",
 	}, []string{"answer"})
-	requestedCheckResults = prometheus.NewCounterVec(prometheus.CounterOpts{
-		Name: "devshard_requested_check_results_total",
-		Help: "Requested checks whose validation or vote was published, by verdict.",
+	onDemandResultsTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "devshard_on_demand_validation_results_total",
+		Help: "On-demand validations whose verdict was published, by verdict.",
 	}, []string{"verdict"})
 	validationFaultTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "devshard_validation_executor_fault_total",
@@ -347,8 +347,8 @@ func initRegistry() {
 		receiptOrphanTotal,
 		validationTotal,
 		validationOrphanTotal,
-		requestedChecksTotal,
-		requestedCheckResults,
+		onDemandValidationsTotal,
+		onDemandResultsTotal,
 		validationFaultTotal,
 		validationQueueDrops,
 		payloadRequestTotal,
@@ -509,16 +509,16 @@ func IncValidationOrphan(reason Reason) {
 	validationOrphanTotal.WithLabelValues(string(reason)).Inc()
 }
 
-// IncRequestedCheck counts one request to check a finished inference by the host's answer.
-func IncRequestedCheck(answer string) {
+// IncOnDemandValidation counts one request to validate a finished inference by the host's answer.
+func IncOnDemandValidation(answer string) {
 	ensureMetrics()
-	requestedChecksTotal.WithLabelValues(answer).Inc()
+	onDemandValidationsTotal.WithLabelValues(answer).Inc()
 }
 
-// IncRequestedCheckResult counts one published requested check by its verdict.
-func IncRequestedCheckResult(verdict string) {
+// IncOnDemandValidationResult counts one published on-demand validation by its verdict.
+func IncOnDemandValidationResult(verdict string) {
 	ensureMetrics()
-	requestedCheckResults.WithLabelValues(verdict).Inc()
+	onDemandResultsTotal.WithLabelValues(verdict).Inc()
 }
 
 // IncValidationExecutorFault counts executor-attributable payload failures that

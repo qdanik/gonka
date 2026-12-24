@@ -62,7 +62,6 @@ func Build(values env.Values, overrides Overrides, clientKeys ...string) (*Confi
 	overrideIfSet(&configuration.Capture.SampleRate, values.CaptureSampleRate)
 	overrideIfSet(&configuration.Capture.MaxBytes, values.CaptureMaxBytes)
 
-	overrideIfSet(&configuration.RequestedChecks.Enabled, values.RequestedChecksEnabled)
 	overrideIfSet(&configuration.HeightSync.Enabled, values.HeightSyncEnabled)
 	overrideIfSet(&configuration.HeightSync.RequireSeed, values.HeightSyncRequireSeed)
 	overrideIfSet(&configuration.HeightSync.ChainOracle, values.HeightSyncChainOracle)
@@ -90,6 +89,7 @@ func Build(values env.Values, overrides Overrides, clientKeys ...string) (*Confi
 	overrideIfSet(&configuration.Limits.HostCutoff.BaseMS, overrides.HostCutoffMS)
 	overrideIfSet(&configuration.Limits.HostCutoff.MaxMS, overrides.HostCutoffMaxMS)
 	overrideIfSet(&configuration.Limits.Access, overrides.Access)
+	overrideIfSet(&configuration.Modes.OnDemandValidationEnabled, overrides.OnDemandValidationEnabled)
 
 	configuration.Server.APIKeys = append(slices.Clone(configuration.Server.EnvAPIKeys), clientKeys...)
 
