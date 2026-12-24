@@ -399,7 +399,7 @@ The replay is the body the executor's ML node got, without a forced `stream` and
 
 The gateway and every host of a group run one version, so executor and validators always apply the same checks.
 
-A video request has rules of its own: every failure is a finish at zero cost, and validators check the tokens it claims, with the reason `false_video_claim`, and one step of the video on their own ML node, which gives a valid vote or none ([video-generation.md](./video-generation.md)).
+A video request has rules of its own: every failure is a finish at zero cost, and validators check the tokens it claims, with the reason `false_video_claim`, and one step of the video on their own ML node, which gives a valid vote or none, and an invalid one with the reason `video_not_opened` when the executor does not open its video in time ([video-generation.md](./video-generation.md)).
 
 ## 8. A restarted executor rebuilds a lost finish
 

@@ -255,7 +255,7 @@ func TestVideoSettingsComeFromTheEnvironment(t *testing.T) {
 		"no videos":            {running: "0", wantRunning: 0, wantRetention: 24 * time.Hour},
 		"negative":             {running: "-1", wantErr: "DEVSHARD_MAX_RUNNING_VIDEOS"},
 		"not a number":         {running: "two", wantErr: "DEVSHARD_MAX_RUNNING_VIDEOS"},
-		"shorter than a run":   {retention: "59m", wantErr: "DEVSHARD_VIDEO_RETENTION"},
+		"shorter than votes":   {retention: "179m", wantErr: "DEVSHARD_VIDEO_RETENTION"},
 		"retention is no time": {retention: "day", wantErr: "DEVSHARD_VIDEO_RETENTION"},
 		"a limit":              {limit: "6h", wantRunning: 2, wantRetention: 24 * time.Hour, wantLimit: 6 * time.Hour},
 		"zero limit":           {limit: "0", wantErr: "DEVSHARD_VIDEO_GENERATION_TIMEOUT"},

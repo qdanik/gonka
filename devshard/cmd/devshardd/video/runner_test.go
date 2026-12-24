@@ -399,7 +399,7 @@ func TestAHostMakesNoMoreVideosAtOnceThanItsLimit(t *testing.T) {
 // Test flow:
 //  1. Leave a job on disk as a stopped process does: the node has committed to the video, and its file is not here yet.
 //  2. Assert a new process reports it as interrupted, then downloads it without asking for a second video, even with no free place.
-//  3. Assert the record is the one an undisturbed run signs.
+//  3. Assert the record is the one an undisturbed run signs, and that the video is as old as the node's answer and not as its download.
 func TestARestartedHostFetchesTheFinishedVideo(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		scripted := finishingNode()
@@ -417,6 +417,11 @@ func TestARestartedHostFetchesTheFinishedVideo(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, want, answer)
 		require.Empty(t, scripted.creates())
+		for made, age := range map[*Runner]time.Duration{undisturbed: 0, runner: 2 * watcherTimeout} {
+			madeAt, err := made.MadeAt(testEscrow, 7)
+			require.NoError(t, err)
+			require.Equal(t, age, time.Since(madeAt))
+		}
 	})
 }
 
@@ -484,7 +489,7 @@ func leaveJob(t *testing.T, library *Library, made *committed, touchedAt time.Ti
 	t.Helper()
 	key := videoKey{testEscrow, 7}
 	require.NoError(t, library.save(key, job{
-		Endpoint: testEndpoint, Committed: made, Deadline: time.Now().Add(testRunBudget),
+		Endpoint: testEndpoint, Committed: made, MadeAt: touchedAt, Deadline: time.Now().Add(testRunBudget),
 		State: State{Status: StatusInProgress},
 	}))
 	require.NoError(t, os.Chtimes(library.path(key, jobSuffix), touchedAt, touchedAt))

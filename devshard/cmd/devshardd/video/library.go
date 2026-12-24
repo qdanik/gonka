@@ -61,10 +61,11 @@ func (k videoKey) name() string {
 	return k.escrowID + "-" + strconv.FormatUint(k.nonce, 10)
 }
 
-// job is a video as kept on disk: what its owner is told, and enough to resume it after a restart. The process that generates it keeps the file's modification time fresh, so another process of the host can tell a live job from an abandoned one.
+// job is a video as kept on disk: what its owner is told, and enough to resume it after a restart. MadeAt is when the ML node had finished it. The process that generates it keeps the file's modification time fresh, so another process of the host can tell a live job from an abandoned one.
 type job struct {
 	Endpoint  string          `json:"endpoint,omitempty"`
 	Committed *committed      `json:"committed,omitempty"`
+	MadeAt    time.Time       `json:"made_at,omitzero"`
 	Deadline  time.Time       `json:"deadline,omitzero"`
 	State     State           `json:"state"`
 	Response  json.RawMessage `json:"response,omitempty"`

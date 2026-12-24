@@ -1718,6 +1718,7 @@ func (h *Host) validateAsync(ctx context.Context, job validateJob) {
 		OnDemand:        job.flow == validationFlowOnDemand,
 	})
 	if err != nil {
+		var deferred *devshard.DeferredValidation
 		var conflict *devshard.LeaseConflict
 		errors.As(err, &conflict)
 		leased := conflict != nil || errors.Is(err, devshard.ErrValidationAlreadyLeased)
@@ -1729,6 +1730,8 @@ func (h *Host) validateAsync(ctx context.Context, job validateJob) {
 			// compared is held too, but not after an on-demand validation, so a sampled
 			// validation or a vote still gets its own try.
 			switch {
+			case errors.As(err, &deferred):
+				h.delayValidation(job.inferenceID, deferred.Wait)
 			case conflict != nil && conflict.Status == devshard.LeaseStatusSkipped,
 				errors.Is(err, devshard.ErrValidationNotComparable) && job.flow != validationFlowOnDemand:
 				h.holdValidationCooldown(job.inferenceID)
@@ -1961,8 +1964,12 @@ func (h *Host) logValidationLeaseConflict(ctx context.Context, job validateJob, 
 }
 
 func (h *Host) stampValidationCooldown(inferenceID uint64) {
+	h.delayValidation(inferenceID, validationCooldown)
+}
+
+func (h *Host) delayValidation(inferenceID uint64, wait time.Duration) {
 	h.mu.Lock()
-	h.validationCooldown[inferenceID] = time.Now().Add(validationCooldown)
+	h.validationCooldown[inferenceID] = time.Now().Add(wait)
 	h.mu.Unlock()
 }
 

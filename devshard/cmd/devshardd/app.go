@@ -384,6 +384,7 @@ func buildHostManager(
 		validator.UseVideoChecks(inference.VideoChecks{
 			Checker:        video.NewChecker(videoRelay, inference.NewNoRedirectClient(noClientTimeout)),
 			Randomness:     manager.VideoRandomness,
+			OpenDeadline:   manager.VideoOpenDeadline,
 			IsInvalidVoted: isInvalidVideoVoted,
 		})
 	}

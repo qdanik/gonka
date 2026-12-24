@@ -31,7 +31,7 @@ import (
 const (
 	defaultMaxRunningVideos = 2
 	defaultVideoRetention   = 24 * time.Hour
-	minVideoRetention       = time.Hour
+	minVideoRetention       = 3 * time.Hour
 
 	mlCallbackURLEnv = "DEVSHARD_ML_CALLBACK_URL"
 )
@@ -185,7 +185,7 @@ func loadRuntimeConfig(args []string, protocolVersion, linkBinaryVersion string)
 		return runtimeConfig{}, fmt.Errorf("DEVSHARD_VIDEO_RETENTION: %w", err)
 	}
 	if videoRetention < minVideoRetention {
-		return runtimeConfig{}, fmt.Errorf("DEVSHARD_VIDEO_RETENTION: %s is shorter than %s, which a running video may need", videoRetention, minVideoRetention)
+		return runtimeConfig{}, fmt.Errorf("DEVSHARD_VIDEO_RETENTION: %s is shorter than %s, the time other hosts have to check a video", videoRetention, minVideoRetention)
 	}
 
 	videoGenerationTimeout, err := parseDurationEnv("DEVSHARD_VIDEO_GENERATION_TIMEOUT", 0)

@@ -197,7 +197,7 @@ The first two answer the same object:
 
 **Before turning it on**, check that:
 
-- the model's hosts run devshard v6.2.0 or later, with an ML node that has the video plugin for vLLM-Omni ([`devshard/docs/video-generation.md`](../../../docs/video-generation.md), "What the ML node has to serve") and a node manager that keeps a node locked for as long as a video takes. An older devshard refuses the body as a malformed chat;
+- the model's hosts run devshard v6.2.0 or later, with an ML node that has the video plugin for vLLM-Omni ([`devshard/docs/video-generation.md`](../../../docs/video-generation.md), "What the ML node has to serve") and the settings in the same document ("Settings"). An older devshard refuses the body as a malformed chat;
 - no shadow host applies to the model. A video order cannot be repeated as a probe, so the nonce of a shadow host would wait for a chat that never comes and the escrow would serve nobody. Where the network names shadow hosts, give the model an empty list: `{"models":{"<model>":{"participants":{"shadow":[]}}}}` ("The participants setting").
 
 **Decide who may order.** No limit is per caller: one caller can take every place on the hosts and spend the escrows up to `max_tokens` a video. Keep the model's `access` at `api_key` or `admin_only`, never `open` ("Who may call what").
@@ -920,7 +920,7 @@ curl -sS "$GATEWAY/v1/admin/devshards/93033/validation/412" -H "Authorization: B
 {"escrow_id":"93033","nonce":412,"state":"vote_open","votes_valid":0,"votes_invalid":1,"vote_threshold":8,"requested_at":"2026-01-01T12:00:00Z","updated_at":"2026-01-01T12:01:30Z","executor":"gonka1executor","requests":1,"host_answers":{"gonka1other":"taken"}}
 ```
 
-The validation of a video can take half an hour on each host asked. In this version a host votes against a video only when it claims other tokens than it costs. Any other failure gives no vote, and such a validation ends `no_host_could_validate` ([`ondemand/README.md`](../ondemand/README.md), "Flow").
+The validation of a video can take half an hour on each host asked. In this version a host votes against a video only when it claims other tokens than it costs, or when its executor does not open it in time ([`devshard/docs/video-generation.md`](../../../docs/video-generation.md), "An executor that does not open its video"). Any other failure gives no vote, and such a validation ends `no_host_could_validate` ([`ondemand/README.md`](../ondemand/README.md), "Flow").
 
 An unknown escrow or nonce gets 404. On an escrow without traffic the finish of the newest answer is sent only after `DEVSHARD_QUIET_SETTLE_DELAY` (5 minutes by default), so its validation stays `waiting` until then.
 

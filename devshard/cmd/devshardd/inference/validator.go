@@ -131,6 +131,9 @@ func (v *Validator) Validate(ctx context.Context, req devshardpkg.ValidateReques
 	}
 	promptPayload, responsePayload, err := v.fetchPayloadsWithOnDemandRetry(ctx, req, inferenceID, epochID)
 	if err != nil {
+		if v.videoChecks.Checker != nil && v.videoChecks.Checker.CanCheck(req.Model) && errors.Is(err, errExecutorUnavailable) {
+			return v.judgeUnopenedVideo(ctx, req, err)
+		}
 		if verdict := executorFaultVerdict(ctx, v.phase, req, epochID, err, v.voteFalseOnFetchFailure); verdict != nil {
 			return verdict, nil
 		}

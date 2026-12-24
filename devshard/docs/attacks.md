@@ -153,9 +153,9 @@ A check of a video passes data from the executor to another host's ML node. The 
 
 Fix: the relay states the full length of the message and breaks the connection when less arrives, and the host drops the verdict of a check whose relay saw any failure. The executor's address comes from the chain, and nothing in a message is used as one. The relay needs a random token, which allows one opening and one reveal for one video while the check runs. An executor opens a video only to a member of its group who sends the right random value.
 
-A host can still avoid a check by not answering. That is accepted: it gives no vote, and the log names the executor. [Video generation](./video-generation.md#how-another-host-checks-a-video).
+A host that does not answer cannot avoid a check that way: when it still does not open its video near the end of the time it has for that, it gets an invalid vote. It can still answer that the video is too old or unknown to it, which gives no vote, because an honest host may have to say the same. A failure of the checking host never counts against it. [Video generation](./video-generation.md#an-executor-that-does-not-open-its-video) also names [the ways that stay without a vote](./video-generation.md#what-nobody-checks).
 
-Tests: TestACheckThatBreaksGivesNoVerdict, TestAFailedRevealDropsTheVerdict, TestATokenAllowsOneOpenAndOneReveal, TestAStepIsRefused.
+Tests: TestACheckThatBreaksGivesNoVerdict, TestAnExecutorThatOpensNothingLosesTheVote, TestASilentExecutorGetsTimeToComeBack, TestOnlySilenceIsHeldAgainstTheExecutor, TestAVideoTooOldToOpenGetsNoVote, TestAFailedRevealDropsTheVerdict, TestATokenAllowsOneOpenAndOneReveal, TestAStepIsRefused.
 
 ## Ordering a long video and not paying for it
 

@@ -57,7 +57,7 @@ type Answer struct {
 	Tokens   uint64
 }
 
-// LockNode runs one call on an ML node that serves the model and holds the node until the call returns. After a failed call it tries another node, unless ctx has ended.
+// LockNode runs one call on an ML node that serves the model and holds the node until the call returns. After a failed call it tries another node, unless ctx has ended or the call failed with ErrNotOpened, which is not the node's fault.
 type LockNode func(ctx context.Context, run func(endpoint string) (*http.Response, error)) (*http.Response, error)
 
 // Runner generates videos. Limit ends one that takes longer, counted from the order; zero means no limit.
@@ -263,7 +263,7 @@ func (r *Runner) collect(ctx context.Context, key videoKey, request Request, sto
 	if err := SameRequest(request, made.Request); err != nil {
 		return State{}, err
 	}
-	stored.Endpoint, stored.Committed = endpoint, &made
+	stored.Endpoint, stored.Committed, stored.MadeAt = endpoint, &made, time.Now()
 	if err := r.library.save(key, *stored); err != nil {
 		return State{}, err
 	}

@@ -1,7 +1,6 @@
 package inference
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -48,10 +47,14 @@ const (
 	badAnswer     = `{"round":3,"difference":0.4,"novelty":0.9,"part":0.8,"chain":0.01,"reasons":["difference 0.4 is above 0.05"],"valid":false}`
 )
 
-// videoDuel is one video of an executor's host and the host that checks it, both real, in one process. The ML nodes behind them are fakes. The zero value has two honest sides: executorNode sends whole messages, and checkingNode works as the plugin does and finds pluginAnswer. The host of an old executor has no OpenVideo. With isRequested the host has no credit for the check it drew until the owner requests one.
+// videoDuel is one video of an executor's host and the host that checks it, both real, in one process. The ML nodes behind them are fakes. The zero value has two honest sides: executorNode sends whole messages, and checkingNode works as the plugin does and finds pluginAnswer. The host of an old executor has no OpenVideo. changeJob gets the file with the executor's own record of the video. With isRequested the host has no credit for the check it drew until the owner requests one.
 type videoDuel struct {
 	model          string
+	openTimeLeft   time.Duration
+	checkingValue  []byte
+	isAwayAtFirst  bool
 	changeRecord   func(record string) string
+	changeJob      func(t *testing.T, path string)
 	executorNode   http.HandlerFunc
 	isOldExecutor  bool
 	checkingNode   http.HandlerFunc
@@ -66,6 +69,8 @@ type checked struct {
 	repeated host.OnDemandAnswer
 	verdict  *devshardpkg.ValidateResult
 	err      error
+	again    *devshardpkg.ValidateResult
+	againErr error
 	votes    []bool
 	credits  int
 	released []nmgen.ReleaseOutcome
@@ -96,6 +101,7 @@ func (b *duelBridge) GetHostInfo(address string) (*bridge.HostInfo, error) {
 // watchedValidator tells when the host's own validation call has ended, and when its vote is in the mempool.
 type watchedValidator struct {
 	*Validator
+	asked     devshardpkg.ValidateRequest
 	ended     chan checked
 	published chan struct{}
 }
@@ -110,6 +116,7 @@ func (w *watchedValidator) MarkValidationSubmitted(context.Context, string, uint
 }
 
 func (w *watchedValidator) Validate(ctx context.Context, req devshardpkg.ValidateRequest) (*devshardpkg.ValidateResult, error) {
+	w.asked = req
 	verdict, err := w.Validator.Validate(ctx, req)
 	w.ended <- checked{verdict: verdict, err: err}
 	return verdict, err
@@ -159,6 +166,14 @@ func playPlugin(w http.ResponseWriter, r *http.Request, answer string) {
 		}
 	}
 	_, _ = io.WriteString(w, answer)
+}
+
+// duelOpenDeadline moves the deadline the host computes, so that openTimeLeft remains once the finish is stored. For 0 it has just passed.
+func duelOpenDeadline(checking *session.HostManager, openTimeLeft time.Duration) func(string, uint64) (time.Time, error) {
+	return func(escrowID string, inferenceID uint64) (time.Time, error) {
+		end, err := checking.VideoOpenDeadline(escrowID, inferenceID)
+		return end.Add(openTimeLeft - types.DefaultInferenceSealGraceSeconds*time.Second), err
+	}
 }
 
 func duelStore(t *testing.T) storage.Storage {
@@ -220,10 +235,14 @@ func (d videoDuel) run(t *testing.T) checked {
 	makingNode.HandleFunc("POST /v1/videos/committed/c0de/{step}", d.executorNode)
 	makingServer := httptest.NewServer(makingNode)
 	t.Cleanup(makingServer.Close)
-	library, err := video.NewLibrary(t.TempDir(), 1, time.Hour)
+	directory := t.TempDir()
+	library, err := video.NewLibrary(directory, 1, time.Hour)
 	require.NoError(t, err)
 	runner := video.NewRunner(library, NewNoRedirectClient(0))
 	record := d.makeRecord(t, runner, makingServer.URL)
+	if d.changeJob != nil {
+		d.changeJob(t, filepath.Join(directory, "42-1.json"))
+	}
 
 	executorHost := session.NewHostManager(duelStore(t), executor, stub.NewInferenceEngine(), stub.NewValidationEngine(), nil, testutil.RuntimeTestVersion, seen, nil, nil)
 	if !d.isOldExecutor {
@@ -257,7 +276,11 @@ func (d videoDuel) run(t *testing.T) checked {
 	validator := NewValidator(seen, nil, engine, new(chain.Phase), testutil.RuntimeTestVersion, fixedChainParams{}, nil, nil, true, TapeOff)
 	validator.SetPayloadRPC(checking, transport.ParseRPCEndpoints(transport.EndpointPayload))
 	t.Cleanup(validator.ClosePayloadClients)
+	fetched := 0
 	validator.fetchPayloads = func(context.Context, devshardpkg.ValidateRequest, string, uint64) ([]byte, []byte, error) {
+		if fetched++; d.isAwayAtFirst && fetched == 1 {
+			return nil, nil, tagExecutorUnavailable(errors.New("down"))
+		}
 		return []byte(duelPrompt), []byte(record), nil
 	}
 	watched := &watchedValidator{Validator: validator, ended: make(chan checked, 1), published: make(chan struct{}, 1)}
@@ -269,7 +292,10 @@ func (d videoDuel) run(t *testing.T) checked {
 		t.Cleanup(relayServer.Close)
 		relay := video.NewRelay(relayServer.URL + prefix)
 		relay.Register(relayWeb.Group(prefix))
-		validator.UseVideoChecks(VideoChecks{Checker: video.NewChecker(relay, NewNoRedirectClient(0)), Randomness: checkingHost.VideoRandomness, IsInvalidVoted: d.isInvalidVoted})
+		validator.UseVideoChecks(VideoChecks{Checker: video.NewChecker(relay, NewNoRedirectClient(0)), Randomness: checkingHost.VideoRandomness, OpenDeadline: duelOpenDeadline(checkingHost, d.openTimeLeft), IsInvalidVoted: d.isInvalidVoted})
+		if d.checkingValue != nil {
+			validator.videoChecks.Randomness = func(string, uint64) ([]byte, error) { return d.checkingValue, nil }
+		}
 	}
 
 	promptHash, responseHash := sha256.Sum256([]byte(duelPrompt)), sha256.Sum256([]byte(record))
@@ -303,6 +329,9 @@ func (d videoDuel) run(t *testing.T) checked {
 	}
 	if result.err == nil {
 		<-watched.published
+	}
+	if d.isAwayAtFirst {
+		result.again, result.againErr = validator.Validate(t.Context(), watched.asked)
 	}
 	judging.Close()
 	result.repeated = judging.RequestValidation(duelInference)
@@ -348,7 +377,7 @@ func TestAnotherHostChecksAVideo(t *testing.T) {
 }
 
 // Test flow:
-//  1. Break one thing on the way of a check whose video the plugin would call wrong, with invalid votes switched on.
+//  1. Break one thing that is not the executor's fault on the way of a check whose video the plugin would call wrong, with invalid votes switched on, near the end of the votes.
 //  2. Assert the check ends without a verdict and the host sends no vote, whatever broke.
 //  3. Assert only a checking node that broke itself is given back as failed, and that no second one is asked.
 func TestACheckThatBreaksGivesNoVerdict(t *testing.T) {
@@ -358,47 +387,25 @@ func TestACheckThatBreaksGivesNoVerdict(t *testing.T) {
 			_, _ = io.WriteString(w, body)
 		}
 	}
-	whole := stepMessage(bytes.Repeat([]byte("w"), 100_000))
-	cutAt := func(step string, isAborted bool) http.HandlerFunc {
-		return func(w http.ResponseWriter, r *http.Request) {
-			if r.PathValue("step") != step {
-				_, _ = w.Write(whole)
-				return
-			}
-			_, _ = w.Write(whole[:50_000])
-			if isAborted {
-				_ = http.NewResponseController(w).Flush()
-				panic(http.ErrAbortHandler)
-			}
-		}
-	}
 	noCommitment := func(record string) string {
 		return strings.Replace(record, `"commitment"`, `"other"`, 1)
 	}
 	brokenNodes := []string{"the node fails", "the node breaks off"}
 	for name, duel := range map[string]videoDuel{
-		"no plugin on the node":          {checkingNode: answer(http.StatusNotFound, "")},
-		"the node fails":                 {checkingNode: answer(http.StatusInternalServerError, "")},
-		"the node breaks off":            {checkingNode: func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }},
-		"no verdict in the answer":       {checkingNode: answer(http.StatusOK, `{"reasons":[]}`)},
-		"an answer that is no JSON":      {checkingNode: answer(http.StatusOK, `valid`)},
-		"a verdict without an opening":   {checkingNode: answer(http.StatusOK, badAnswer)},
-		"valid without an opening":       {checkingNode: answer(http.StatusOK, goodAnswer)},
-		"the executor lost the record":   {executorNode: answer(http.StatusNotFound, "")},
-		"another round is open":          {executorNode: answer(http.StatusConflict, "")},
-		"the opening breaks off":         {executorNode: cutAt("open", true)},
-		"the opening ends early":         {executorNode: cutAt("open", false)},
-		"the reveal breaks off":          {executorNode: cutAt("reveal", true)},
-		"the reveal ends early":          {executorNode: cutAt("reveal", false)},
-		"the opening is no message":      {executorNode: answer(http.StatusOK, "\x00\x00\x00\x02no")},
-		"the executor's host opens none": {isOldExecutor: true},
-		"the record has no commitment":   {changeRecord: noCommitment},
-		"the model has no limits":        {model: "another-model"},
-		"the ML nodes have no address":   {hasNoCallback: true},
-		"the opening is empty":           {executorNode: answer(http.StatusOK, "")},
+		"no plugin on the node":           {checkingNode: answer(http.StatusNotFound, "")},
+		"the node fails":                  {checkingNode: answer(http.StatusInternalServerError, "")},
+		"the node breaks off":             {checkingNode: func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }},
+		"no verdict in the answer":        {checkingNode: answer(http.StatusOK, `{"reasons":[]}`)},
+		"an answer that is no JSON":       {checkingNode: answer(http.StatusOK, `valid`)},
+		"a verdict without an opening":    {checkingNode: answer(http.StatusOK, badAnswer)},
+		"valid without an opening":        {checkingNode: answer(http.StatusOK, goodAnswer)},
+		"the hosts' random values differ": {checkingValue: []byte("another value")},
+		"the record has no commitment":    {changeRecord: noCommitment},
+		"the model has no limits":         {model: "another-model"},
+		"the ML nodes have no address":    {hasNoCallback: true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			duel.isInvalidVoted = true
+			duel.isInvalidVoted, duel.openTimeLeft = true, lastTriesTime/2
 			if duel.pluginAnswer == "" {
 				duel.pluginAnswer = badAnswer
 			}
@@ -434,8 +441,8 @@ func TestAnOnDemandValidationJudgesAVideoLikeADrawnOne(t *testing.T) {
 		"wrong":                          {videoDuel{pluginAnswer: badAnswer}, nil, 0, host.OnDemandAnswerCannotValidate},
 		"wrong, invalid counts":          {videoDuel{pluginAnswer: badAnswer, isInvalidVoted: true}, []bool{false}, 0, host.OnDemandAnswerAlreadyValidated},
 		"the record has no commitment":   {videoDuel{changeRecord: noCommitment}, nil, 1, host.OnDemandAnswerCannotValidate},
-		"the executor lost the record":   {videoDuel{executorNode: notFound}, nil, 0, host.OnDemandAnswerCannotValidate},
-		"the executor's host opens none": {videoDuel{isOldExecutor: true}, nil, 0, host.OnDemandAnswerCannotValidate},
+		"the executor lost the record":   {videoDuel{executorNode: notFound}, nil, 1, host.OnDemandAnswerCannotValidate},
+		"the executor's host opens none": {videoDuel{isOldExecutor: true}, nil, 1, host.OnDemandAnswerCannotValidate},
 		"no plugin on the node":          {videoDuel{checkingNode: notFound}, nil, 0, host.OnDemandAnswerCannotValidate},
 	} {
 		t.Run(name, func(t *testing.T) {
