@@ -15,14 +15,14 @@ import (
 	"devshard/logging"
 )
 
-// A node gets maxMissedPolls polls, a minute, to come back from a restart. The finish leaves finishMargin before the deadline, because it has to reach the session before an execution timeout is accepted.
+// A node gets maxDownloadTries tries, a minute, to hand over a finished file. The finish leaves finishMargin before the deadline, because it has to reach the session before an execution timeout is accepted.
 const (
 	responseObject = "video"
 	failureType    = "video_error"
 
-	pollInterval   = 5 * time.Second
-	maxMissedPolls = 12
-	finishMargin   = time.Minute
+	downloadPause    = 5 * time.Second
+	maxDownloadTries = 12
+	finishMargin     = time.Minute
 )
 
 // ErrNotStarted means a nonce was sent again and its video is not this process's to make: the host never began it, or another process of the host is still generating it.
@@ -42,7 +42,7 @@ func newFailure(code int, format string, arguments ...any) *Failure {
 	return &Failure{Code: code, Type: failureType, Message: shortMessage(fmt.Sprintf(format, arguments...))}
 }
 
-// Task is one nonce that asks for a video. IsStartedElsewhere is set when an earlier process took the nonce: its video is resumed, and one this host knows nothing about is not started again.
+// Task is one nonce that asks for a video. IsStartedElsewhere is set when an earlier process took the nonce: its video is fetched if the ML node finished it, and never started again.
 type Task struct {
 	EscrowID           string
 	Nonce              uint64
@@ -57,7 +57,7 @@ type Answer struct {
 	Tokens   uint64
 }
 
-// LockNode runs one call on an ML node that serves the model and holds the node until the call returns.
+// LockNode runs one call on an ML node that serves the model and holds the node until the call returns. After a failed call it tries another node, unless ctx has ended.
 type LockNode func(ctx context.Context, run func(endpoint string) (*http.Response, error)) (*http.Response, error)
 
 // Runner generates videos.
@@ -73,17 +73,19 @@ func NewRunner(library *Library, client *http.Client) *Runner {
 
 // response is the stored answer. Its usage and error fields are where chat completions have them, so the host's recovery reads both kinds the same way.
 type response struct {
-	ID      string   `json:"id"`
-	Object  string   `json:"object"`
-	Model   string   `json:"model"`
-	Status  Status   `json:"status"`
-	Size    string   `json:"size,omitempty"`
-	Seconds uint64   `json:"seconds,omitempty"`
-	FPS     uint64   `json:"fps,omitempty"`
-	Bytes   int64    `json:"bytes,omitempty"`
-	SHA256  string   `json:"sha256,omitempty"`
-	Usage   *usage   `json:"usage,omitempty"`
-	Error   *Failure `json:"error,omitempty"`
+	ID         string          `json:"id"`
+	Object     string          `json:"object"`
+	Model      string          `json:"model"`
+	Status     Status          `json:"status"`
+	Size       string          `json:"size,omitempty"`
+	Seconds    uint64          `json:"seconds,omitempty"`
+	FPS        uint64          `json:"fps,omitempty"`
+	Bytes      int64           `json:"bytes,omitempty"`
+	SHA256     string          `json:"sha256,omitempty"`
+	Request    json.RawMessage `json:"request,omitempty"`
+	Commitment *Commitment     `json:"commitment,omitempty"`
+	Usage      *usage          `json:"usage,omitempty"`
+	Error      *Failure        `json:"error,omitempty"`
 }
 
 type usage struct {
@@ -142,9 +144,13 @@ func (r *Runner) Generate(ctx context.Context, task Task, lockNode LockNode) (An
 		return Answer{}, ErrNotStarted
 	case err != nil && !errors.Is(err, ErrNotFound):
 		return failureAnswer(key, task, newFailure(http.StatusInternalServerError, "the host cannot read its videos"))
+	case isKnown && stored.Committed == nil:
+		return r.refuse(key, task, newFailure(http.StatusBadGateway, "the host restarted before the video was made"))
+	case !isKnown && !request.fitsRecord():
+		return r.refuse(key, task, newFailure(http.StatusBadRequest, "the prompt is too long for a video's record of %d bytes", maxRecordSize))
 	}
 
-	release, isClaimed := r.library.claim(stored.VideoID != "")
+	release, isClaimed := r.library.claim(stored.Committed != nil)
 	if !isClaimed {
 		return r.refuse(key, task, newFailure(http.StatusTooManyRequests, "the host is generating as many videos as it can"))
 	}
@@ -179,7 +185,7 @@ func (r *Runner) makeAndRecord(ctx context.Context, key videoKey, task Task, req
 		answer, err = failureAnswer(key, task, failure)
 	} else {
 		logging.Info("a video was made", "escrow_id", key.escrowID, "nonce", key.nonce, "bytes", state.Bytes, "took", time.Since(started).String())
-		answer, err = videoAnswer(key, request, state)
+		answer, err = videoAnswer(key, request, state, stored.Committed)
 	}
 	if err != nil {
 		return Answer{}, err
@@ -201,69 +207,68 @@ func (r *Runner) run(ctx context.Context, key videoKey, request Request, stored 
 	}
 	defer r.keepWatched(key)()
 	// Only now: saving made a resumed job fresh, so it is not among the expired.
-	if err := r.RemoveExpired(ctx, time.Now()); err != nil {
+	if err := r.library.RemoveExpired(time.Now()); err != nil {
 		logging.Warn("expired videos were not removed", "error", err)
 	}
-	if stored.VideoID != "" {
-		return r.collect(ctx, key, stored)
+	if stored.Committed != nil {
+		return r.download(ctx, key, stored)
 	}
 
+	handled := &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}
+	// stop gives the node back as failed and keeps lockNode from asking a second one.
+	held, stop := context.WithCancel(ctx)
+	defer stop()
 	var state State
 	var runErr error
-	created, err := lockNode(ctx, func(endpoint string) (*http.Response, error) {
-		createCtx, cancel := context.WithTimeout(ctx, nodeCallTimeout)
-		defer cancel()
-		created, err := node{r.client, endpoint}.create(createCtx, request)
-		if err != nil || created.StatusCode >= http.StatusInternalServerError {
-			return created, err
+	_, err := lockNode(held, func(endpoint string) (*http.Response, error) {
+		stored.State.Status = StatusInProgress
+		if runErr = r.library.save(key, *stored); runErr != nil {
+			return handled, nil
 		}
-		// From here an error must not move the request to another node: this one refused it or works on it.
-		if created.StatusCode >= http.StatusBadRequest {
-			runErr = nodeFailure(created.StatusCode, readNodeMessage(created.Body))
-		} else {
-			state, runErr = r.start(ctx, key, stored, endpoint, created.Body)
+		answered, err := node{r.client, endpoint}.create(ctx, request)
+		if tookNoVideo(answered, err) {
+			return answered, err
 		}
-		return created, nil
+		// From here an error must not move the request to another node: this one may be making the video.
+		if err != nil {
+			runErr = err
+			stop()
+			return nil, err
+		}
+		defer func() { _ = answered.Body.Close() }()
+		state, runErr = r.collect(ctx, key, request, stored, endpoint, answered)
+		if answered.StatusCode >= http.StatusInternalServerError {
+			stop()
+			return answered, nil
+		}
+		return handled, nil
 	})
-	if err != nil {
-		return State{}, err
+	if runErr != nil {
+		return State{}, runErr
 	}
-	if err := created.Body.Close(); err != nil {
-		logging.Debug("closing the ML node's answer failed", "escrow_id", key.escrowID, "nonce", key.nonce, "error", err)
-	}
-	return state, runErr
+	return state, err
 }
 
-func (r *Runner) start(ctx context.Context, key videoKey, stored *job, endpoint string, body io.Reader) (State, error) {
-	created, err := readNodeJob(body)
+// collect keeps what the node committed to before the file, so a restart can fetch a finished video.
+func (r *Runner) collect(ctx context.Context, key videoKey, request Request, stored *job, endpoint string, answered *http.Response) (State, error) {
+	if answered.StatusCode != http.StatusOK {
+		return State{}, nodeFailure(answered.StatusCode, readNodeMessage(answered.Body))
+	}
+	made, err := readCommitted(answered.Body)
 	if err != nil {
 		return State{}, err
 	}
-	if created.ID == "" {
-		return State{}, errors.New("the ML node gave the video no id")
+	if err := SameRequest(request, made.Request); err != nil {
+		return State{}, err
 	}
-	stored.Endpoint, stored.VideoID = endpoint, created.ID
+	stored.Endpoint, stored.Committed = endpoint, &made
 	if err := r.library.save(key, *stored); err != nil {
-		r.removeFromNode(ctx, key, stored)
 		return State{}, err
 	}
-	return r.collect(ctx, key, stored)
+	return r.download(ctx, key, stored)
 }
 
-// RemoveExpired deletes everything older than the retention, and asks the ML nodes to delete the videos of interrupted jobs. All those calls share nodeDeleteTimeout.
-func (r *Runner) RemoveExpired(ctx context.Context, now time.Time) error {
-	interrupted, err := r.library.removeExpired(now)
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), nodeDeleteTimeout)
-	defer cancel()
-	for _, left := range interrupted {
-		if err := (node{r.client, left.Endpoint}).remove(ctx, left.VideoID); err != nil {
-			logging.Warn("an expired video was left on the ML node", "video_id", left.VideoID, "error", err)
-		}
-	}
-	return err
-}
-
-// keepWatched touches the job until stop is called: waiting for a free node or a slow download may outlast watcherTimeout.
+// keepWatched touches the job until stop is called: waiting for a free node, the generation or a slow download may outlast watcherTimeout.
 func (r *Runner) keepWatched(key videoKey) (stop func()) {
 	stopping, stopped := make(chan struct{}), make(chan struct{})
 	go func() {
@@ -287,62 +292,18 @@ func (r *Runner) keepWatched(key videoKey) (stop func()) {
 	}
 }
 
-// collect waits for the ML node, keeps the file and leaves nothing on the node.
-func (r *Runner) collect(ctx context.Context, key videoKey, stored *job) (State, error) {
-	defer r.removeFromNode(ctx, key, stored)
-	if err := r.wait(ctx, key, stored); err != nil {
-		return State{}, err
-	}
-	return r.download(ctx, key, stored)
-}
-
-func (r *Runner) removeFromNode(ctx context.Context, key videoKey, stored *job) {
-	if err := (node{r.client, stored.Endpoint}).remove(context.WithoutCancel(ctx), stored.VideoID); err != nil {
-		logging.Warn("a video was left on the ML node", "escrow_id", key.escrowID, "nonce", key.nonce, "error", err)
-	}
-}
-
-func (r *Runner) wait(ctx context.Context, key videoKey, stored *job) error {
-	source := node{r.client, stored.Endpoint}
-	for missedPolls := 0; ; {
-		reported, err := source.status(ctx, stored.VideoID)
-		switch {
-		case errors.Is(err, errVideoGone):
-			return err
-		case err != nil:
-			missedPolls++
-			if missedPolls >= maxMissedPolls {
-				return err
-			}
-		case reported.Status == StatusCompleted:
-			return nil
-		case reported.Status == StatusFailed:
-			return reported.failure()
-		default:
-			missedPolls = 0
-			stored.State = reported.state()
-			if err := r.library.save(key, *stored); err != nil {
-				return err
-			}
-		}
-		if err := pauseBeforeNextTry(ctx); err != nil {
-			return err
-		}
-	}
-}
-
-// download keeps the file. A broken transfer is tried again like a missed poll, because the video itself is finished.
+// download keeps the file. A broken transfer is tried again, because the video itself is finished.
 func (r *Runner) download(ctx context.Context, key videoKey, stored *job) (State, error) {
 	source := node{r.client, stored.Endpoint}
 	for attempt := 1; ; attempt++ {
 		digest := sha256.New()
 		size, err := r.library.replace(r.library.path(key, fileSuffix), func(file io.Writer) (int64, error) {
-			return source.download(ctx, stored.VideoID, io.MultiWriter(file, digest))
+			return source.download(ctx, stored.Committed.Commitment.ID, io.MultiWriter(file, digest))
 		})
 		if err == nil {
 			return State{Status: StatusCompleted, Progress: doneProgress, Bytes: size, SHA256: hex.EncodeToString(digest.Sum(nil))}, nil
 		}
-		if finalDownloadError(err) != nil || attempt >= maxMissedPolls {
+		if finalDownloadError(err) != nil || attempt >= maxDownloadTries {
 			return State{}, err
 		}
 		logging.Debug("a video's download broke off", "escrow_id", key.escrowID, "nonce", key.nonce, "attempt", attempt, "error", err)
@@ -366,25 +327,9 @@ func pauseBeforeNextTry(ctx context.Context) error {
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
-	case <-time.After(pollInterval):
+	case <-time.After(downloadPause):
 		return nil
 	}
-}
-
-func (j nodeJob) state() State {
-	state := State{Status: StatusInProgress, Progress: min(max(j.Progress, 0), doneProgress)}
-	if j.Status == StatusQueued {
-		state.Status = StatusQueued
-	}
-	return state
-}
-
-func (j nodeJob) failure() error {
-	message := ""
-	if j.Error != nil {
-		message = j.Error.Message
-	}
-	return nodeFailure(j.httpStatus, message)
 }
 
 // nodeFailure keeps the blame straight. The owner needs the node's words to correct a refused request; those about its own failure may quote the prompt, so the log gets only their length.
@@ -414,12 +359,12 @@ func describeFailure(ctx context.Context, err error) *Failure {
 	}
 }
 
-func videoAnswer(key videoKey, request Request, state State) (Answer, error) {
+func videoAnswer(key videoKey, request Request, state State, made *committed) (Answer, error) {
 	tokens := request.Tokens()
 	return encodeAnswer(tokens, response{
 		ID: key.name(), Object: responseObject, Model: request.Model, Status: state.Status,
 		Size: fmt.Sprintf("%dx%d", request.Width, request.Height), Seconds: request.Seconds, FPS: request.FPS,
-		Bytes: state.Bytes, SHA256: state.SHA256,
+		Bytes: state.Bytes, SHA256: state.SHA256, Request: made.Request, Commitment: &made.Commitment,
 		Usage: &usage{CompletionTokens: tokens, TotalTokens: tokens},
 	})
 }

@@ -119,7 +119,7 @@ Tests: TestAValidatorChecksOnlyWhatAVideoClaims, TestAHostOfAVideoModelChecksCla
 
 The user orders the largest video with the most steps, and the ML node cannot make it before the escrow's execution timeout. The node works on it for up to 31 minutes at the default timeout, and the user pays nothing.
 
-That is accepted, because a video that was not made claims nothing. The loss is bounded: a request has limits on size, length and steps, one process generates at most `DEVSHARD_MAX_RUNNING_VIDEOS` videos at once, 2 by default, and refuses the next one, and a minute before the timeout the host gives up and deletes the job, which stops the node's work. [Video generation](./video-generation.md#when-a-video-is-not-made).
+That is accepted, because a video that was not made claims nothing. The loss is bounded: a request has limits on size, length and steps, one process generates at most `DEVSHARD_MAX_RUNNING_VIDEOS` videos at once, 2 by default, and refuses the next one, and a minute before the timeout the host gives up. The ML node cannot be told to stop, so its GPU works on until that one video is done. [Video generation](./video-generation.md#when-a-video-is-not-made).
 
 Test: TestAVideoThatCannotBeMadeCostsNothing.
 

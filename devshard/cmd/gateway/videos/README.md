@@ -24,7 +24,7 @@ The routes are in [`api/videos.go`](../api/videos.go), the records in [`store/vi
 | `size` | `<width>x<height>`, each side 16 to 4096 | `1280x720` |
 | `seconds` | 1 to 120, a number or the same number as text, which is how OpenAI's clients send it | 4 |
 | `fps` | 1 to 120 | 24 |
-| `num_inference_steps` | 1 to 100 | the model's |
+| `num_inference_steps` | 3 to 100 | the model's |
 | `guidance_scale` | 0 to 20 | the model's |
 | `seed` | an integer from −9007199254740991 to 9007199254740991 (2^53 − 1), because a larger one loses digits in the canonical prompt | the model's |
 
@@ -45,7 +45,7 @@ These are the host's own bounds. A model takes less than that: when its node ref
 | no valid receipt until the refusal is due | `failed`, `host_unavailable`, once the refusal vote gave the escrow its money back |
 | the refusal vote does not pass | followed as below: the host may be out of the gateway's reach alone |
 | the host refuses or cannot make it | `failed` with the reason, at no cost |
-| the host restarts midway | the nonce is sent again and the host resumes the video |
+| the host restarts midway | the nonce is sent again: the host hands over the video if its ML node had finished it, and fails it at no cost otherwise |
 | the host goes silent | polled until the nonce's execution deadline, then `failed`, `host_unavailable`; the sweep of overdue nonces votes on it as on any other |
 | the host says the video is made, and its finish cannot be fetched by the deadline | what the host said last holds: `completed`, with the file |
 

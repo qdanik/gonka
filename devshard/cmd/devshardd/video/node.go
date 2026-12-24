@@ -8,20 +8,17 @@ import (
 	"fmt"
 	"io"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
-	"time"
 )
 
 const (
-	videosPath = "/v1/videos"
+	committedPath = "/v1/videos/committed"
 
-	nodeCallTimeout   = time.Minute
-	nodeDeleteTimeout = 10 * time.Second
-	maxNodeAnswerSize = 1 << 20
-	maxVideoSize      = 512 << 20
-	maxMessageLength  = 500
+	maxVideoSize     = 512 << 20
+	maxMessageLength = 500
 )
 
 var (
@@ -30,23 +27,25 @@ var (
 	errVideoEmpty    = errors.New("the ML node returned an empty video")
 )
 
-// node is the ML node's video API: create a job, poll it, download the file, delete the job.
+// node is the ML node's video API: one call that makes a video and lasts until it is done, and one that downloads the file.
 type node struct {
 	client   *http.Client
 	endpoint string
 }
 
-type nodeJob struct {
-	ID       string `json:"id"`
-	Status   Status `json:"status"`
-	Progress int    `json:"progress"`
-	Error    *struct {
-		Message string `json:"message"`
-	} `json:"error"`
-	httpStatus int
+// Commitment names a finished video on the ML node that made it. Root is a hash over every step of the generation, the request and the file.
+type Commitment struct {
+	ID   string `json:"id"`
+	Root string `json:"root"`
 }
 
-// create returns the raw response, so the caller's node rotation can judge its status.
+// committed is the ML node's answer to a finished video. Request stays the node's own JSON: a check compares it by value, and 24.0 is not 24 there.
+type committed struct {
+	Request    json.RawMessage `json:"request"`
+	Commitment Commitment      `json:"commitment"`
+}
+
+// create returns the raw response, so the caller can tell whether the node began the video.
 func (n node) create(ctx context.Context, request Request) (*http.Response, error) {
 	var body bytes.Buffer
 	form := multipart.NewWriter(&body)
@@ -58,7 +57,7 @@ func (n node) create(ctx context.Context, request Request) (*http.Response, erro
 	if err := form.Close(); err != nil {
 		return nil, fmt.Errorf("encode video request: %w", err)
 	}
-	return n.call(ctx, http.MethodPost, videosPath, form.FormDataContentType(), &body)
+	return n.call(ctx, http.MethodPost, committedPath, form.FormDataContentType(), &body)
 }
 
 func (r Request) formFields() [][2]string {
@@ -85,28 +84,8 @@ func (r Request) formFields() [][2]string {
 	return fields
 }
 
-// status reads a failed job from an error answer too: vLLM-Omni sends it with the failure's own 4xx or 5xx status.
-func (n node) status(ctx context.Context, videoID string) (nodeJob, error) {
-	ctx, cancel := context.WithTimeout(ctx, nodeCallTimeout)
-	defer cancel()
-	response, err := n.call(ctx, http.MethodGet, videoPath(videoID), "", nil)
-	if err != nil {
-		return nodeJob{}, fmt.Errorf("ask for the video's status: %w", err)
-	}
-	defer func() { _ = response.Body.Close() }()
-	if response.StatusCode == http.StatusNotFound {
-		return nodeJob{}, errVideoGone
-	}
-	job, err := readNodeJob(response.Body)
-	if response.StatusCode != http.StatusOK && (err != nil || job.Status != StatusFailed) {
-		return nodeJob{}, fmt.Errorf("ask for the video's status: the ML node answered %d", response.StatusCode)
-	}
-	job.httpStatus = response.StatusCode
-	return job, err
-}
-
 func (n node) download(ctx context.Context, videoID string, destination io.Writer) (int64, error) {
-	response, err := n.call(ctx, http.MethodGet, videoPath(videoID)+contentSuffix, "", nil)
+	response, err := n.call(ctx, http.MethodGet, committedPath+"/"+url.PathEscape(videoID)+contentSuffix, "", nil)
 	if err != nil {
 		return 0, fmt.Errorf("download the video: %w", err)
 	}
@@ -129,17 +108,6 @@ func (n node) download(ctx context.Context, videoID string, destination io.Write
 	return size, nil
 }
 
-// remove has a shorter limit than the other calls: it runs in the minute the host keeps to sign the finish.
-func (n node) remove(ctx context.Context, videoID string) error {
-	ctx, cancel := context.WithTimeout(ctx, nodeDeleteTimeout)
-	defer cancel()
-	response, err := n.call(ctx, http.MethodDelete, videoPath(videoID), "", nil)
-	if err != nil {
-		return fmt.Errorf("delete the video from the ML node: %w", err)
-	}
-	return response.Body.Close()
-}
-
 func (n node) call(ctx context.Context, method, path, contentType string, body io.Reader) (*http.Response, error) {
 	request, err := http.NewRequestWithContext(ctx, method, n.endpoint+path, body)
 	if err != nil {
@@ -151,21 +119,29 @@ func (n node) call(ctx context.Context, method, path, contentType string, body i
 	return n.client.Do(request)
 }
 
-func videoPath(videoID string) string {
-	return videosPath + "/" + url.PathEscape(videoID)
+// tookNoVideo reports a node that cannot have begun the video: it was not reached, or it answered 503, which comes before the generation.
+func tookNoVideo(answered *http.Response, err error) bool {
+	if err != nil {
+		var network *net.OpError
+		return errors.As(err, &network) && network.Op == "dial"
+	}
+	return answered.StatusCode == http.StatusServiceUnavailable
 }
 
-func readNodeJob(body io.Reader) (nodeJob, error) {
-	var job nodeJob
-	if err := json.NewDecoder(io.LimitReader(body, maxNodeAnswerSize)).Decode(&job); err != nil {
-		return nodeJob{}, fmt.Errorf("read the ML node's video job: %w", err)
+func readCommitted(body io.Reader) (committed, error) {
+	var made committed
+	if err := json.NewDecoder(io.LimitReader(body, maxRecordSize)).Decode(&made); err != nil {
+		return committed{}, fmt.Errorf("read the ML node's commitment: %w", err)
 	}
-	return job, nil
+	if made.Commitment.ID == "" || made.Commitment.Root == "" {
+		return committed{}, errors.New("the ML node committed to no video")
+	}
+	return made, nil
 }
 
 // readNodeMessage takes the message out of an error answer; FastAPI and OpenAI-style bodies both occur.
 func readNodeMessage(body io.Reader) string {
-	raw, err := io.ReadAll(io.LimitReader(body, maxNodeAnswerSize))
+	raw, err := io.ReadAll(io.LimitReader(body, maxRecordSize))
 	if err != nil {
 		return ""
 	}

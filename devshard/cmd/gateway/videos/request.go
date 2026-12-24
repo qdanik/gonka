@@ -20,6 +20,7 @@ const (
 	maxSide           = 4096
 	maxSeconds        = 120
 	maxFPS            = 120
+	minInferenceSteps = 3
 	maxInferenceSteps = 100
 	maxGuidanceScale  = 20
 	maxSeed           = 1<<53 - 1
@@ -140,8 +141,8 @@ func (r Request) validate() error {
 			return fmt.Errorf("%s must be between %d and %d, got %d", field.name, field.lowest, field.highest, field.value)
 		}
 	}
-	if steps := r.NumInferenceSteps; steps != nil && (*steps < 1 || *steps > maxInferenceSteps) {
-		return fmt.Errorf("num_inference_steps must be between 1 and %d, got %d", maxInferenceSteps, *steps)
+	if steps := r.NumInferenceSteps; steps != nil && (*steps < minInferenceSteps || *steps > maxInferenceSteps) {
+		return fmt.Errorf("num_inference_steps must be between %d and %d, got %d", minInferenceSteps, maxInferenceSteps, *steps)
 	}
 	if scale := r.GuidanceScale; scale != nil && (*scale < 0 || *scale > maxGuidanceScale) {
 		return fmt.Errorf("guidance_scale must be between 0 and %d, got %g", maxGuidanceScale, *scale)

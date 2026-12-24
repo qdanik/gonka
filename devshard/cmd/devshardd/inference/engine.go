@@ -119,7 +119,7 @@ func (e *Engine) Execute(ctx context.Context, req devshard.ExecuteRequest) (*dev
 	}
 	req.Prompt = canonicalPrompt
 	if e.videos != nil && video.IsRequest(req.Prompt) {
-		// A client polls for its video, so a nonce sent again resumes one that a restart interrupted.
+		// A client polls for its video, so a nonce sent again settles one that a restart interrupted.
 		readFirst := req
 		if req.Recovery == devshard.RecoveryStoredOnly {
 			readFirst.Recovery = devshard.RecoveryStoredFirst

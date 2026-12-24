@@ -301,8 +301,7 @@ func buildHostManager(
 	if err != nil {
 		return nil, err
 	}
-	videoRunner := video.NewRunner(videos, inference.NewNoRedirectClient(noClientTimeout))
-	eng.UseVideos(videoRunner)
+	eng.UseVideos(video.NewRunner(videos, inference.NewNoRedirectClient(noClientTimeout)))
 
 	instanceAddr := chainRuntime.identity.GetSignerAddress()
 	leaseOwner, err := newLeaseOwner(instanceAddr)
@@ -408,7 +407,7 @@ func buildHostManager(
 				logCleanupError("payload epoch cleanup failed", err)
 			}
 		}
-		if err := videoRunner.RemoveExpired(ctx, time.Now()); err != nil {
+		if err := videos.RemoveExpired(time.Now()); err != nil {
 			logCleanupError("video cleanup failed", err)
 		}
 	}
