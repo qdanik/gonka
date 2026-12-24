@@ -111,29 +111,28 @@ func (e *liveEscrow) answer(t *testing.T) uint64 {
 }
 
 // Test flow:
-//  1. Serve a client an answer from a real host in a group of five, while every other host's replay says it is invalid.
-//  2. Let the client send it to a check, and pass one interval for the call and one for the result.
-//  3. Expect the client to read an opened vote with one vote against, or its end if the votes came in the same pass.
+//  1. Finish an answer of a real host in a group of five, while every other host's replay says it is invalid.
+//  2. Let the operator send it to a check, and pass one interval for the call and one for the result.
+//  3. Expect the operator to read an opened vote with one vote against, or its end if the votes came in the same pass.
 //  4. Pass two more intervals and expect "invalidated" and the cost back in the escrow.
-func TestAClientCallOpensAVote(t *testing.T) {
+func TestAnOperatorsCallOpensAVote(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		escrow := newLiveEscrow(t, &stub.ValidationEngine{Valid: false}, 1, 1, 1, 1, 1)
 		live := newHarnessWithChecks(t, escrow.service)
-		nonce := escrow.answer(t)
+		target := checkPath(escrow.answer(t))
 		require.NoError(t, escrow.session.DrainUnpinnedPending(t.Context()))
-		serveChat(t, live, nonce)
 		paid := escrow.handle.SnapshotStateNoInferences().Balance
 
-		expectReply(t, live, http.MethodPost, "/v1/requests/request-1/check", clientKey, http.StatusAccepted, "")
+		expectReply(t, live, http.MethodPost, target, adminKey, http.StatusAccepted, "")
 		time.Sleep(61 * time.Second)
 		synctest.Wait()
-		verdict := readVerdict(t, live, "/v1/requests/request-1/check", clientKey)
+		verdict := readVerdict(t, live, target)
 		require.Equal(t, store.CheckVoteOpen, verdict.State)
 		require.EqualValues(t, 1, verdict.VotesInvalid)
 
 		time.Sleep(time.Minute)
 		synctest.Wait()
-		verdict = readVerdict(t, live, "/v1/requests/request-1/check", clientKey)
+		verdict = readVerdict(t, live, target)
 		require.Equal(t, store.CheckInvalidated, verdict.State)
 		require.Greater(t, verdict.VotesInvalid, verdict.VoteThreshold)
 		require.Greater(t, escrow.handle.SnapshotStateNoInferences().Balance, paid)
@@ -147,10 +146,10 @@ func (unjudgingReplay) Validate(context.Context, devshard.ValidateRequest) (*dev
 }
 
 // Test flow:
-//  1. Finish a client's video in a group of five real hosts that find it right, find it wrong without a vote as in this version, or find it wrong with a vote.
-//  2. Let the client send it to a check by the video's id and run enough steps for every host to be asked.
+//  1. Finish a video in a group of five real hosts that find it right, find it wrong without a vote as in this version, or find it wrong with a vote.
+//  2. Let the operator send it to a check and run enough steps for every host to be asked.
 //  3. Expect "valid", "no host could check" without a single vote, and "invalidated".
-func TestAClientChecksItsVideoToTheEnd(t *testing.T) {
+func TestAnOperatorChecksAVideoToTheEnd(t *testing.T) {
 	for name, test := range map[string]struct {
 		replay devshard.ValidationEngine
 		want   store.CheckState
@@ -163,16 +162,14 @@ func TestAClientChecksItsVideoToTheEnd(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				escrow := newLiveEscrow(t, test.replay, 1, 1, 1, 1, 1)
 				live := newHarnessWithChecks(t, escrow.service)
-				video := aVideo("video-1", idOfAPIKey(clientKey), store.VideoCompleted)
-				video.EscrowID, video.Nonce = pathEscrow, escrow.answer(t)
-				live.videos.records[video.ID] = video
+				target := checkPath(escrow.answer(t))
 				require.NoError(t, escrow.session.DrainUnpinnedPending(t.Context()))
 
-				expectReply(t, live, http.MethodPost, "/v1/videos/video-1/check", clientKey, http.StatusAccepted, "")
+				expectReply(t, live, http.MethodPost, target, adminKey, http.StatusAccepted, "")
 				time.Sleep(5 * time.Minute)
 				synctest.Wait()
 
-				verdict := readVerdict(t, live, "/v1/videos/video-1/check", clientKey)
+				verdict := readVerdict(t, live, target)
 				require.Equal(t, test.want, verdict.State)
 				if test.want == store.CheckNoHostCouldCheck {
 					require.Zero(t, verdict.VotesValid+verdict.VotesInvalid)
@@ -182,11 +179,15 @@ func TestAClientChecksItsVideoToTheEnd(t *testing.T) {
 	}
 }
 
-func readVerdict(t *testing.T, live *harness, target, key string) operatorCheckResponse {
+func checkPath(nonce uint64) string {
+	return fmt.Sprintf("/v1/admin/devshards/%s/checks/%d", pathEscrow, nonce)
+}
+
+func readVerdict(t *testing.T, live *harness, target string) requestedCheckResponse {
 	t.Helper()
-	reply := live.request(t, http.MethodGet, target, "", bearer(key))
+	reply := live.request(t, http.MethodGet, target, "", bearer(adminKey))
 	require.Equal(t, http.StatusOK, reply.Code, reply.Body)
-	var verdict operatorCheckResponse
+	var verdict requestedCheckResponse
 	require.NoError(t, json.Unmarshal(reply.Body.Bytes(), &verdict))
 	return verdict
 }
@@ -220,13 +221,13 @@ func TestTheOrderOfAskingUsesTheWholeAllowance(t *testing.T) {
 				}
 				require.NoError(t, escrow.session.DrainUnpinnedPending(t.Context()))
 				for _, nonce := range answers {
-					expectReply(t, live, http.MethodPost, fmt.Sprintf("/v1/admin/devshards/7/checks/%d", nonce), adminKey, http.StatusAccepted, "")
+					expectReply(t, live, http.MethodPost, checkPath(nonce), adminKey, http.StatusAccepted, "")
 				}
 				time.Sleep(3 * time.Minute)
 				synctest.Wait()
 				states, checkers := map[store.CheckState]int{}, map[string]bool{}
 				for _, nonce := range answers {
-					verdict := readVerdict(t, live, fmt.Sprintf("/v1/admin/devshards/7/checks/%d", nonce), adminKey)
+					verdict := readVerdict(t, live, checkPath(nonce))
 					states[verdict.State]++
 					for address, answer := range verdict.HostAnswers {
 						if answer == "taken" {

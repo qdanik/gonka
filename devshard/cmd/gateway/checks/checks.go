@@ -39,13 +39,12 @@ type Store interface {
 	SaveRequestedCheck(ctx context.Context, check store.RequestedCheck, knownRequests int64) (bool, error)
 	FindRequestedCheck(ctx context.Context, escrowID string, nonce uint64) (store.RequestedCheck, bool, error)
 	UnsettledRequestedChecks(ctx context.Context) ([]store.RequestedCheck, error)
-	ClientCheckUse(ctx context.Context, clientKeyID, escrowID, executor string) (requested, served int64, err error)
 	DeleteRequestedChecksBefore(ctx context.Context, cutoff time.Time) error
 }
 
 // Recorder counts finished checks; *metrics.RequestedCheckRecorder satisfies it.
 type Recorder interface {
-	CheckFinished(state store.CheckState, askedBy string)
+	CheckFinished(state store.CheckState)
 	CheckInvalid(executor string)
 }
 
@@ -73,36 +72,29 @@ type Service struct {
 
 func New(deps Deps) *Service { return &Service{deps: deps} }
 
-// Order names one answer and the client that wants it checked, or no client when the operator does.
-type Order struct {
-	EscrowID    string
-	Nonce       uint64
-	ClientKeyID string
-}
-
 func (s *Service) Find(ctx context.Context, escrowID string, nonce uint64) (store.RequestedCheck, bool, error) {
 	return s.deps.Store.FindRequestedCheck(ctx, escrowID, nonce)
 }
 
 // Request opens a check, or opens it again after a result that another host may still overturn. A check that is running or final is returned as it is, and so is one that no host can take any more. A first request that late gets a closed row and counts nothing.
-func (s *Service) Request(ctx context.Context, order Order) (store.RequestedCheck, error) {
+func (s *Service) Request(ctx context.Context, escrowID string, nonce uint64) (store.RequestedCheck, error) {
 	s.requesting.Lock()
 	defer s.requesting.Unlock()
-	check, known, err := s.Find(ctx, order.EscrowID, order.Nonce)
+	check, known, err := s.Find(ctx, escrowID, nonce)
 	if err != nil {
 		return store.RequestedCheck{}, err
 	}
 	if known && (check.Final || !finished(check.State)) {
 		return check, nil
 	}
-	session, release, held := s.deps.Escrows.HoldSession(order.EscrowID)
+	session, release, held := s.deps.Escrows.HoldSession(escrowID)
 	if !held {
-		return store.RequestedCheck{}, fmt.Errorf("%w: %s", ErrUnknownEscrow, order.EscrowID)
+		return store.RequestedCheck{}, fmt.Errorf("%w: %s", ErrUnknownEscrow, escrowID)
 	}
 	defer release()
-	record, sealed, found := findRecord(session, order.Nonce)
+	record, sealed, found := findRecord(session, nonce)
 	if !found {
-		return store.RequestedCheck{}, fmt.Errorf("%w: escrow %s nonce %d", ErrUnknownAnswer, order.EscrowID, order.Nonce)
+		return store.RequestedCheck{}, fmt.Errorf("%w: escrow %s nonce %d", ErrUnknownAnswer, escrowID, nonce)
 	}
 	escrow := session.SnapshotStateNoInferences()
 	now := s.deps.Now()
@@ -114,26 +106,22 @@ func (s *Service) Request(ctx context.Context, order Order) (store.RequestedChec
 	previousRequests := check.Requests
 	if !known {
 		check = store.RequestedCheck{
-			EscrowID: order.EscrowID, Nonce: order.Nonce, HostAnswers: map[string]string{},
+			EscrowID: escrowID, Nonce: nonce, HostAnswers: map[string]string{},
 			Executor: participantOf(session, escrow.Group, record.ExecutorSlot),
 		}
-	}
-	check.AskedBy = askedByOperator
-	if order.ClientKeyID != operatorKeyID {
-		check.AskedBy, check.ClientKeyID = askedByClient, order.ClientKeyID
 	}
 	check.RequestedAt, check.UpdatedAt, check.Deadline = now, now, deadline
 	if tooLate {
 		s.closeLateRequest(session, &check)
-	} else if err := s.openRound(ctx, order, &check, escrow.Group, record); err != nil {
-		return store.RequestedCheck{}, err
+	} else {
+		openRound(&check, escrow.Group, record)
 	}
 	saved, err := s.deps.Store.SaveRequestedCheck(ctx, check, previousRequests)
 	if err != nil {
 		return store.RequestedCheck{}, err
 	}
 	if !saved {
-		check, _, err = s.Find(ctx, order.EscrowID, order.Nonce)
+		check, _, err = s.Find(ctx, escrowID, nonce)
 	}
 	return check, err
 }
@@ -144,30 +132,6 @@ func (s *Service) closeLateRequest(session Session, check *store.RequestedCheck)
 	if check.State == store.CheckWaiting {
 		closeUndecided(check, store.CheckNoteTooLate)
 	}
-}
-
-func (s *Service) openRound(ctx context.Context, order Order, check *store.RequestedCheck, group []types.SlotAssignment, record types.InferenceRecord) error {
-	if order.ClientKeyID != operatorKeyID {
-		if err := s.withinClientBudget(ctx, order, check.Executor); err != nil {
-			return err
-		}
-		check.ClientRequests++
-	}
-	forgetForNextRound(check, group, record)
-	check.State, check.Reason = store.CheckWaiting, store.CheckNoteNone
-	check.Requests++
-	return nil
-}
-
-func (s *Service) withinClientBudget(ctx context.Context, order Order, executor string) error {
-	requested, served, err := s.deps.Store.ClientCheckUse(ctx, order.ClientKeyID, order.EscrowID, executor)
-	if err != nil {
-		return err
-	}
-	if requested >= clientStartingChecks+served/answersPerCheck {
-		return ErrClientBudgetSpent
-	}
-	return nil
 }
 
 // Start runs a step every stepInterval until ctx ends or Stop is called.
@@ -304,7 +268,7 @@ func (s *Service) save(ctx context.Context, before, after store.RequestedCheck) 
 		return
 	}
 	if after.State != before.State && finished(after.State) {
-		s.deps.Recorder.CheckFinished(after.State, after.AskedBy)
+		s.deps.Recorder.CheckFinished(after.State)
 		s.deps.Narrator.RequestedCheckFinished(after)
 	}
 	if foundInvalid(before, after) {

@@ -107,7 +107,7 @@ In `race`, the second `X-Devshard-ID` write is the authoritative one for a reply
 
 ## Requested checks
 
-`requested_checks.go` has the client's and the operator's call; both end in the same `checks.Service`. The routes are registered only when the service exists, so with the switch off the paths are as unknown as any other. A client names its request id, and the stored request row turns it into the escrow and the nonce of the attempt that was served: a losing attempt has no id a client could name. `api_key_id` in that row is the owner. A video has no such row, so `/v1/videos/{id}/check` reads the video's own record, whose `caller` is the owner; the admin key checks another client's video through the operator's call. Everything the caller may not check gets one reply, `no such answer`, so the status does not tell whether another client's request exists. The routes are described in [`docs/operations.md`](../docs/operations.md), "Requested checks".
+`requested_checks.go` has the operator's call, which names an answer or a video by escrow and nonce. The route is registered only when `checks.Service` exists, so with the switch off the path is as unknown as any other. It is described in [`docs/operations.md`](../docs/operations.md), "Requested checks".
 
 ## The request row carries two kinds of token count
 

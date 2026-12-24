@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"strconv"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -20,7 +19,6 @@ const (
 	testEscrow   = "7"
 	testNonce    = uint64(40)
 	testExecutor = "A"
-	testClient   = "client-key-id"
 )
 
 var (
@@ -139,7 +137,7 @@ type rig struct {
 	store    *store.Store
 	now      time.Time
 	gone     bool
-	finished []string
+	finished []store.CheckState
 	invalid  []string
 	lines    []store.RequestedCheck
 }
@@ -147,8 +145,8 @@ type rig struct {
 func (r *rig) HoldSession(escrowID string) (Session, func(), bool) {
 	return r.session, func() {}, !r.gone && escrowID == testEscrow
 }
-func (r *rig) CheckFinished(state store.CheckState, askedBy string) {
-	r.finished = append(r.finished, string(state)+" "+askedBy)
+func (r *rig) CheckFinished(state store.CheckState) {
+	r.finished = append(r.finished, state)
 }
 func (r *rig) CheckInvalid(executor string)                      { r.invalid = append(r.invalid, executor) }
 func (r *rig) RequestedCheckFinished(check store.RequestedCheck) { r.lines = append(r.lines, check) }
@@ -177,9 +175,9 @@ func newRig(t *testing.T, addresses ...string) *rig {
 	return r
 }
 
-func (r *rig) request(clientKeyID string) store.RequestedCheck {
+func (r *rig) request() store.RequestedCheck {
 	r.t.Helper()
-	check, err := r.Request(r.t.Context(), Order{EscrowID: testEscrow, Nonce: testNonce, ClientKeyID: clientKeyID})
+	check, err := r.Request(r.t.Context(), testEscrow, testNonce)
 	if err != nil {
 		r.t.Fatalf("Request() = %v, want nil", err)
 	}
@@ -190,21 +188,6 @@ func (r *rig) stepTimes(count int) {
 	for range count {
 		r.now = r.now.Add(stepInterval)
 		r.step(r.t.Context())
-	}
-}
-
-func (r *rig) recordServed(index int) {
-	r.t.Helper()
-	ledger, err := r.store.NewLedger(store.Retention{MaxAge: 24 * time.Hour, MaxRows: 100}, func() time.Time { return r.now })
-	if err != nil {
-		r.t.Fatalf("NewLedger() = %v, want nil", err)
-	}
-	ledger.Record(store.RequestRecord{
-		RequestID: strconv.Itoa(index), EscrowID: testEscrow, APIKeyID: testClient, Outcome: store.RequestSettled,
-		WinnerNonce: uint64(index + 1), WinnerParticipant: "participant-" + testExecutor, CompletedAt: r.now,
-	})
-	if err := ledger.Close(); err != nil {
-		r.t.Fatalf("Ledger.Close() = %v, want nil", err)
 	}
 }
 
@@ -247,7 +230,7 @@ func TestTheNextHostIsAsked(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			r := newRig(t, "A", "B", "C")
 			r.session.replies["B"] = test.first
-			r.request(operatorKeyID)
+			r.request()
 			r.stepTimes(2)
 			r.expectAsked(test.want...)
 			r.expectState(store.CheckWaiting, store.CheckNoteNone)
@@ -264,7 +247,7 @@ func TestAnAnswerNoHostCanJudge(t *testing.T) {
 	for _, address := range []string{"B", "C"} {
 		r.session.replies[address] = []reply{{answer: host.CheckAnswerTaken}, {answer: host.CheckAnswerCannotCheck}}
 	}
-	r.request(operatorKeyID)
+	r.request()
 	r.stepTimes(4)
 	r.expectAsked("B", "B", "C", "C")
 	r.expectState(store.CheckNoHostCouldCheck, store.CheckNoteNone)
@@ -280,14 +263,14 @@ func TestNoHostCouldCheck(t *testing.T) {
 	for _, address := range []string{"B", "C", "D"} {
 		r.session.replies[address] = []reply{{answer: host.CheckAnswerQuota}}
 	}
-	r.request(operatorKeyID)
+	r.request()
 	r.stepTimes(1)
 	r.expectAsked("B", "C", "D")
 	r.expectState(store.CheckNoHostCouldCheck, store.CheckNoteNone)
-	if !slices.Equal(r.finished, []string{"no_host_could_check operator"}) || len(r.lines) != 1 {
+	if !slices.Equal(r.finished, []store.CheckState{store.CheckNoHostCouldCheck}) || len(r.lines) != 1 {
 		t.Fatalf("recorded %v and %d journal lines, want one of each", r.finished, len(r.lines))
 	}
-	r.request(operatorKeyID)
+	r.request()
 	r.stepTimes(1)
 	r.expectAsked("B", "C", "D", "B", "C", "D")
 }
@@ -300,7 +283,7 @@ func TestATakenCheckIsRepeatedUntilAVerdict(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t, "A", "B", "C")
 		r.session.replies["B"] = []reply{{answer: host.CheckAnswerTaken}, {answer: host.CheckAnswerAlreadyChecked}}
-		r.request(operatorKeyID)
+		r.request()
 		r.Start(t.Context())
 		time.Sleep(4*stepInterval + time.Second)
 		synctest.Wait()
@@ -321,14 +304,14 @@ func TestATakenCheckIsRepeatedUntilAVerdict(t *testing.T) {
 func TestTooLateEndsTheCheck(t *testing.T) {
 	r := newRig(t, "A", "B", "C")
 	r.session.replies["B"] = []reply{{answer: host.CheckAnswerTooLate}}
-	r.request(operatorKeyID)
+	r.request()
 	r.stepTimes(3)
 	r.expectAsked("B")
 	r.expectState(store.CheckNotChecked, store.CheckNoteTooLate)
 
 	taken := newRig(t, "A", "B", "C")
 	taken.session.replies["B"] = []reply{{answer: host.CheckAnswerTaken}, {answer: host.CheckAnswerTooLate}}
-	taken.request(operatorKeyID)
+	taken.request()
 	taken.stepTimes(3)
 	taken.expectAsked("B", "B")
 	taken.expectState(store.CheckNoResult, store.CheckNoteNone)
@@ -372,7 +355,7 @@ func TestVerdictStatesSurviveARestart(t *testing.T) {
 	for name, test := range cases {
 		t.Run(name, func(t *testing.T) {
 			r := newRig(t, "A", "B", "C")
-			r.request(operatorKeyID)
+			r.request()
 			r.stepTimes(1)
 			test.change(r.session)
 			r.stepTimes(2)
@@ -398,7 +381,7 @@ func TestVerdictStatesSurviveARestart(t *testing.T) {
 //  4. Let the drained escrow finalize later with the vote decided, and expect that verdict to replace it.
 func TestARestartGoesOnWithTheSameHost(t *testing.T) {
 	r := newRig(t, "A", "B", "C")
-	r.request(operatorKeyID)
+	r.request()
 	r.stepTimes(1)
 	r.restart()
 	r.stepTimes(1)
@@ -422,7 +405,7 @@ func TestARestartGoesOnWithTheSameHost(t *testing.T) {
 //  3. Expect the write refused and the final verdict still there.
 func TestAFinalVerdictIsNotOverwritten(t *testing.T) {
 	r := newRig(t, "A", "B", "C")
-	stale := r.request(operatorKeyID)
+	stale := r.request()
 	r.session.change(func(record *types.InferenceRecord) { record.Status = types.StatusInvalidated })
 	r.session.phase = types.PhaseSettlement
 	r.EscrowClosing(testEscrow, r.session)
@@ -439,7 +422,7 @@ func TestAHostThatNeverRepliesDoesNotHoldTheStep(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t, "A", "B", "C")
 		r.session.hangs, r.session.takesFor = "B", time.Hour
-		r.request(operatorKeyID)
+		r.request()
 		started := time.Now()
 		r.stepTimes(2)
 		if took := time.Since(started); took != 2*callTimeout {
@@ -457,13 +440,13 @@ func TestAHostThatNeverRepliesDoesNotHoldTheStep(t *testing.T) {
 //  2. Expect host C asked, and a late "valid" of B still recognised.
 func TestAHostThatTookTheCheckIsRememberedAfterNoResult(t *testing.T) {
 	r := newRig(t, "A", "B", "C")
-	r.request(operatorKeyID)
+	r.request()
 	r.stepTimes(1)
 	r.now = r.now.Add(2 * time.Hour)
 	r.stepTimes(1)
 	r.expectState(store.CheckNoResult, store.CheckNoteNone)
 	r.now = testStart
-	r.request(operatorKeyID)
+	r.request()
 	r.stepTimes(1)
 	r.expectAsked("B", "C")
 	r.session.validatedBy("B")
@@ -487,7 +470,7 @@ func TestAHostThatDeliversNoVerdictIsNotWaitedForAlone(t *testing.T) {
 			r := newRig(t, "A", "B", "C", "D")
 			r.session.change(func(record *types.InferenceRecord) { record.InputTokens, record.OutputTokens = kind.inputTokens, 40 })
 			r.session.replies["B"] = []reply{{answer: host.CheckAnswerTaken}, {answer: host.CheckAnswerAlreadyChecked}}
-			r.request(testClient)
+			r.request()
 			r.stepTimes(int(kind.wait / stepInterval))
 			if slices.Contains(r.session.asked, "C") {
 				t.Fatalf("asked hosts %v before the wait was over, want only B", r.session.asked)
@@ -516,7 +499,7 @@ func TestATakenCheckStaysOpenWhenNoOtherHostTakesIt(t *testing.T) {
 			open := func() *rig {
 				r := newRig(t, "A", "B", "C")
 				r.session.replies["C"] = []reply{{answer: refusal}}
-				r.request(testClient)
+				r.request()
 				r.stepTimes(int(verdictWait/stepInterval) + 2)
 				if !slices.Contains(r.session.asked, "C") {
 					t.Fatalf("asked hosts %v, want C among them", r.session.asked)
@@ -545,7 +528,7 @@ func TestAnAnswerConfirmedBeforeItsStartIsChecked(t *testing.T) {
 	r.session.change(func(record *types.InferenceRecord) {
 		record.StartedAt, record.ConfirmedAt = testStart.Unix(), testStart.Add(-2*time.Hour).Unix()
 	})
-	r.request(testClient)
+	r.request()
 	r.stepTimes(1)
 	r.expectAsked("B")
 	r.expectState(store.CheckWaiting, store.CheckNoteNone)
@@ -553,7 +536,7 @@ func TestAnAnswerConfirmedBeforeItsStartIsChecked(t *testing.T) {
 
 // Test flow:
 //  1. Send an answer to a check for the first time when no host can take it any more: past the deadline, sealed, and while the escrow finalizes.
-//  2. Expect "too late" at once, the same row stored, nothing counted for the client and no host asked.
+//  2. Expect "too late" at once, the same row stored, nothing counted and no host asked.
 //  3. Do the same with a sealed answer that a vote rejected and expect that verdict instead.
 func TestALateRequestCountsNothing(t *testing.T) {
 	tests := []struct {
@@ -574,14 +557,14 @@ func TestALateRequestCountsNothing(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			r := newRig(t, "A", "B", "C")
 			tt.change(r)
-			returned := r.request(testClient)
+			returned := r.request()
 			r.stepTimes(1)
 			stored := r.expectState(tt.state, tt.reason)
 			if returned.State != tt.state || returned.Reason != tt.reason {
 				t.Fatalf("Request() = %q with reason %q, want %q with %q", returned.State, returned.Reason, tt.state, tt.reason)
 			}
-			if stored.ClientRequests != 0 || stored.Requests != 0 {
-				t.Fatalf("the late request counts %d for the client and %d in all, want 0 and 0", stored.ClientRequests, stored.Requests)
+			if stored.Requests != 0 {
+				t.Fatalf("the late request counts %d, want 0", stored.Requests)
 			}
 			r.expectAsked()
 		})
@@ -590,18 +573,18 @@ func TestALateRequestCountsNothing(t *testing.T) {
 
 // Test flow:
 //  1. Let host B take the check and the deadline pass without a verdict.
-//  2. Request again as the client, run a step, and expect the same row, no second check counted and no further call.
+//  2. Request again, run a step, and expect the same row, no second check counted and no further call.
 func TestALateRepeatIsNotCounted(t *testing.T) {
 	r := newRig(t, "A", "B", "C")
-	r.request(testClient)
+	r.request()
 	r.stepTimes(1)
 	r.now = r.now.Add(2 * time.Hour)
 	r.stepTimes(1)
 	r.expectState(store.CheckNoResult, store.CheckNoteNone)
-	r.request(testClient)
+	r.request()
 	r.stepTimes(1)
-	if check := r.expectState(store.CheckNoResult, store.CheckNoteNone); check.ClientRequests != 1 || check.Requests != 1 {
-		t.Fatalf("the row counts %d requests of the client and %d in all, want 1 and 1", check.ClientRequests, check.Requests)
+	if check := r.expectState(store.CheckNoResult, store.CheckNoteNone); check.Requests != 1 {
+		t.Fatalf("the row counts %d requests, want 1", check.Requests)
 	}
 	r.expectAsked("B")
 }
@@ -612,12 +595,12 @@ func TestALateRepeatIsNotCounted(t *testing.T) {
 //  3. Let C's result open a vote and expect that the "valid" of B does not hide it.
 func TestASecondCheckAfterValidAsksAnotherHost(t *testing.T) {
 	r := newRig(t, "A", "B", "C")
-	r.request(operatorKeyID)
+	r.request()
 	r.stepTimes(1)
 	r.session.validatedBy("B")
 	r.stepTimes(1)
 	r.expectState(store.CheckValid, store.CheckNoteNone)
-	r.request(operatorKeyID)
+	r.request()
 	r.stepTimes(1)
 	r.expectAsked("B", "C")
 	r.expectState(store.CheckWaiting, store.CheckNoteNone)
@@ -632,46 +615,16 @@ func TestASecondCheckAfterValidAsksAnotherHost(t *testing.T) {
 //  2. Name an unknown nonce and an unknown escrow, and expect the two errors.
 func TestRequestOfARunningOrUnknownAnswer(t *testing.T) {
 	r := newRig(t, "A", "B", "C")
-	r.request(operatorKeyID)
-	if again := r.request(operatorKeyID); again.Requests != 1 {
+	r.request()
+	if again := r.request(); again.Requests != 1 {
 		t.Fatalf("the running check counts %d requests, want 1", again.Requests)
 	}
-	if _, err := r.Request(t.Context(), Order{EscrowID: testEscrow, Nonce: 41}); !errors.Is(err, ErrUnknownAnswer) {
+	if _, err := r.Request(t.Context(), testEscrow, 41); !errors.Is(err, ErrUnknownAnswer) {
 		t.Fatalf("Request(unknown nonce) = %v, want %v", err, ErrUnknownAnswer)
 	}
-	if _, err := r.Request(t.Context(), Order{EscrowID: "8", Nonce: testNonce}); !errors.Is(err, ErrUnknownEscrow) {
+	if _, err := r.Request(t.Context(), "8", testNonce); !errors.Is(err, ErrUnknownEscrow) {
 		t.Fatalf("Request(unknown escrow) = %v, want %v", err, ErrUnknownEscrow)
 	}
-}
-
-// Test flow:
-//  1. Let a client check one answer of an executor twice and see two hosts confirm it.
-//  2. Expect its third check of that executor refused, and an operator's still accepted.
-//  3. Record three more answers served to the client by that executor, then a fourth, and expect the budget to open at the fourth.
-func TestAClientHasABudgetPerExecutor(t *testing.T) {
-	r := newRig(t, "A", "B", "C", "D")
-	for _, checker := range []string{"B", "C"} {
-		r.request(testClient)
-		r.stepTimes(1)
-		r.session.validatedBy(checker)
-		r.stepTimes(1)
-		r.expectState(store.CheckValid, store.CheckNoteNone)
-	}
-	order := Order{EscrowID: testEscrow, Nonce: testNonce, ClientKeyID: testClient}
-	if _, err := r.Request(t.Context(), order); !errors.Is(err, ErrClientBudgetSpent) {
-		t.Fatalf("Request(over the budget) = %v, want %v", err, ErrClientBudgetSpent)
-	}
-	r.request(operatorKeyID)
-	r.stepTimes(1)
-	r.session.validatedBy("D")
-	r.stepTimes(1)
-	for served := range answersPerCheck {
-		if _, err := r.Request(t.Context(), order); !errors.Is(err, ErrClientBudgetSpent) {
-			t.Fatalf("Request(after %d answers) = %v, want %v", served, err, ErrClientBudgetSpent)
-		}
-		r.recordServed(served)
-	}
-	r.request(testClient)
 }
 
 // Test flow:
@@ -680,7 +633,7 @@ func TestAClientHasABudgetPerExecutor(t *testing.T) {
 //  3. Expect the final verdict without a step.
 func TestAClosingEscrowGetsALastLook(t *testing.T) {
 	r := newRig(t, "A", "B", "C")
-	r.request(operatorKeyID)
+	r.request()
 	r.stepTimes(1)
 	r.EscrowClosing(testEscrow, r.session)
 	r.expectState(store.CheckWaiting, store.CheckNoteNone)
@@ -699,7 +652,7 @@ func TestAClosingEscrowGetsALastLook(t *testing.T) {
 func TestOldChecksAreDeleted(t *testing.T) {
 	r := newRig(t, "A", "B", "C")
 	r.session.change(func(record *types.InferenceRecord) { record.Status = types.StatusTimedOut })
-	r.request(operatorKeyID)
+	r.request()
 	r.stepTimes(1)
 	r.now = r.now.Add(25 * time.Hour)
 	r.stepTimes(1)
@@ -716,7 +669,7 @@ func TestOldChecksAreDeleted(t *testing.T) {
 func TestAnUnreachableExecutorHoldsTheCheckBackForAWhile(t *testing.T) {
 	r := newRig(t, "A", "B", "C")
 	r.session.unreachable[testExecutor] = true
-	r.request(operatorKeyID)
+	r.request()
 	r.stepTimes(2)
 	r.expectAsked()
 	r.expectState(store.CheckWaiting, store.CheckNoteExecutorUnreachable)
@@ -727,7 +680,7 @@ func TestAnUnreachableExecutorHoldsTheCheckBackForAWhile(t *testing.T) {
 
 	away := newRig(t, "A", "B", "C")
 	away.session.unreachable[testExecutor] = true
-	away.request(operatorKeyID)
+	away.request()
 	away.stepTimes(int(executorWait/stepInterval) - 1)
 	away.expectAsked()
 	away.stepTimes(1)
@@ -737,7 +690,7 @@ func TestAnUnreachableExecutorHoldsTheCheckBackForAWhile(t *testing.T) {
 	late := newRig(t, "A", "B", "C")
 	late.session.unreachable[testExecutor] = true
 	late.now = testStart.Add(80*time.Minute - 2*stepInterval)
-	late.request(operatorKeyID)
+	late.request()
 	late.stepTimes(2)
 	late.expectAsked()
 	late.expectState(store.CheckNotChecked, store.CheckNoteExecutorUnreachable)
@@ -745,18 +698,18 @@ func TestAnUnreachableExecutorHoldsTheCheckBackForAWhile(t *testing.T) {
 
 // Test flow:
 //  1. Let host B stay silent twice though it took the check, let host C take it too, and let both confirm the answer.
-//  2. Let the client ask again and run a step.
+//  2. Request again and run a step.
 //  3. Expect host D asked, and the old results of B and C not taken for a new one.
 func TestASecondCheckForgetsEveryHostThatConfirmed(t *testing.T) {
 	r := newRig(t, "A", "B", "C", "D")
 	r.session.replies["B"] = []reply{{err: errNoReply}}
-	r.request(testClient)
+	r.request()
 	r.stepTimes(2)
 	r.session.validatedBy("B")
 	r.session.validatedBy("C")
 	r.stepTimes(1)
 	r.expectState(store.CheckValid, store.CheckNoteNone)
-	r.request(testClient)
+	r.request()
 	r.stepTimes(1)
 	r.expectAsked("B", "B", "C", "D")
 	r.expectState(store.CheckWaiting, store.CheckNoteNone)
@@ -779,7 +732,7 @@ func TestASlowHostDoesNotHoldBackTheOtherChecks(t *testing.T) {
 				Status: types.StatusFinished, ConfirmedAt: testStart.Unix(), ExecutorSlot: uint32(addressIndex(r.session.group, executor)),
 			}
 			r.now = r.now.Add(time.Second)
-			if _, err := r.Request(t.Context(), Order{EscrowID: testEscrow, Nonce: nonce}); err != nil {
+			if _, err := r.Request(t.Context(), testEscrow, nonce); err != nil {
 				t.Fatalf("Request(%d) = %v, want nil", nonce, err)
 			}
 		}
@@ -802,7 +755,7 @@ func TestASlowHostDoesNotHoldBackTheOtherChecks(t *testing.T) {
 //  2. Expect the verdict saved.
 func TestAVerdictIsSavedAfterTheStepRanOut(t *testing.T) {
 	r := newRig(t, "A", "B", "C")
-	r.request(operatorKeyID)
+	r.request()
 	r.stepTimes(1)
 	r.session.validatedBy("B")
 	check := r.expectState(store.CheckWaiting, store.CheckNoteNone)
@@ -817,7 +770,7 @@ func TestAVerdictIsSavedAfterTheStepRanOut(t *testing.T) {
 //  2. Expect that host in it, so a gateway that stops during the call repeats it to the same host.
 func TestTheHostIsStoredBeforeItIsCalled(t *testing.T) {
 	r := newRig(t, "A", "B", "C")
-	r.request(operatorKeyID)
+	r.request()
 	var storedDuringTheCall string
 	r.session.onCall = func() {
 		check, _, _ := r.Find(t.Context(), testEscrow, testNonce)
@@ -834,7 +787,7 @@ func TestTheHostIsStoredBeforeItIsCalled(t *testing.T) {
 //  2. Expect the vote shown and nothing counted against the executor, because the requested check did not find it.
 func TestAVoteOpenedByAnotherHostIsNotCounted(t *testing.T) {
 	r := newRig(t, "A", "B", "C")
-	r.request(operatorKeyID)
+	r.request()
 	r.stepTimes(1)
 	r.session.validatedBy("C")
 	r.session.change(func(record *types.InferenceRecord) { record.Status = types.StatusChallenged })

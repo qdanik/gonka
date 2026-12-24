@@ -10,6 +10,6 @@ func (j *Journal) RequestedCheckFinished(check store.RequestedCheck) {
 	j.emitLine(KindRequestedCheck, func(lines logSink) {
 		lines.Info("requested check finished", logkey.Escrow, check.EscrowID, logkey.Nonce, check.Nonce,
 			logkey.Executor, check.Executor, logkey.Result, check.State, logkey.Reason, check.Reason,
-			logkey.AskedBy, check.AskedBy, logkey.CheckedBy, check.Host, logkey.VotesValid, check.VotesValid, logkey.VotesInvalid, check.VotesInvalid)
+			logkey.CheckedBy, check.Host, logkey.VotesValid, check.VotesValid, logkey.VotesInvalid, check.VotesInvalid)
 	})
 }

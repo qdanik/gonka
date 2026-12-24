@@ -1,6 +1,6 @@
 # checks
 
-An answer that somebody knows to be broken can be sent to a requested check: another host replays it, and a negative result opens the validation vote that a sampled validation opens. This package decides which host is asked, repeats the call, and keeps what came of it. The two callers, the operator and the client that got the answer, share all of it; [`api/`](../api/) only decides which answers a caller may name. The host's side is in [`devshard/docs/inference-lifecycle.md`](../../../docs/inference-lifecycle.md), "Requested check".
+An answer that somebody knows to be broken can be sent to a requested check: another host replays it, and a negative result opens the validation vote that a sampled validation opens. This package decides which host is asked, repeats the call, and keeps what came of it. Only the operator can ask for one, by escrow and nonce ([`docs/operations.md`](../docs/operations.md), "Requested checks"). The host's side is in [`devshard/docs/inference-lifecycle.md`](../../../docs/inference-lifecycle.md), "Requested check".
 
 The service exists only while `GATEWAY_REQUESTED_CHECKS_ENABLED` is on. Off, there is no route, no loop and no call to a host.
 
@@ -42,13 +42,9 @@ The order is `host.RequestedCheckOwners`, the list the hosts compute their quota
 | `no_result` | a host took the check, or may have taken it because its reply never came, and the time ran out | |
 | `not_checked` | no host took it before the time ran out | `too_late`, `not_finished`, `executor_unreachable`, `escrow_closed` |
 
-`valid`, `no_host_could_check`, `no_result` and `not_checked` are open to another request while the escrow is active, the record is live and the deadline has not passed. A later request asks no host and counts nothing for the client: a row that exists is returned as it is, and a first request gets a row that is closed already, `not_checked` with `too_late` or the verdict the record carries. After a "valid" every host that has validated the answer is left out and the next round asks a new one; after the others, a host that took the answer is not asked again and one that refused is.
+`valid`, `no_host_could_check`, `no_result` and `not_checked` are open to another request while the escrow is active, the record is live and the deadline has not passed. A later request asks no host and counts nothing: a row that exists is returned as it is, and a first request gets a row that is closed already, `not_checked` with `too_late` or the verdict the record carries. After a "valid" every host that has validated the answer is left out and the next round asks a new one; after the others, a host that took the answer is not asked again and one that refused is.
 
 The states come from the live record and, once it is sealed, from the sealed one. When an escrow leaves the registry after finalize, `EscrowClosing` takes a last look before the session is gone, and only that look or a decided vote makes a row final. An escrow can also be drained and settled much later: until then a check without a verdict ends at its deadline and an open vote stays `vote_open`, and the last look still corrects both. The rows live in the `requested_checks` table for the retention of the request ledger.
-
-## The client's budget
-
-A client starts with two checks per executor and escrow, enough to send one answer again after a "valid", and every 4 answers or finished videos that executor served it allow one more. The hosts start with three and count the answers of all clients, so one client always leaves a place for others. The operator has no budget beside the hosts' quota.
 
 ## Invalid results per executor
 

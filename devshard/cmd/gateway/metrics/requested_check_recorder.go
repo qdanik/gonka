@@ -16,8 +16,8 @@ func NewRequestedCheckRecorder(telemetry *Metrics) *RequestedCheckRecorder {
 	recorder := &RequestedCheckRecorder{
 		finished: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "devshard_gateway_requested_checks_total",
-			Help: "Requested checks that reached a result, by result and by who asked.",
-		}, []string{"result", "asked_by"}),
+			Help: "Requested checks that reached a result, by result.",
+		}, []string{"result"}),
 		invalid: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "devshard_gateway_requested_checks_invalid_total",
 			Help: "Requested checks in which the asked host found the participant's answer invalid.",
@@ -27,8 +27,8 @@ func NewRequestedCheckRecorder(telemetry *Metrics) *RequestedCheckRecorder {
 	return recorder
 }
 
-func (r *RequestedCheckRecorder) CheckFinished(result store.CheckState, askedBy string) {
-	r.finished.WithLabelValues(metricLabel(string(result), labelUnknown), metricLabel(askedBy, labelUnknown)).Inc()
+func (r *RequestedCheckRecorder) CheckFinished(result store.CheckState) {
+	r.finished.WithLabelValues(metricLabel(string(result), labelUnknown)).Inc()
 }
 
 func (r *RequestedCheckRecorder) CheckInvalid(executor string) {

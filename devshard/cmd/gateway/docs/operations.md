@@ -15,7 +15,6 @@ Three tiers, and the tier decides both who may call it and whether the kill swit
 | `/devshard/{id}/v1/chat/completions`, `.../models`, `.../status` | as above, pinned to one escrow | no |
 | `/metrics`, `/healthz` | none | yes — the gateway's compose healthcheck reads `/healthz`, which answers 200 without checking anything else ([`deploy/README.md`](../deploy/README.md)); at most 4 scrapes run at once and each is cut at 10 s, both answered 503 ([`metrics/README.md`](../metrics/README.md), "Scrapes") |
 | `/v1/requests/{id}` | admin | yes |
-| `/v1/requests/{id}/check`, `/v1/videos/{id}/check` | the API key the answer or the video was requested with; exists only with `GATEWAY_REQUESTED_CHECKS_ENABLED` ("Requested checks" below) | no |
 | `/devshard/{id}/v1/finalize`, `.../state`, `.../debug/*` | admin | yes |
 | `/v1/admin/*`, `/v1/debug/rotation`, `/v1/debug/memstats`, `/v1/debug/heightsync` | admin | yes |
 | `/debug/pprof/*` | admin | yes |
@@ -383,7 +382,7 @@ Signing keys are addressed **by the name of the variable that holds them**, neve
 | `GATEWAY_TIMEOUT_SWEEP_GRACE_SECONDS` | 120 | how far past its deadline a nonce must be before the sweep claims it from its own race |
 | `DEVSHARD_POC_REQUEST_MODE` | relaxed | `relaxed` keeps serving through proof-of-compute; `off` refuses new requests while the chain blocks them; in either mode the funding planner funds through a confirmation PoC and pauses only for an epoch PoC (in `relaxed` mode outside the bridge window) |
 | `GATEWAY_HEIGHT_SYNC_ENABLED` | true | whether the escrow's heartbeat cadence runs. Turn it off for a fleet whose hosts do not carry height sync, or every interval logs a heartbeat it could not stamp ([`docs/escrows.md`](escrows.md), "Height sync") |
-| `GATEWAY_REQUESTED_CHECKS_ENABLED` | false | whether an operator and a client can send a finished answer to a check by another host ("Requested checks" below) |
+| `GATEWAY_REQUESTED_CHECKS_ENABLED` | false | whether an operator can send a finished answer to a check by another host ("Requested checks" below) |
 | `DEVSHARD_HEIGHTSYNC_HEARTBEAT` | false | whether a quiet escrow composes heartbeat turns; on only for true/1/on. A finished request's leftovers settle either way ([`docs/escrows.md`](escrows.md), "Height sync") |
 | `DEVSHARD_REQUIRE_HEIGHT_SEED` | true | whether a session chases a host-signed tip from the moment it opens and reports `seed_incomplete` when it cannot. It does not refuse requests — see [`docs/escrows.md`](escrows.md), "Height sync". Off in the e2e stand |
 | `DEVSHARD_HEIGHTSYNC_K` / `DEVSHARD_HEIGHTSYNC_SLOTS` | 10 / 1 | the anchor cadence carried on the height-sync envelope |
@@ -694,7 +693,7 @@ The families no question above needs, with the help text each one exports.
 | `devshard_gateway_participant_receipt_seconds` | Time from inference send until receipt confirmation by participant and model. |
 | `devshard_gateway_participant_total_attempt_seconds` | Total inference attempt time by participant and model. |
 | `devshard_gateway_requested_checks_invalid_total` | Requested checks in which the asked host found the participant's answer invalid. |
-| `devshard_gateway_requested_checks_total` | Requested checks by result and by who asked. |
+| `devshard_gateway_requested_checks_total` | Requested checks by result. |
 | `devshard_gateway_served_bindings_total` | Total served streams checked against the Finish their host signed, by verdict. |
 | `devshard_gateway_stream_log_replays_total` | Repeated streamed requests that took over a live stream log, counted when the takeover starts. Like a cache hit it runs no race; it is not counted in the cache hits. |
 
@@ -901,9 +900,9 @@ A chat request whose prompt and `max_tokens` its model's context cannot hold is 
 
 ## Requested checks
 
-With `GATEWAY_REQUESTED_CHECKS_ENABLED=true` an answer that somebody knows to be broken can be sent to another host for a check. A negative result opens the ordinary validation vote, and an answer the vote rejects is refunded to the escrow. [`checks/README.md`](../checks/README.md) has the states, the order in which hosts are asked and the client's budget.
+With `GATEWAY_REQUESTED_CHECKS_ENABLED=true` an answer that somebody knows to be broken can be sent to another host for a check. A negative result opens the ordinary validation vote, and an answer the vote rejects is refunded to the escrow. [`checks/README.md`](../checks/README.md) has the states and the order in which hosts are asked.
 
-The operator names the escrow and the nonce. `POST` answers 202 with the check as it stands, `GET` on the same path reads it, also after a restart and after the escrow settled:
+The operator names an answer or a video by its escrow and nonce. For an answer, `GET /v1/requests/{id}` with its `X-Request-Id` returns them as `escrow_id` and `winner_nonce`; for a video, the `video generated` line carries `escrow` and `nonce` beside the video's id. `POST` answers 202 with the check as it stands, `GET` on the same path reads it, also after a restart and after the escrow settled:
 
 ```bash
 curl -sS -X POST "$GATEWAY/v1/admin/devshards/93033/checks/412" -H "Authorization: Bearer $ADMIN_KEY"
@@ -914,27 +913,9 @@ curl -sS "$GATEWAY/v1/admin/devshards/93033/checks/412" -H "Authorization: Beare
 {"escrow_id":"93033","nonce":412,"state":"vote_open","votes_valid":0,"votes_invalid":1,"vote_threshold":8,"requested_at":"2026-01-01T12:00:00Z","updated_at":"2026-01-01T12:01:30Z","executor":"gonka1executor","asked_by":"operator","requests":1,"host_answers":{"gonka1checker":"taken"}}
 ```
 
-A client names its own answer by the `X-Request-Id` the gateway returned with it, and uses the API key it was requested with:
-
-```bash
-curl -sS -X POST "$GATEWAY/v1/requests/$REQUEST_ID/check" -H "Authorization: Bearer $API_KEY"
-curl -sS "$GATEWAY/v1/requests/$REQUEST_ID/check" -H "Authorization: Bearer $API_KEY"
-```
-
-```json
-{"request_id":"req-1","state":"valid","votes_valid":0,"votes_invalid":0,"vote_threshold":8,"requested_at":"2026-01-01T12:00:00Z","updated_at":"2026-01-01T12:01:30Z"}
-```
-
-A video is named by its own id, with the same replies; `request_id` is then the video's id:
-
-```bash
-curl -sS -X POST "$GATEWAY/v1/videos/$VIDEO_ID/check" -H "Authorization: Bearer $API_KEY"
-curl -sS "$GATEWAY/v1/videos/$VIDEO_ID/check" -H "Authorization: Bearer $API_KEY"
-```
-
 The check of a video can take half an hour on each host asked. In this version a host votes against a video only when it claims other tokens than it costs. Any other failure gives no vote, and such a check ends `no_host_could_check` ([`checks/README.md`](../checks/README.md), "Flow").
 
-The check always covers the attempt that was served. An unknown id, another client's request or video, one that failed, a video that is not finished or was deleted, and a request answered from the response cache all get the same 404. A client over its budget gets 429.
+An unknown escrow or nonce gets 404.
 
 What a check costs:
 

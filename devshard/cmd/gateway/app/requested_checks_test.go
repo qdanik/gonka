@@ -26,12 +26,13 @@ func TestTheSwitchOpensTheRequestedChecks(t *testing.T) {
 	for value, wantStatus := range map[string]int{"": http.StatusNotFound, "false": http.StatusNotFound, "true": http.StatusUnauthorized} {
 		t.Run("switch "+value, func(t *testing.T) {
 			gatewayEnvironment(t)
+			t.Setenv("DEVSHARD_ADMIN_API_KEY", routeTestAdminKey)
 			if value != "" {
 				t.Setenv("GATEWAY_REQUESTED_CHECKS_ENABLED", value)
 			}
 			composed := composedGateway(t)
 			reply := httptest.NewRecorder()
-			composed.server.Handler.ServeHTTP(reply, httptest.NewRequest(http.MethodPost, "/v1/requests/request-1/check", nil))
+			composed.server.Handler.ServeHTTP(reply, httptest.NewRequest(http.MethodPost, "/v1/admin/devshards/7/checks/40", nil))
 			if reply.Code != wantStatus {
 				t.Errorf("POST = %d %s, want %d", reply.Code, reply.Body, wantStatus)
 			}

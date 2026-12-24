@@ -73,12 +73,14 @@ func checkedBy(group []types.SlotAssignment, record types.InferenceRecord, check
 	return noHost
 }
 
-func forgetForNextRound(check *store.RequestedCheck, group []types.SlotAssignment, record types.InferenceRecord) {
+func openRound(check *store.RequestedCheck, group []types.SlotAssignment, record types.InferenceRecord) {
 	confirmed := check.State == store.CheckValid
 	maps.DeleteFunc(check.HostAnswers, func(address, answer string) bool {
 		return !tookTheCheck(answer) || (confirmed && hasValidated(group, record, address))
 	})
 	check.Host, check.SilentCalls = noHost, 0
+	check.State, check.Reason = store.CheckWaiting, store.CheckNoteNone
+	check.Requests++
 }
 
 func tookTheCheck(answer string) bool {

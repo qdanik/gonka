@@ -156,7 +156,7 @@ type Perf struct {
 	HostStalenessSeconds     int64
 }
 
-// RequestedChecks lets operators and clients send a finished answer to another host for a check. See ../docs/operations.md, "Requested checks".
+// RequestedChecks lets the operator send a finished answer to another host for a check. See ../docs/operations.md, "Requested checks".
 type RequestedChecks struct {
 	Enabled bool
 }

@@ -177,7 +177,6 @@ const (
 const (
 	Executor     = "executor"
 	Result       = "result"
-	AskedBy      = "asked_by"
 	CheckedBy    = "checked_by"
 	VotesValid   = "votes_valid"
 	VotesInvalid = "votes_invalid"

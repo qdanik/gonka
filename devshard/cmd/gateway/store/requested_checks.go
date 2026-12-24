@@ -11,30 +11,27 @@ import (
 
 // RequestedCheck is one answer somebody sent to a check, with what came of it. See README.md, "Requested checks".
 type RequestedCheck struct {
-	EscrowID       string
-	Nonce          uint64
-	Executor       string
-	ClientKeyID    string
-	AskedBy        string
-	State          CheckState
-	Reason         CheckNote
-	Host           string
-	HostSince      time.Time
-	SilentCalls    int
-	HostAnswers    map[string]string
-	VotesValid     uint32
-	VotesInvalid   uint32
-	VoteThreshold  uint32
-	Requests       int64
-	ClientRequests int64
-	Final          bool
-	RequestedAt    time.Time
-	Deadline       time.Time
-	UpdatedAt      time.Time
+	EscrowID      string
+	Nonce         uint64
+	Executor      string
+	State         CheckState
+	Reason        CheckNote
+	Host          string
+	HostSince     time.Time
+	SilentCalls   int
+	HostAnswers   map[string]string
+	VotesValid    uint32
+	VotesInvalid  uint32
+	VoteThreshold uint32
+	Requests      int64
+	Final         bool
+	RequestedAt   time.Time
+	Deadline      time.Time
+	UpdatedAt     time.Time
 }
 
-const requestedCheckColumns = `escrow_id, nonce, executor, api_key_id, asked_by, state, reason, host, host_since, silent_calls, host_answers,
-	votes_valid, votes_invalid, vote_threshold, requests, client_requests, final, requested_at, deadline, updated_at`
+const requestedCheckColumns = `escrow_id, nonce, executor, state, reason, host, host_since, silent_calls, host_answers,
+	votes_valid, votes_invalid, vote_threshold, requests, final, requested_at, deadline, updated_at`
 
 // SaveRequestedCheck writes the row unless it is final or its request counter moved past knownRequests, and reports whether it did.
 func (s *Store) SaveRequestedCheck(ctx context.Context, check RequestedCheck, knownRequests int64) (bool, error) {
@@ -44,17 +41,17 @@ func (s *Store) SaveRequestedCheck(ctx context.Context, check RequestedCheck, kn
 	}
 	result, err := s.db.ExecContext(ctx, `
 		INSERT INTO requested_checks (`+requestedCheckColumns+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(escrow_id, nonce) DO UPDATE SET
-			executor = excluded.executor, api_key_id = excluded.api_key_id, asked_by = excluded.asked_by, state = excluded.state,
+			executor = excluded.executor, state = excluded.state,
 			reason = excluded.reason, host = excluded.host, host_since = excluded.host_since, silent_calls = excluded.silent_calls,
 			host_answers = excluded.host_answers, votes_valid = excluded.votes_valid, votes_invalid = excluded.votes_invalid,
-			vote_threshold = excluded.vote_threshold, requests = excluded.requests, client_requests = excluded.client_requests,
+			vote_threshold = excluded.vote_threshold, requests = excluded.requests,
 			final = excluded.final, requested_at = excluded.requested_at, deadline = excluded.deadline, updated_at = excluded.updated_at
 		WHERE requested_checks.requests = ? AND requested_checks.final = 0`,
-		check.EscrowID, check.Nonce, check.Executor, check.ClientKeyID, check.AskedBy, check.State, check.Reason,
+		check.EscrowID, check.Nonce, check.Executor, check.State, check.Reason,
 		check.Host, FormatTime(check.HostSince), check.SilentCalls, string(answers), check.VotesValid, check.VotesInvalid, check.VoteThreshold,
-		check.Requests, check.ClientRequests, check.Final,
+		check.Requests, check.Final,
 		FormatTime(check.RequestedAt), FormatTime(check.Deadline), FormatTime(check.UpdatedAt), knownRequests)
 	if err != nil {
 		return false, fmt.Errorf("saving check %s/%d: %w", check.EscrowID, check.Nonce, err)
@@ -93,20 +90,6 @@ func (s *Store) UnsettledRequestedChecks(ctx context.Context) ([]RequestedCheck,
 	return checks, rows.Err()
 }
 
-// ClientCheckUse counts the checks a client has asked for of one executor's answers in one escrow, and the answers and videos that executor served it there.
-func (s *Store) ClientCheckUse(ctx context.Context, clientKeyID, escrowID, executor string) (requested, served int64, err error) {
-	err = s.db.QueryRowContext(ctx, `
-		SELECT
-			(SELECT COALESCE(SUM(client_requests), 0) FROM requested_checks WHERE escrow_id = ?1 AND api_key_id = ?2 AND executor = ?3),
-			(SELECT COUNT(*) FROM request_accounting WHERE escrow_id = ?1 AND api_key_id = ?2 AND winner_participant = ?3 AND outcome = ?4) +
-			(SELECT COUNT(*) FROM generated_videos WHERE escrow_id = ?1 AND caller = ?2 AND participant = ?3 AND status = ?5)`,
-		escrowID, clientKeyID, executor, string(RequestSettled), string(VideoCompleted)).Scan(&requested, &served)
-	if err != nil {
-		return 0, 0, fmt.Errorf("counting the checks of client %s: %w", clientKeyID, err)
-	}
-	return requested, served, nil
-}
-
 func (s *Store) DeleteRequestedChecksBefore(ctx context.Context, cutoff time.Time) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM requested_checks WHERE updated_at < ?`, FormatTime(cutoff))
 	return err
@@ -115,9 +98,9 @@ func (s *Store) DeleteRequestedChecksBefore(ctx context.Context, cutoff time.Tim
 func scanRequestedCheck(row interface{ Scan(...any) error }) (RequestedCheck, error) {
 	var check RequestedCheck
 	var answers, hostSince, requestedAt, deadline, updatedAt string
-	if err := row.Scan(&check.EscrowID, &check.Nonce, &check.Executor, &check.ClientKeyID, &check.AskedBy, &check.State, &check.Reason,
+	if err := row.Scan(&check.EscrowID, &check.Nonce, &check.Executor, &check.State, &check.Reason,
 		&check.Host, &hostSince, &check.SilentCalls, &answers, &check.VotesValid, &check.VotesInvalid, &check.VoteThreshold,
-		&check.Requests, &check.ClientRequests, &check.Final, &requestedAt, &deadline, &updatedAt); err != nil {
+		&check.Requests, &check.Final, &requestedAt, &deadline, &updatedAt); err != nil {
 		return RequestedCheck{}, err
 	}
 	if err := json.Unmarshal([]byte(answers), &check.HostAnswers); err != nil {

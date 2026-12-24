@@ -434,7 +434,6 @@ func (s *Server) race(w http.ResponseWriter, r *http.Request, requestID, apiKeyI
 	}()
 	outcome, err := s.inference.Run(r.Context(), engine.Request{
 		RequestID:               requestID,
-		APIKeyID:                apiKeyID,
 		Model:                   normalized.Model,
 		Escrow:                  escrowPin,
 		InputTokens:             prompt.tokens,

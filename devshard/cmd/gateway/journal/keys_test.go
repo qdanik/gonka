@@ -208,7 +208,7 @@ func everyProducer() map[string]func(events *Journal) {
 		"RequestedCheckFinished": func(events *Journal) {
 			events.RequestedCheckFinished(store.RequestedCheck{
 				EscrowID: "5", Nonce: 7, Executor: hostAlpha, Host: hostAlpha, State: store.CheckInvalidated,
-				Reason: store.CheckNoteTooLate, AskedBy: "client", VotesValid: 1, VotesInvalid: 9,
+				Reason: store.CheckNoteTooLate, VotesValid: 1, VotesInvalid: 9,
 			})
 		},
 		"EscrowStarved":            func(events *Journal) { events.EscrowStarved("1", 40_000) },

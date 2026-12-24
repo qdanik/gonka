@@ -212,8 +212,6 @@ func statusForError(err error) int {
 	case errors.Is(err, ErrUnknownDevshard), errors.Is(err, ErrUnknownParticipant), errors.Is(err, ErrUnknownAPIKey),
 		errors.Is(err, videos.ErrNotOnHost), errors.Is(err, checks.ErrUnknownAnswer), errors.Is(err, checks.ErrUnknownEscrow):
 		return http.StatusNotFound
-	case errors.Is(err, checks.ErrClientBudgetSpent):
-		return http.StatusTooManyRequests
 	case errors.Is(err, escrow.ErrEscrowPruned), errors.Is(err, escrow.ErrEscrowSettledOnChain):
 		return http.StatusGone
 	case errors.Is(err, chain.ErrWalletUnderfunded):
@@ -253,19 +251,12 @@ func writeControlFailure(w http.ResponseWriter, err error) bool {
 	return true
 }
 
-func (s *Server) writeCheckFailure(w http.ResponseWriter, r *http.Request, order checks.Order, err error) {
-	isRefusal := errors.Is(err, checks.ErrUnknownAnswer) || errors.Is(err, checks.ErrUnknownEscrow) || errors.Is(err, checks.ErrClientBudgetSpent)
-	isClient := order.ClientKeyID != ""
-	switch {
-	case isRefusal:
+func (s *Server) writeCheckFailure(w http.ResponseWriter, err error) {
+	if errors.Is(err, checks.ErrUnknownAnswer) || errors.Is(err, checks.ErrUnknownEscrow) {
 		s.writeErrorFor(w, err)
-	case isClient:
-		// The cause can be a database's own words, which only the operator may read.
-		logging.Warn("requested check failed", logkey.Request, r.PathValue("id"), logkey.Error, err)
-		writeError(w, http.StatusInternalServerError, "the gateway cannot use its records of checks now")
-	default:
-		writeControlFailure(w, err)
+		return
 	}
+	writeControlFailure(w, err)
 }
 
 // limiterRefusal names the limiter's refusal for the rejection counter and the journal; refused is false for any other error.
