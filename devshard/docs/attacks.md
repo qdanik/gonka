@@ -107,9 +107,13 @@ Tests: TestARequestNoHostMayRunNeverReachesTheNode, TestAValidatorNeverFollowsAM
 
 The user signs a request that every ML node refuses, so the executor signs a receipt and has nothing to finish. The execution timeout then costs it a miss, and the user pays nothing.
 
-Fix: the refusal itself is a finish at zero cost. An executor cannot use it to skip work: a validator whose ML node serves the request votes invalid.
+Fix: the refusal itself is a finish at zero cost. An executor that uses it to skip work risks an invalid result: a validator whose ML node serves the request votes invalid.
 
-Tests: TestARequestTheNodeRefusesFinishesAtZeroCost, TestAValidatorChecksARefusalAgainstItsOwnNode.
+A file can also make the engine fail with a 500 instead of a refusal. For a request with files that is a finish at zero cost too, and it stands when the validator's engine fails as well ([inference-lifecycle.md](./inference-lifecycle.md#7-a-refused-request-finishes-at-zero-cost)).
+
+The deterrent is weak in both cases: validators check only a sample of the finishes, so a host that falsely reports either is mostly not caught. It earns nothing for those requests.
+
+Tests: TestARequestTheNodeRefusesFinishesAtZeroCost, TestAValidatorChecksARefusalAgainstItsOwnNode, TestAFileTheMLNodeFailsOnFinishesAtZeroCost, TestAValidatorRerunsAnEngineFailure.
 
 ## Challenges that make a host read storage
 

@@ -166,6 +166,9 @@ func (v *Validator) Validate(ctx context.Context, req devshardpkg.ValidateReques
 			types.Validation, "inferenceId", inferenceID, "executor", req.ExecutorAddress)
 		return &devshardpkg.ValidateResult{Reason: linkedMediaServedReason}, nil
 	}
+	if bytes.Equal(responsePayload, engineFailureAnswer) && hasFiles(promptPayload) {
+		return v.validateEngineFailure(ctx, req, epochID, promptPayload)
+	}
 	if _, err := completionapi.ModifyRequestBodyWithLogprobsMode(promptPayload, int32(req.InferenceID), v.chainParams.LogprobsMode()); err != nil {
 		tagged := tagExecutorPayloadFault(err)
 		if verdict := executorFaultVerdict(ctx, v.phase, req, epochID, tagged, v.voteFalseOnFetchFailure); verdict != nil {
@@ -388,7 +391,7 @@ func (v *Validator) executeMLRequest(ctx context.Context, model, escrowID string
 	if v.executeML != nil {
 		return v.executeML(ctx, model, escrowID, body)
 	}
-	resp, err := v.engine.doWithLockedNode(ctx, observability.PathValidate, model, escrowID, func(endpoint string) (*http.Response, error) {
+	resp, err := v.engine.askNodes(ctx, observability.PathValidate, model, escrowID, func(endpoint string) (*http.Response, error) {
 		url := endpoint + "/v1/chat/completions"
 		httpReq, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 		// NewRequest also accepts URLs that the HTTP transport cannot dispatch.

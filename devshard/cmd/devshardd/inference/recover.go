@@ -128,7 +128,7 @@ func resultFromStoredResponse(response []byte) (*devshardpkg.ExecuteResult, erro
 		return nil, observability.Classify(observability.ReasonProcessResponseErr, observability.WhereRuntimeExecute, fmt.Errorf("parse stored response: %w", err))
 	}
 	reportedUsage := parsed.GetUsage
-	if video.IsFailure(response) {
+	if video.IsFailure(response) || bytes.Equal(response, engineFailureAnswer) {
 		reportedUsage = func() (*completionapi.Usage, error) { return &completionapi.Usage{}, nil }
 	}
 	usage, err := finishUsage(response, reportedUsage)
