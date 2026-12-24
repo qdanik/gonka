@@ -211,10 +211,10 @@ curl -X DELETE -H "Authorization: Bearer $API_KEY" "$GATEWAY/v1/videos/$VIDEO_ID
 The first two answer the same object:
 
 ```json
-{"id":"video_4f0c...","object":"video","model":"wan","status":"in_progress","progress":0,"created_at":1797982790,"size":"1280x720","seconds":"4","fps":24,"error":null}
+{"id":"video_4f0c...","object":"video","model":"wan","status":"in_progress","progress":40,"created_at":1797982790,"size":"1280x720","seconds":"4","fps":24,"error":null}
 ```
 
-`progress` is 0 until the video is done and then 100, because the ML node reports no steps.
+`progress` is the percentage the host's ML node reports, and 100 once the video is `completed`.
 
 **The same order again.** While a video is `queued` or `in_progress`, the same order with the same key answers 200 with that video and its id, and is not charged again; the order is compared by its fields, `seed` included. To get two variants at once, send different seeds. Once the video is `completed`, `failed` or deleted, the same order makes a new one. Orders without a key are never matched, because all such callers share one identity: each makes its own video. The `X-Request-Id` of a repeat is the first video's id, and a repeat writes no log line.
 
