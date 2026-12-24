@@ -65,6 +65,7 @@ type Validator struct {
 	payloadRPCs             map[string]*transport.RPCClient
 	fetchPayloads           payloadFetchFunc
 	executeML               mlExecuteFunc
+	videoChecks             VideoChecks
 }
 
 type payloadFetchFunc func(ctx context.Context, req devshardpkg.ValidateRequest, inferenceID string, epochID uint64) ([]byte, []byte, error)
@@ -106,6 +107,10 @@ func NewValidator(
 }
 
 func (v *Validator) CanValidate(model string) bool {
+	// Asked before the payload is fetched: a video that waits must not use up the executor's rate limit.
+	if v.videoChecks.Checker != nil && v.videoChecks.Checker.IsBusy(model) {
+		return false
+	}
 	return v.engine == nil || v.engine.creditAvailable(model)
 }
 
@@ -115,6 +120,7 @@ func (v *Validator) Validate(ctx context.Context, req devshardpkg.ValidateReques
 	if !v.CanValidate(req.Model) {
 		return nil, devshardpkg.ErrValidationDeferred
 	}
+	startedAt := time.Now()
 	inferenceID := strconv.FormatUint(req.InferenceID, 10)
 
 	epochID := resolveValidationEpoch(v.phase, req.EpochID)
@@ -145,12 +151,9 @@ func (v *Validator) Validate(ctx context.Context, req devshardpkg.ValidateReques
 	}
 
 	if video.IsRequest(promptPayload) {
-		if err := video.CheckClaim(promptPayload, responsePayload, req.InputTokens, req.OutputTokens); err != nil {
-			logging.Warn("a finish claims what its video does not cost",
-				types.Validation, "inference_id", inferenceID, "executor", req.ExecutorAddress, "error", truncateCause(err.Error()))
-			return &devshardpkg.ValidateResult{Reason: falseVideoClaimReason}, nil
-		}
-		return nil, fmt.Errorf("%w: two runs of a video differ", devshardpkg.ErrValidationNotComparable)
+		checkCtx, cancel := context.WithDeadline(ctx, startedAt.Add(videoCheckTime))
+		defer cancel()
+		return v.validateVideo(checkCtx, req, inferenceID, promptPayload, responsePayload)
 	}
 	if completionapi.IsRequestRefusal(responsePayload) {
 		return v.validateRefusal(ctx, req, epochID, promptPayload)

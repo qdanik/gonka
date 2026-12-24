@@ -11,6 +11,7 @@ import (
 	"devshard/cmd/devshardd/video"
 	"devshard/host"
 	"devshard/logging"
+	"devshard/storage"
 	"devshard/transport"
 	"devshard/transport/rpcpb"
 	"devshard/transport/rpcserver"
@@ -66,4 +67,13 @@ func checkOpenable(escrowHost *host.Host, inferenceID uint64) error {
 		return connect.NewError(connect.CodeNotFound, errors.New("the inference is past its checks"))
 	}
 	return nil
+}
+
+// VideoRandomness returns the value that picks the step of a video this host checks. It is the same on every host that has the diff with the finish.
+func (m *HostManager) VideoRandomness(escrowID string, inferenceID uint64) ([]byte, error) {
+	srv, isLoaded := m.existingServer(escrowID)
+	if !isLoaded {
+		return nil, storage.ErrSessionNotFound
+	}
+	return host.DeriveCheckRandomness(m.store, escrowID, inferenceID, srv.Host().LatestNonce())
 }

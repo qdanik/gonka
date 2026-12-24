@@ -27,7 +27,7 @@ var (
 	errVideoEmpty    = errors.New("the ML node returned an empty video")
 )
 
-// node is the ML node's video API: one call that makes a video and lasts until it is done, and one that downloads the file.
+// node is the ML node's video plugin: it makes a video in one call that lasts until it is done, hands over the file, opens a step for another host, and checks another host's video.
 type node struct {
 	client   *http.Client
 	endpoint string
