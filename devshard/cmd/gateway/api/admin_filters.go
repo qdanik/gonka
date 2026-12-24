@@ -79,8 +79,9 @@ func (s *Server) handleAdminModelFilter(w http.ResponseWriter, r *http.Request) 
 	if !allowMethods(w, r, http.MethodGet, http.MethodPut, http.MethodPatch, http.MethodDelete) {
 		return
 	}
-	model, named := modelFromPath(w, r)
-	if !named {
+	model := strings.TrimSpace(r.PathValue("model"))
+	if !filters.IsValidModelName(model) {
+		writeError(w, http.StatusBadRequest, "model must be a non-empty name of letters, digits and ._-/")
 		return
 	}
 	switch r.Method {
@@ -93,15 +94,6 @@ func (s *Server) handleAdminModelFilter(w http.ResponseWriter, r *http.Request) 
 	default:
 		s.writeFilterEntry(w, model)
 	}
-}
-
-func modelFromPath(w http.ResponseWriter, r *http.Request) (model string, named bool) {
-	model = strings.TrimSpace(r.PathValue("model"))
-	if !filters.IsValidModelName(model) {
-		writeError(w, http.StatusBadRequest, "model must be a non-empty name of letters, digits and ._-/")
-		return model, false
-	}
-	return model, true
 }
 
 func (s *Server) deleteModelFilter(w http.ResponseWriter, r *http.Request, model string) {
@@ -124,16 +116,10 @@ func (s *Server) patchModelFilter(w http.ResponseWriter, r *http.Request, model 
 		writeError(w, http.StatusBadRequest, errEmptyModelSetting.Error())
 		return
 	}
-	if s.mergeModelFilter(w, r, model, patch) {
-		s.writeFilterEntry(w, model)
-	}
-}
-
-func (s *Server) mergeModelFilter(w http.ResponseWriter, r *http.Request, model string, patch []byte) (stored bool) {
 	allowOffChain, err := allowOffChainFrom(r)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
-		return false
+		return
 	}
 	s.filterWrites.Lock()
 	defer s.filterWrites.Unlock()
@@ -141,19 +127,21 @@ func (s *Server) mergeModelFilter(w http.ResponseWriter, r *http.Request, model 
 	record := records[model]
 	if record.Unreadable() {
 		writeCodedError(w, http.StatusConflict, errorCodeUnreadableModelFilter,
-			fmt.Sprintf("the stored filters of %q are unreadable (%s); replace them with PUT or remove them with DELETE on /v1/admin/filters/{model}", model, record.Problem))
-		return false
+			fmt.Sprintf("the stored filters of %q are unreadable (%s); replace them with PUT or remove them with DELETE", model, record.Problem))
+		return
 	}
 	setting, err := record.Setting.Merged(patch)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
-		return false
+		return
 	}
 	if setting.IsEmpty() {
 		writeError(w, http.StatusBadRequest, errNothingLeftInModelSetting.Error())
-		return false
+		return
 	}
-	return s.storeModelFilter(w, r, model, setting, allowOffChain)
+	if s.storeModelFilter(w, r, model, setting, allowOffChain) {
+		s.writeFilterEntry(w, model)
+	}
 }
 
 func (s *Server) putModelFilter(w http.ResponseWriter, r *http.Request, model string) {
