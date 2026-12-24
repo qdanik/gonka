@@ -161,7 +161,10 @@ func TestPayloadDecodedSize(t *testing.T) {
 	require.False(t, IsRetryableNonInference(err), "decoded pin must not retry like a quota")
 }
 
-type reusePayloadStub struct{ id int }
+type reusePayloadStub struct {
+	rpcpbconnect.PayloadServiceClient
+	id int
+}
 
 func (s *reusePayloadStub) GetPayload(context.Context, *connect.Request[rpcpb.GetPayloadRequest]) (*connect.Response[rpcpb.GetPayloadResponse], error) {
 	return nil, nil

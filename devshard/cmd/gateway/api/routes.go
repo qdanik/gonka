@@ -33,7 +33,7 @@ type route struct {
 }
 
 func (s *Server) routes() []route {
-	return []route{
+	return append(s.requestedCheckRoutes(), []route{
 		{pattern: "/metrics", alwaysOn: true, handler: s.handleMetrics},
 		{pattern: "/healthz", alwaysOn: true, handler: s.handleHealthz},
 		{pattern: "/v1/models", label: "/v1/models", handler: s.handleModels},
@@ -94,7 +94,7 @@ func (s *Server) routes() []route {
 		{pattern: "/debug/pprof/trace", admin: true, alwaysOn: true, handler: pprof.Trace},
 
 		{pattern: "/", label: otherRouteLabel, alwaysOn: true, handler: s.handleUnmatched},
-	}
+	}...)
 }
 
 func (s *Server) handleUnmatched(w http.ResponseWriter, r *http.Request) {
@@ -434,6 +434,7 @@ func (s *Server) race(w http.ResponseWriter, r *http.Request, requestID, apiKeyI
 	}()
 	outcome, err := s.inference.Run(r.Context(), engine.Request{
 		RequestID:               requestID,
+		APIKeyID:                apiKeyID,
 		Model:                   normalized.Model,
 		Escrow:                  escrowPin,
 		InputTokens:             prompt.tokens,

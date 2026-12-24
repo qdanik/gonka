@@ -25,6 +25,7 @@ func (l *RaceLedger) RecordRequest(outcome engine.RaceOutcome) {
 func requestRecord(outcome engine.RaceOutcome) store.RequestRecord {
 	record := store.RequestRecord{
 		RequestID:         outcome.RequestID,
+		APIKeyID:          outcome.APIKeyID,
 		EscrowID:          outcome.EscrowID,
 		Model:             outcome.Model,
 		Outcome:           requestOutcome(outcome),

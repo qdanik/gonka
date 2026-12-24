@@ -27,6 +27,7 @@ const (
 type RequestRecord struct {
 	RequestID          string
 	EscrowID           string
+	APIKeyID           string
 	Model              string
 	Outcome            RequestOutcome
 	Decision           string
@@ -188,8 +189,8 @@ func (l *Ledger) insert(record RequestRecord) error {
 			winner_nonce, winner_participant, winner_host, winner_host_idx,
 			attempts, input_tokens, input_tokens_source, prompt_tokens, winner_output_tokens, total_output_tokens,
 			escrow_missing, balance_exhausted,
-			started_at, completed_at, first_token_ms, duration_ms, recorded_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			started_at, completed_at, first_token_ms, duration_ms, recorded_at, api_key_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(request_id) DO NOTHING`,
 		record.RequestID, record.EscrowID, record.Model, string(record.Outcome), record.Decision,
 		record.Stream,
@@ -197,7 +198,7 @@ func (l *Ledger) insert(record RequestRecord) error {
 		record.Attempts, record.InputTokens, record.InputTokensSource, record.PromptTokens, record.WinnerOutputTokens, record.TotalOutputTokens,
 		record.EscrowMissing, record.BalanceExhausted,
 		FormatTime(record.StartedAt), FormatTime(record.CompletedAt),
-		record.FirstTokenMS, record.DurationMS, FormatTime(record.RecordedAt))
+		record.FirstTokenMS, record.DurationMS, FormatTime(record.RecordedAt), record.APIKeyID)
 	return err
 }
 
@@ -224,13 +225,13 @@ func (s *Store) FindRequest(ctx context.Context, requestID string) (RequestRecor
 			winner_nonce, winner_participant, winner_host, winner_host_idx,
 			attempts, input_tokens, input_tokens_source, prompt_tokens, winner_output_tokens, total_output_tokens,
 			escrow_missing, balance_exhausted,
-			started_at, completed_at, first_token_ms, duration_ms, recorded_at
+			started_at, completed_at, first_token_ms, duration_ms, recorded_at, api_key_id
 		FROM request_accounting WHERE request_id = ?`, requestID).
 		Scan(&record.RequestID, &record.EscrowID, &record.Model, &outcome, &record.Decision, &record.Stream,
 			&record.WinnerNonce, &record.WinnerParticipant, &record.WinnerHost, &record.WinnerHostIdx,
 			&record.Attempts, &record.InputTokens, &record.InputTokensSource, &record.PromptTokens, &record.WinnerOutputTokens, &record.TotalOutputTokens,
 			&record.EscrowMissing, &record.BalanceExhausted,
-			&startedAt, &completedAt, &record.FirstTokenMS, &record.DurationMS, &recordedAt)
+			&startedAt, &completedAt, &record.FirstTokenMS, &record.DurationMS, &recordedAt, &record.APIKeyID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return RequestRecord{}, false, nil
 	}

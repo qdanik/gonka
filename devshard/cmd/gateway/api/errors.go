@@ -13,6 +13,7 @@ import (
 	json "github.com/goccy/go-json"
 
 	"devshard/cmd/gateway/chain"
+	"devshard/cmd/gateway/checks"
 	"devshard/cmd/gateway/config"
 	"devshard/cmd/gateway/engine"
 	"devshard/cmd/gateway/env"
@@ -208,8 +209,11 @@ func statusForError(err error) int {
 		return http.StatusBadRequest
 	case errors.Is(err, ErrDevshardNotActivatable), errors.Is(err, store.ErrAPIKeyIDTaken), errors.Is(err, ErrLastAPIKey), errors.Is(err, ErrEnvAPIKey):
 		return http.StatusConflict
-	case errors.Is(err, ErrUnknownDevshard), errors.Is(err, ErrUnknownParticipant), errors.Is(err, ErrUnknownAPIKey), errors.Is(err, videos.ErrNotOnHost):
+	case errors.Is(err, ErrUnknownDevshard), errors.Is(err, ErrUnknownParticipant), errors.Is(err, ErrUnknownAPIKey),
+		errors.Is(err, videos.ErrNotOnHost), errors.Is(err, checks.ErrUnknownAnswer), errors.Is(err, checks.ErrUnknownEscrow):
 		return http.StatusNotFound
+	case errors.Is(err, checks.ErrClientBudgetSpent):
+		return http.StatusTooManyRequests
 	case errors.Is(err, escrow.ErrEscrowPruned), errors.Is(err, escrow.ErrEscrowSettledOnChain):
 		return http.StatusGone
 	case errors.Is(err, chain.ErrWalletUnderfunded):

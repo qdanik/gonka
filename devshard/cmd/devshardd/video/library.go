@@ -32,7 +32,7 @@ var (
 	ErrNotReady     = errors.New("the video has no finished file")
 )
 
-// Status is where a video stands. All but StatusInterrupted are the ML node's own words. An interrupted video lost its watcher to a restart, and sending its nonce again resumes it.
+// Status is where a video stands. An interrupted video lost its watcher to a restart. Sending its nonce again fetches it when the ML node had finished it, and fails it at no cost otherwise.
 type Status string
 
 const (
@@ -63,12 +63,12 @@ func (k videoKey) name() string {
 
 // job is a video as kept on disk: what its owner is told, and enough to resume it after a restart. The process that generates it keeps the file's modification time fresh, so another process of the host can tell a live job from an abandoned one.
 type job struct {
-	Endpoint string          `json:"endpoint,omitempty"`
-	VideoID  string          `json:"video_id,omitempty"`
-	Deadline time.Time       `json:"deadline"`
-	State    State           `json:"state"`
-	Response json.RawMessage `json:"response,omitempty"`
-	Tokens   uint64          `json:"tokens,omitempty"`
+	Endpoint  string          `json:"endpoint,omitempty"`
+	Committed *committed      `json:"committed,omitempty"`
+	Deadline  time.Time       `json:"deadline"`
+	State     State           `json:"state"`
+	Response  json.RawMessage `json:"response,omitempty"`
+	Tokens    uint64          `json:"tokens,omitempty"`
 
 	touchedAt time.Time
 }
@@ -134,11 +134,11 @@ func (l *Library) Delete(escrowID string, nonce uint64) error {
 	return errors.Join(removeIfPresent(l.path(key, fileSuffix)), removeIfPresent(l.path(key, jobSuffix)))
 }
 
-// removeExpired deletes everything older than the retention. It returns the interrupted jobs among it that name a video on an ML node.
-func (l *Library) removeExpired(now time.Time) (interrupted []job, err error) {
+// RemoveExpired deletes everything older than the retention.
+func (l *Library) RemoveExpired(now time.Time) error {
 	entries, err := os.ReadDir(l.directory)
 	if err != nil {
-		return nil, fmt.Errorf("list videos: %w", err)
+		return fmt.Errorf("list videos: %w", err)
 	}
 	var failures []error
 	for _, entry := range entries {
@@ -150,26 +150,18 @@ func (l *Library) removeExpired(now time.Time) (interrupted []job, err error) {
 			failures = append(failures, err)
 			continue
 		}
-		if now.Sub(info.ModTime()) <= l.retention {
-			continue
+		if now.Sub(info.ModTime()) > l.retention {
+			failures = append(failures, removeIfPresent(filepath.Join(l.directory, entry.Name())))
 		}
-		path := filepath.Join(l.directory, entry.Name())
-		if filepath.Ext(path) == jobSuffix {
-			// A job that cannot be read names no video, and goes like the rest.
-			if expired, err := readJob(path); err == nil && !expired.isFinished() && expired.VideoID != "" {
-				interrupted = append(interrupted, expired)
-			}
-		}
-		failures = append(failures, removeIfPresent(path))
 	}
-	return interrupted, errors.Join(failures...)
+	return errors.Join(failures...)
 }
 
-// claim takes one of the host's places. A video that already runs on the ML node never waits for one.
-func (l *Library) claim(isOnNode bool) (release func(), isClaimed bool) {
+// claim takes one of the host's places. A video the ML node has finished never waits for one.
+func (l *Library) claim(isMade bool) (release func(), isClaimed bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if !isOnNode && l.running >= l.maxRunning {
+	if !isMade && l.running >= l.maxRunning {
 		return nil, false
 	}
 	l.running++
@@ -181,10 +173,7 @@ func (l *Library) claim(isOnNode bool) (release func(), isClaimed bool) {
 }
 
 func (l *Library) load(key videoKey) (job, error) {
-	return readJob(l.path(key, jobSuffix))
-}
-
-func readJob(path string) (job, error) {
+	path := l.path(key, jobSuffix)
 	info, err := os.Stat(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return job{}, ErrNotFound

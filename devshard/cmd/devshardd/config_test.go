@@ -272,3 +272,32 @@ func TestVideoSettingsComeFromTheEnvironment(t *testing.T) {
 		})
 	}
 }
+
+// Test flow:
+//  1. Load the configuration with the ML nodes' address of this host unset, set, and malformed.
+//  2. Assert it has no default, loses a trailing slash, and a malformed one is an error that names the variable.
+func TestCallbackAddressComesFromTheEnvironment(t *testing.T) {
+	for value, want := range map[string]string{
+		"":                         "",
+		"http://versiond:8080/":    "http://versiond:8080",
+		"https://host.example/api": "https://host.example/api",
+		"versiond:8080":            "error",
+		"ftp://versiond":           "error",
+		"http://":                  "error",
+		"http://user@host":         "error",
+		"http://host?key=1":        "error",
+	} {
+		t.Run(value, func(t *testing.T) {
+			t.Setenv(mlCallbackURLEnv, value)
+			t.Setenv("DEVSHARD_BINARY_LOG_VERSION", "")
+			config, err := loadRuntimeConfig(nil, "v6", "v6")
+			if want == "error" {
+				require.ErrorContains(t, err, mlCallbackURLEnv)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, want, config.MLCallbackURL)
+			require.Equal(t, want == "", newVideoRelay(config) == nil)
+		})
+	}
+}

@@ -101,7 +101,8 @@ type HostManager struct {
 
 	binaryVersion string
 
-	videos *video.Library
+	videos     *video.Library
+	videoSteps *video.Runner
 
 	// Testenv-only payload withholding (DEVSHARD_TESTENV_PAYLOAD_*). Zero status is off.
 	payloadFaultStatus int
@@ -1544,6 +1545,9 @@ func (m *HostManager) Register(g *echo.Group) {
 		lookup := hostRPCLookup{m: m}
 		payloads := rpcserver.NewPayloadHandler(lookup, m.ServeRPCGetPayload)
 		payloads.SetUnboundGetPayload(m.ServeUnboundGetPayload)
+		if m.videoSteps != nil {
+			payloads.SetOpenVideo(m.ServeOpenVideo)
+		}
 		opts = append(opts, devshardserver.WithPeerRPC(
 			auth,
 			rpcserver.NewSessionHandler(lookup),

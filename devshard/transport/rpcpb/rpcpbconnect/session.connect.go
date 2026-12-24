@@ -50,6 +50,9 @@ const (
 	// SessionServiceChallengeReceiptProcedure is the fully-qualified name of the SessionService's
 	// ChallengeReceipt RPC.
 	SessionServiceChallengeReceiptProcedure = "/devshard.transport.v1.SessionService/ChallengeReceipt"
+	// SessionServiceRequestCheckProcedure is the fully-qualified name of the SessionService's
+	// RequestCheck RPC.
+	SessionServiceRequestCheckProcedure = "/devshard.transport.v1.SessionService/RequestCheck"
 	// SessionServiceGetDiffsProcedure is the fully-qualified name of the SessionService's GetDiffs RPC.
 	SessionServiceGetDiffsProcedure = "/devshard.transport.v1.SessionService/GetDiffs"
 	// SessionServiceGetMempoolProcedure is the fully-qualified name of the SessionService's GetMempool
@@ -70,6 +73,7 @@ type SessionServiceClient interface {
 	VerifyTimeout(context.Context, *connect.Request[rpcpb.SignedEnvelope]) (*connect.Response[rpcpb.VerifyTimeoutResponse], error)
 	VerifyErrorMiss(context.Context, *connect.Request[rpcpb.SignedEnvelope]) (*connect.Response[rpcpb.VerifyErrorMissResponse], error)
 	ChallengeReceipt(context.Context, *connect.Request[rpcpb.SignedEnvelope]) (*connect.Response[rpcpb.ChallengeReceiptResponse], error)
+	RequestCheck(context.Context, *connect.Request[rpcpb.SignedEnvelope]) (*connect.Response[rpcpb.RequestCheckResponse], error)
 	GetDiffs(context.Context, *connect.Request[rpcpb.GetDiffsRequest]) (*connect.Response[rpcpb.GetDiffsResponse], error)
 	GetMempool(context.Context, *connect.Request[rpcpb.GetMempoolRequest]) (*connect.Response[rpcpb.GetMempoolResponse], error)
 	GetState(context.Context, *connect.Request[rpcpb.GetStateRequest]) (*connect.Response[rpcpb.GetStateResponse], error)
@@ -123,6 +127,12 @@ func NewSessionServiceClient(httpClient connect.HTTPClient, baseURL string, opts
 			connect.WithSchema(sessionServiceMethods.ByName("ChallengeReceipt")),
 			connect.WithClientOptions(opts...),
 		),
+		requestCheck: connect.NewClient[rpcpb.SignedEnvelope, rpcpb.RequestCheckResponse](
+			httpClient,
+			baseURL+SessionServiceRequestCheckProcedure,
+			connect.WithSchema(sessionServiceMethods.ByName("RequestCheck")),
+			connect.WithClientOptions(opts...),
+		),
 		getDiffs: connect.NewClient[rpcpb.GetDiffsRequest, rpcpb.GetDiffsResponse](
 			httpClient,
 			baseURL+SessionServiceGetDiffsProcedure,
@@ -158,6 +168,7 @@ type sessionServiceClient struct {
 	verifyTimeout    *connect.Client[rpcpb.SignedEnvelope, rpcpb.VerifyTimeoutResponse]
 	verifyErrorMiss  *connect.Client[rpcpb.SignedEnvelope, rpcpb.VerifyErrorMissResponse]
 	challengeReceipt *connect.Client[rpcpb.SignedEnvelope, rpcpb.ChallengeReceiptResponse]
+	requestCheck     *connect.Client[rpcpb.SignedEnvelope, rpcpb.RequestCheckResponse]
 	getDiffs         *connect.Client[rpcpb.GetDiffsRequest, rpcpb.GetDiffsResponse]
 	getMempool       *connect.Client[rpcpb.GetMempoolRequest, rpcpb.GetMempoolResponse]
 	getState         *connect.Client[rpcpb.GetStateRequest, rpcpb.GetStateResponse]
@@ -194,6 +205,11 @@ func (c *sessionServiceClient) ChallengeReceipt(ctx context.Context, req *connec
 	return c.challengeReceipt.CallUnary(ctx, req)
 }
 
+// RequestCheck calls devshard.transport.v1.SessionService.RequestCheck.
+func (c *sessionServiceClient) RequestCheck(ctx context.Context, req *connect.Request[rpcpb.SignedEnvelope]) (*connect.Response[rpcpb.RequestCheckResponse], error) {
+	return c.requestCheck.CallUnary(ctx, req)
+}
+
 // GetDiffs calls devshard.transport.v1.SessionService.GetDiffs.
 func (c *sessionServiceClient) GetDiffs(ctx context.Context, req *connect.Request[rpcpb.GetDiffsRequest]) (*connect.Response[rpcpb.GetDiffsResponse], error) {
 	return c.getDiffs.CallUnary(ctx, req)
@@ -222,6 +238,7 @@ type SessionServiceHandler interface {
 	VerifyTimeout(context.Context, *connect.Request[rpcpb.SignedEnvelope]) (*connect.Response[rpcpb.VerifyTimeoutResponse], error)
 	VerifyErrorMiss(context.Context, *connect.Request[rpcpb.SignedEnvelope]) (*connect.Response[rpcpb.VerifyErrorMissResponse], error)
 	ChallengeReceipt(context.Context, *connect.Request[rpcpb.SignedEnvelope]) (*connect.Response[rpcpb.ChallengeReceiptResponse], error)
+	RequestCheck(context.Context, *connect.Request[rpcpb.SignedEnvelope]) (*connect.Response[rpcpb.RequestCheckResponse], error)
 	GetDiffs(context.Context, *connect.Request[rpcpb.GetDiffsRequest]) (*connect.Response[rpcpb.GetDiffsResponse], error)
 	GetMempool(context.Context, *connect.Request[rpcpb.GetMempoolRequest]) (*connect.Response[rpcpb.GetMempoolResponse], error)
 	GetState(context.Context, *connect.Request[rpcpb.GetStateRequest]) (*connect.Response[rpcpb.GetStateResponse], error)
@@ -271,6 +288,12 @@ func NewSessionServiceHandler(svc SessionServiceHandler, opts ...connect.Handler
 		connect.WithSchema(sessionServiceMethods.ByName("ChallengeReceipt")),
 		connect.WithHandlerOptions(opts...),
 	)
+	sessionServiceRequestCheckHandler := connect.NewUnaryHandler(
+		SessionServiceRequestCheckProcedure,
+		svc.RequestCheck,
+		connect.WithSchema(sessionServiceMethods.ByName("RequestCheck")),
+		connect.WithHandlerOptions(opts...),
+	)
 	sessionServiceGetDiffsHandler := connect.NewUnaryHandler(
 		SessionServiceGetDiffsProcedure,
 		svc.GetDiffs,
@@ -309,6 +332,8 @@ func NewSessionServiceHandler(svc SessionServiceHandler, opts ...connect.Handler
 			sessionServiceVerifyErrorMissHandler.ServeHTTP(w, r)
 		case SessionServiceChallengeReceiptProcedure:
 			sessionServiceChallengeReceiptHandler.ServeHTTP(w, r)
+		case SessionServiceRequestCheckProcedure:
+			sessionServiceRequestCheckHandler.ServeHTTP(w, r)
 		case SessionServiceGetDiffsProcedure:
 			sessionServiceGetDiffsHandler.ServeHTTP(w, r)
 		case SessionServiceGetMempoolProcedure:
@@ -348,6 +373,10 @@ func (UnimplementedSessionServiceHandler) VerifyErrorMiss(context.Context, *conn
 
 func (UnimplementedSessionServiceHandler) ChallengeReceipt(context.Context, *connect.Request[rpcpb.SignedEnvelope]) (*connect.Response[rpcpb.ChallengeReceiptResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("devshard.transport.v1.SessionService.ChallengeReceipt is not implemented"))
+}
+
+func (UnimplementedSessionServiceHandler) RequestCheck(context.Context, *connect.Request[rpcpb.SignedEnvelope]) (*connect.Response[rpcpb.RequestCheckResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("devshard.transport.v1.SessionService.RequestCheck is not implemented"))
 }
 
 func (UnimplementedSessionServiceHandler) GetDiffs(context.Context, *connect.Request[rpcpb.GetDiffsRequest]) (*connect.Response[rpcpb.GetDiffsResponse], error) {

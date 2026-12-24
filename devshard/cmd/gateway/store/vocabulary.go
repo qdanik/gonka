@@ -32,3 +32,29 @@ const (
 	VideoFailureHostSilent     VideoFailure = "host_unavailable"
 	VideoFailureInterrupted    VideoFailure = "interrupted"
 )
+
+// CheckState is where a requested check stands, as a row stores it and a caller reads it. See ../checks/README.md, "States".
+type CheckState string
+
+const (
+	CheckWaiting          CheckState = "waiting"
+	CheckValid            CheckState = "valid"
+	CheckVoteOpen         CheckState = "vote_open"
+	CheckInvalidated      CheckState = "invalidated"
+	CheckValidatedByVote  CheckState = "validated_by_vote"
+	CheckVoteUnresolved   CheckState = "vote_unresolved"
+	CheckNoHostCouldCheck CheckState = "no_host_could_check"
+	CheckNoResult         CheckState = "no_result"
+	CheckNotChecked       CheckState = "not_checked"
+)
+
+// CheckNote is why a requested check waits or was not made, as a row stores it and a caller reads it.
+type CheckNote string
+
+const (
+	CheckNoteNone                CheckNote = ""
+	CheckNoteTooLate             CheckNote = "too_late"
+	CheckNoteNotFinished         CheckNote = "not_finished"
+	CheckNoteExecutorUnreachable CheckNote = "executor_unreachable"
+	CheckNoteEscrowClosed        CheckNote = "escrow_closed"
+)

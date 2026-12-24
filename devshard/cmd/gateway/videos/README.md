@@ -24,7 +24,7 @@ The routes are in [`api/videos.go`](../api/videos.go), the records in [`store/vi
 | `size` | `<width>x<height>`, each side 16 to 4096 | `1280x720` |
 | `seconds` | 1 to 120, a number or the same number as text, which is how OpenAI's clients send it | 4 |
 | `fps` | 1 to 120 | 24 |
-| `num_inference_steps` | 1 to 100 | the model's |
+| `num_inference_steps` | 3 to 100 | the model's |
 | `guidance_scale` | 0 to 20 | the model's |
 | `seed` | an integer from −9007199254740991 to 9007199254740991 (2^53 − 1), because a larger one loses digits in the canonical prompt | the model's |
 
@@ -38,14 +38,14 @@ These are the host's own bounds. A model takes less than that: when its node ref
 2. `exchange` sends the nonce, whether or not the client is still there, because an unsent nonce is paid in full. It leaves 5 seconds after the receipt: the host works on without the connection.
 3. Until the escrow has the host's valid receipt, the same nonce goes to the same host again every 5 seconds: a send may be lost on the way, and only a receipt the escrow accepted counts, not that the host answered. When the nonce's refusal falls due, about 65 seconds after the order, the gateway votes once. The video fails only when that vote refunded the nonce; otherwise the group knows of the host's work, and the video is followed.
 4. `follow` asks the host for the status every 5 seconds and stores what changed. A client's `GET` reads the store and not the host, except for the words of a refused request ("The file").
-5. When the host is done, the same nonce is sent again: the host answers with its stored record and its finish, which closes the nonce at its price or at zero.
+5. When the host is done, the same nonce is sent again: the host answers with its stored record and its finish, which closes the nonce at its price or at zero. The record repeats the prompt, so an exchange keeps up to 2 MiB of the answer; a longer one is not read, and the video ends as one whose finish cannot be fetched.
 
 | What happens | How it ends |
 | --- | --- |
 | no valid receipt until the refusal is due | `failed`, `host_unavailable`, once the refusal vote gave the escrow its money back |
 | the refusal vote does not pass | followed as below: the host may be out of the gateway's reach alone |
 | the host refuses or cannot make it | `failed` with the reason, at no cost |
-| the host restarts midway | the nonce is sent again and the host resumes the video |
+| the host restarts midway | the nonce is sent again: the host hands over the video if its ML node had finished it, and fails it at no cost otherwise |
 | the host goes silent | polled until the nonce's execution deadline, then `failed`, `host_unavailable`; the sweep of overdue nonces votes on it as on any other |
 | the host says the video is made, and its finish cannot be fetched by the deadline | what the host said last holds: `completed`, with the file |
 
@@ -67,6 +67,6 @@ The file stays with the host, 24 hours by default (`DEVSHARD_VIDEO_RETENTION`), 
 
 - One byte range is passed on. A request for several gets the whole file: a host would answer it with a multipart body, which is not a video.
 - A failed video has no file, so its record is deleted even when its host cannot be reached or answers 409: a host does so while it still works on a video the gateway has given up, or when it was interrupted. What the host keeps of it goes with the host's retention.
-- The gateway does not look into the file. Validators check that the claimed tokens match the request, not that the video shows what was asked for, so an unknown host can return any file.
+- The gateway does not look into the file, and no other host does. Validators check the tokens the video claims and one step of its generation ([`devshard/docs/video-generation.md`](../../../docs/video-generation.md), "How another host checks a video"), not that the file shows what was asked for, so an unknown host can return any file.
 - The host's text on a refused request may quote the prompt. It is read from the host when the client asks and never stored or logged; the log keeps the status of a refusal.
 - A record is removed a week after its deadline, when the next video is ordered.

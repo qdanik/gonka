@@ -12,6 +12,7 @@ import (
 	"devshard"
 	"devshard/bridge"
 	"devshard/heightsync"
+	"devshard/host"
 	"devshard/observability"
 	"devshard/storage"
 	"devshard/transport"
@@ -376,6 +377,37 @@ func (h *SessionHandler) VerifyErrorMiss(ctx context.Context, req *connect.Reque
 		return nil, mapCoreError(err)
 	}
 	return connect.NewResponse(transport.VerifyErrorMissResponseToProto(resp)), nil
+}
+
+func (h *SessionHandler) RequestCheck(ctx context.Context, req *connect.Request[rpcpb.SignedEnvelope]) (*connect.Response[rpcpb.RequestCheckResponse], error) {
+	if req == nil || req.Msg == nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("nil request"))
+	}
+	_, srv, payload, err := h.openSignedOwner(ctx, req.Msg, "rpc_request_check")
+	if err != nil {
+		return nil, err
+	}
+	var inner rpcpb.RequestCheckRequest
+	if err := unmarshalPayload(payload, &inner); err != nil {
+		return nil, err
+	}
+	diffs := make([]types.Diff, 0, len(inner.GetDiffs()))
+	for _, d := range inner.GetDiffs() {
+		diff, err := transport.DiffFromJSON(transport.DiffJSONFromProto(d))
+		if err != nil {
+			return nil, connect.NewError(connect.CodeInvalidArgument, err)
+		}
+		diffs = append(diffs, diff)
+	}
+	type checkCore interface {
+		ServeRequestCheck(inferenceID uint64, diffs []types.Diff) host.CheckAnswer
+	}
+	core, ok := srv.(checkCore)
+	if !ok {
+		return nil, unimplementedCore()
+	}
+	answer := core.ServeRequestCheck(inner.GetInferenceId(), diffs)
+	return connect.NewResponse(&rpcpb.RequestCheckResponse{Answer: rpcpb.CheckAnswer(answer)}), nil
 }
 
 func (h *SessionHandler) ChallengeReceipt(ctx context.Context, req *connect.Request[rpcpb.SignedEnvelope]) (*connect.Response[rpcpb.ChallengeReceiptResponse], error) {

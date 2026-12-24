@@ -26,7 +26,7 @@ import (
 const (
 	receiptTimeout = 50 * time.Second
 	afterReceipt   = 5 * time.Second
-	maxRecordBytes = 64 << 10
+	maxRecordBytes = 2 << 20
 )
 
 // sendFunc delivers the video's nonce; isTaken holds once the escrow has the host's valid receipt for it.

@@ -102,6 +102,7 @@ func TestDefaultsMatchSpec(t *testing.T) {
 		{"TimeoutSweep.BudgetPerTick", configuration.TimeoutSweep.BudgetPerTick, int64(8)},
 		{"TimeoutSweep.GraceSeconds", configuration.TimeoutSweep.GraceSeconds, int64(120)},
 		{"HeightSync.Enabled", configuration.HeightSync.Enabled, true},
+		{"RequestedChecks.Enabled", configuration.RequestedChecks.Enabled, false},
 		{"HeightSync.RequireSeed", configuration.HeightSync.RequireSeed, true},
 		{"HeightSync.QuietSettleDelayMS", configuration.HeightSync.QuietSettleDelayMS, user.DefaultQuietSettleDelay.Milliseconds()},
 		{"NonceAccounting.RetentionEpochs", configuration.NonceAccounting.RetentionEpochs, int64(2)},

@@ -99,6 +99,30 @@ message VerifyErrorMissResponse {
   string         reject_cause = 5;
 }
 
+// RequestCheckRequest asks this host to validate another host's finished answer.
+message RequestCheckRequest {
+  uint64        inference_id = 1;
+  repeated Diff diffs        = 2;
+}
+
+// CheckAnswer is TAKEN when the check is queued, or the rule that refuses it. CANNOT_CHECK means that this host cannot judge this answer.
+enum CheckAnswer {
+  CHECK_ANSWER_UNSPECIFIED     = 0;
+  CHECK_ANSWER_TAKEN           = 1;
+  CHECK_ANSWER_ALREADY_CHECKED = 2;
+  CHECK_ANSWER_NOT_FINISHED    = 3;
+  CHECK_ANSWER_TOO_LATE        = 4;
+  CHECK_ANSWER_QUOTA           = 5;
+  CHECK_ANSWER_NO_CREDIT       = 6;
+  CHECK_ANSWER_OWN_ANSWER      = 7;
+  CHECK_ANSWER_CANNOT_CHECK    = 8;
+  CHECK_ANSWER_UNAVAILABLE     = 9;
+}
+
+message RequestCheckResponse {
+  CheckAnswer answer = 1;
+}
+
 message ChallengeReceiptRequest {
   uint64        inference_id = 1;
   Payload       payload      = 2;
@@ -156,6 +180,7 @@ service SessionService {
   rpc VerifyTimeout(SignedEnvelope) returns (VerifyTimeoutResponse);
   rpc VerifyErrorMiss(SignedEnvelope) returns (VerifyErrorMissResponse);
   rpc ChallengeReceipt(SignedEnvelope) returns (ChallengeReceiptResponse);
+  rpc RequestCheck(SignedEnvelope) returns (RequestCheckResponse);
   rpc GetDiffs(GetDiffsRequest) returns (GetDiffsResponse);
   rpc GetMempool(GetMempoolRequest) returns (GetMempoolResponse);
   rpc GetState(GetStateRequest) returns (GetStateResponse);

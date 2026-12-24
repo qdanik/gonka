@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -31,6 +32,8 @@ const (
 	defaultMaxRunningVideos = 2
 	defaultVideoRetention   = 24 * time.Hour
 	minVideoRetention       = time.Hour
+
+	mlCallbackURLEnv = "DEVSHARD_ML_CALLBACK_URL"
 )
 
 var sdkConfigOnce sync.Once
@@ -59,6 +62,7 @@ type runtimeConfig struct {
 	TapeSettings            inference.TapeSettings
 	ShutdownGrace           time.Duration
 	MaxRunningVideos        int
+	MLCallbackURL           string
 	VideoRetention          time.Duration
 	Node                    ChainNodeConfig
 }
@@ -183,6 +187,11 @@ func loadRuntimeConfig(args []string, protocolVersion, linkBinaryVersion string)
 		return runtimeConfig{}, fmt.Errorf("DEVSHARD_VIDEO_RETENTION: %s is shorter than %s, which a running video may need", videoRetention, minVideoRetention)
 	}
 
+	mlCallbackURL, err := parseCallbackURL(mlCallbackURLEnv)
+	if err != nil {
+		return runtimeConfig{}, err
+	}
+
 	return runtimeConfig{
 		Port:                        *port,
 		AdminAddr:                   strings.TrimSpace(os.Getenv("DEVSHARD_ADMIN_ADDR")),
@@ -202,6 +211,7 @@ func loadRuntimeConfig(args []string, protocolVersion, linkBinaryVersion string)
 		TapeSettings:                tapeSettings,
 		ShutdownGrace:               shutdownGrace,
 		MaxRunningVideos:            maxRunningVideos,
+		MLCallbackURL:               mlCallbackURL,
 		VideoRetention:              videoRetention,
 		Node:                        loadNodeConfigFromEnv(),
 	}, nil
@@ -354,6 +364,19 @@ func parseCountEnv(key string, fallback int) (int, error) {
 		return 0, fmt.Errorf("%s: %q is not a count", key, value)
 	}
 	return count, nil
+}
+
+// parseCallbackURL reads the address of this host that its ML nodes use. Empty means they have none.
+func parseCallbackURL(key string) (string, error) {
+	value := strings.TrimRight(strings.TrimSpace(os.Getenv(key)), "/")
+	if value == "" {
+		return "", nil
+	}
+	address, err := url.Parse(value)
+	if err != nil || address.Host == "" || (address.Scheme != "http" && address.Scheme != "https") || address.User != nil || address.RawQuery != "" || address.Fragment != "" {
+		return "", fmt.Errorf("%s: want http(s)://host[:port][/path]", key)
+	}
+	return value, nil
 }
 
 func envOr(key, fallback string) string {

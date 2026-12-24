@@ -12,4 +12,5 @@ const (
 	refusalServableReason     = "refused_request_is_servable"
 	linkedMediaServedReason   = "linked_media_was_served"
 	falseVideoClaimReason     = "false_video_claim"
+	falseVideoReason          = "video_check_failed"
 )

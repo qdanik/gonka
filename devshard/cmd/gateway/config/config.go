@@ -156,6 +156,11 @@ type Perf struct {
 	HostStalenessSeconds     int64
 }
 
+// RequestedChecks lets operators and clients send a finished answer to another host for a check. See ../docs/operations.md, "Requested checks".
+type RequestedChecks struct {
+	Enabled bool
+}
+
 // HeightSync groups the escrow's height cadence. See ../docs/escrows.md, "Height sync".
 type HeightSync struct {
 	Enabled            bool
@@ -213,21 +218,22 @@ type TimeoutSweep struct {
 
 // Config is the complete immutable gateway configuration snapshot.
 type Config struct {
-	Server     Server
-	Chain      Chain
-	Tx         Tx
-	Limits     Limits
-	Modes      Modes
-	Rotation   Rotation
-	Cache      Cache
-	Accounting Accounting
-	Capture    Capture
-	Stream     Stream
-	Perf       Perf
-	HostPing   HostPing
-	HeightSync HeightSync
-	Engine     Engine
-	Scheduler  Scheduler
+	Server          Server
+	Chain           Chain
+	Tx              Tx
+	Limits          Limits
+	Modes           Modes
+	Rotation        Rotation
+	Cache           Cache
+	Accounting      Accounting
+	Capture         Capture
+	Stream          Stream
+	Perf            Perf
+	HostPing        HostPing
+	HeightSync      HeightSync
+	RequestedChecks RequestedChecks
+	Engine          Engine
+	Scheduler       Scheduler
 
 	TimeoutSweep TimeoutSweep
 

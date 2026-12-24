@@ -15,6 +15,7 @@ Three tiers, and the tier decides both who may call it and whether the kill swit
 | `/devshard/{id}/v1/chat/completions`, `.../models`, `.../status` | as above, pinned to one escrow | no |
 | `/metrics`, `/healthz` | none | yes — the gateway's compose healthcheck reads `/healthz`, which answers 200 without checking anything else ([`deploy/README.md`](../deploy/README.md)); at most 4 scrapes run at once and each is cut at 10 s, both answered 503 ([`metrics/README.md`](../metrics/README.md), "Scrapes") |
 | `/v1/requests/{id}` | admin | yes |
+| `/v1/requests/{id}/check`, `/v1/videos/{id}/check` | the API key the answer or the video was requested with; exists only with `GATEWAY_REQUESTED_CHECKS_ENABLED` ("Requested checks" below) | no |
 | `/devshard/{id}/v1/finalize`, `.../state`, `.../debug/*` | admin | yes |
 | `/v1/admin/*`, `/v1/debug/rotation`, `/v1/debug/memstats`, `/v1/debug/heightsync` | admin | yes |
 | `/debug/pprof/*` | admin | yes |
@@ -140,7 +141,7 @@ These are the model's filters under shorter names, one stored setting: a change 
 - its hosts take the kind at all. A host that answers it takes none is passed over for another, and the client gets its 400 only when every host asked said the same; `media_refusals` in `/v1/admin/hosts` counts those answers per host;
 - every host's vLLM can decode audio, checked with one clip per host before `audio` is turned on: a host that answers with a 5xx instead of a refusal takes a miss for each such request, and `media_refusals` does not count it;
 - one real request is answered, and the validation verdicts on it are clean;
-- the model tells pictures apart: [`modalities/evals/images`](../modalities/evals/images/README.md) asks a live gateway's model whether statements about a golden set of pictures are true, false or undecidable, and scores it.
+- the model tells pictures apart: ask it about a few pictures whose content you know.
 
 **Leave video off for clients you do not trust.** The gateway bounds a video's bytes and count, never its length or dimensions, which it cannot read without decoding, so a small file can cost a host a lot of memory. vLLM bounds that memory for one request only from 0.35.0 (GHSA-7rxr-ww25-94x6, GHSA-f5pj-75hm-7f5c), so hosts on 0.30 are still exposed.
 
@@ -197,12 +198,12 @@ The first two answer the same object:
 
 **Before turning it on**, check that:
 
-- the model's hosts run devshard v6.2.0 or later, with an ML node that serves vLLM-Omni's `/v1/videos` and a node manager that keeps a node locked for as long as a video takes. An older devshard refuses the body as a malformed chat;
+- the model's hosts run devshard v6.2.0 or later, with an ML node that has the video plugin for vLLM-Omni ([`devshard/docs/video-generation.md`](../../../docs/video-generation.md), "What the ML node has to serve") and a node manager that keeps a node locked for as long as a video takes. An older devshard refuses the body as a malformed chat;
 - no shadow host applies to the model. A video order cannot be repeated as a probe, so the nonce of a shadow host would wait for a chat that never comes and the escrow would serve nobody. Where the network names shadow hosts, give the model an empty list: `{"models":{"<model>":{"participants":{"shadow":[]}}}}` ("The participants setting").
 
 **Decide who may order.** No limit is per caller: one caller can take every place on the hosts and spend the escrows up to `max_tokens` a video. Keep the model's `access` at `api_key` or `admin_only`, never `open` ("Who may call what").
 
-**A host's file is not verified.** Validators check the tokens a host claims, not what the video shows, so turn generation on for a model whose hosts you know. The file stays on the host, 24 hours by default, and is gone if the host is.
+**A host's file is not verified.** Validators check the tokens a host claims and one step of the generation, and in this version a failed step is only logged. Nobody checks what the file shows, so turn generation on for a model whose hosts you know. The file stays on the host, 24 hours by default, and is gone if the host is.
 
 `video generated` (Info) and `video not generated` (Warn) carry the video's id as `request`, its `escrow`, `nonce`, `host`, `model` and `duration_ms`, and the second a `reason`: `request_refused`, `host_busy`, `generation_failed`, `timed_out`, `host_unavailable` or `interrupted`. An `error` on it holds only the status when a host refused the nonce, never the host's text. `video request failed` (Warn) is a client's call that failed on a host or on the store: the client reads a general sentence, the line has the cause. `a video's state was not saved` (Error) carries the `escrow` and `nonce`: the store refused the write, so a restart may follow the video from an older state.
 
@@ -382,6 +383,7 @@ Signing keys are addressed **by the name of the variable that holds them**, neve
 | `GATEWAY_TIMEOUT_SWEEP_GRACE_SECONDS` | 120 | how far past its deadline a nonce must be before the sweep claims it from its own race |
 | `DEVSHARD_POC_REQUEST_MODE` | relaxed | `relaxed` keeps serving through proof-of-compute; `off` refuses new requests while the chain blocks them; in either mode the funding planner funds through a confirmation PoC and pauses only for an epoch PoC (in `relaxed` mode outside the bridge window) |
 | `GATEWAY_HEIGHT_SYNC_ENABLED` | true | whether the escrow's heartbeat cadence runs. Turn it off for a fleet whose hosts do not carry height sync, or every interval logs a heartbeat it could not stamp ([`docs/escrows.md`](escrows.md), "Height sync") |
+| `GATEWAY_REQUESTED_CHECKS_ENABLED` | false | whether an operator and a client can send a finished answer to a check by another host ("Requested checks" below) |
 | `DEVSHARD_HEIGHTSYNC_HEARTBEAT` | false | whether a quiet escrow composes heartbeat turns; on only for true/1/on. A finished request's leftovers settle either way ([`docs/escrows.md`](escrows.md), "Height sync") |
 | `DEVSHARD_REQUIRE_HEIGHT_SEED` | true | whether a session chases a host-signed tip from the moment it opens and reports `seed_incomplete` when it cannot. It does not refuse requests — see [`docs/escrows.md`](escrows.md), "Height sync". Off in the e2e stand |
 | `DEVSHARD_HEIGHTSYNC_K` / `DEVSHARD_HEIGHTSYNC_SLOTS` | 10 / 1 | the anchor cadence carried on the height-sync envelope |
@@ -454,19 +456,20 @@ These are read the same way and rarely need changing. Where a knob has a longer 
 2. the warmup prober starts;
 3. the host pings start — observability alone, and they read the live set per wave, so starting before anything is published costs nothing ([`hostping/README.md`](../hostping/README.md));
 4. `seedDevshards` applies `escrows_json` to the store — a seeded escrow that names no key variable is **refused**, not silently accepted. It leaves a row it already holds alone, but settlement deletes the row of an escrow it settled, so on every later boot the seed writes that escrow back as active;
-5. `publishEscrows` opens a session per active escrow and publishes it for routing, bounded by `MaxConcurrentRuntimeBuilds` (16) so a large set does not open 200 sessions at once. An escrow the chain no longer has is marked inactive; one the chain reports settled is refused before its session opens (`bridge.ErrEscrowSettled`) and its row is deleted, as settlement deletes it, so a seed written back by step 4 is never published or routed; one whose key is missing, or whose session would not open for any other reason, stays active and unpublished, is logged as `devshard could not be opened, retrying`, and is retried every lifecycle tick (15 s) until it opens, so one escrow never keeps the others from serving. A group member the chain no longer lists does not stop a session opening: its slot fails every call as a down host's would (`user.ErrHostAbsentFromChain`) until the session is reopened, which step 10 does once the chain lists the participant again;
+5. `publishEscrows` opens a session per active escrow and publishes it for routing, bounded by `MaxConcurrentRuntimeBuilds` (16) so a large set does not open 200 sessions at once. An escrow the chain no longer has is marked inactive; one the chain reports settled is refused before its session opens (`bridge.ErrEscrowSettled`) and its row is deleted, as settlement deletes it, so a seed written back by step 4 is never published or routed; one whose key is missing, or whose session would not open for any other reason, stays active and unpublished, is logged as `devshard could not be opened, retrying`, and is retried every lifecycle tick (15 s) until it opens, so one escrow never keeps the others from serving. A group member the chain no longer lists does not stop a session opening: its slot fails every call as a down host's would (`user.ErrHostAbsentFromChain`) until the session is reopened, which step 11 does once the chain lists the participant again;
 6. the nonce ledger starts, so nothing above it files a fact into a sink that is not yet reading;
 7. the refusal votes a previous process left owed in the store are owed again, each holding its escrow until it posts, so the lifecycle below does not settle an escrow ahead of the vote; a vote whose escrow did not open in step 5 is dropped ([race.md](./race.md), "Owed refusal votes across a restart");
 8. the videos a previous process left unfinished are followed again ([`videos/README.md`](../videos/README.md), "Restart");
 9. the escrow lifecycle manager starts its 15 s tick;
-10. the store's write notifications start republishing escrows on change, and on a timer while step 5 left an escrow unopened; the same loop probes the chain for participants absent when an escrow's session opened, and reopens that escrow once one is listed again, all of a model's such escrows in the same probe while another escrow of the model with no dead slot serves it ([routing.md](./routing.md), "A slot the chain did not list at open");
-11. the HTTP listener opens — **last**, so the first request meets a gateway that is fully assembled.
+10. the requested checks start their 30 s step when `GATEWAY_REQUESTED_CHECKS_ENABLED` is on, after the escrows they read are published;
+11. the store's write notifications start republishing escrows on change, and on a timer while step 5 left an escrow unopened; the same loop probes the chain for participants absent when an escrow's session opened, and reopens that escrow once one is listed again, all of a model's such escrows in the same probe while another escrow of the model with no dead slot serves it ([routing.md](./routing.md), "A slot the chain did not list at open");
+12. the HTTP listener opens — **last**, so the first request meets a gateway that is fully assembled.
 
 `startAll` stops at the first step that fails and names it, and `serve` shuts down cleanly rather than serving half-built. Steps 4, 5, 7 and 8 are the only ones that can fail: the rest start a goroutine or a listener and return. Steps 7 and 8 fail only when the store cannot be read. Step 5 fails only when the store cannot be read or a row cannot be retired or marked inactive, not when an escrow's session will not open. A SIGINT or SIGTERM while the gateway is still composing or booting is an ordinary stop: the step it cut short is logged as `gateway stopped before its boot was over`, what was opened is closed, after a boot step by the shutdown below, and the process exits 0 (`bootFailure`). A step that fails for a reason of its own exits 1, before the signal or after it.
 
 ## Shutdown
 
-`app/lifecycle.go`, `serve` and `shutdownOrder`. Before the first step, `serve` cancels the background context the chain observer, warmup prober, host pings, nonce ledger, escrow lifecycle and devshard-write republish were started under (`stopThenShutDown`), after a boot that failed as after a signal. Then fifteen steps, in this order, bounded by the grace period, with up to one more second from the journal step's floor:
+`app/lifecycle.go`, `serve` and `shutdownOrder`. Before the first step, `serve` cancels the background context the chain observer, warmup prober, host pings, nonce ledger, escrow lifecycle, requested checks and devshard-write republish were started under (`stopThenShutDown`), after a boot that failed as after a signal. Then sixteen steps, in this order, bounded by the grace period, with up to one more second from the journal step's floor:
 
 | # | Step | Why here |
 | --- | --- | --- |
@@ -474,23 +477,24 @@ These are read the same way and rarely need changing. Where a knob has a longer 
 | 2 | races | in-flight requests finish, and the losers post the votes they owe if those fall due inside the grace period (10 s); a refused nonce's vote falls due about 65 s after its refusal, so one refused in the last minute before a restart is left in the store and posted by the next boot (step 7 of "Boot"), unless its prompt was over 1 MiB or the store's queue was full, in which case finalize pays it in full |
 | 3 | videos | the nonces committed last get up to 2 s to go out, then the waits for hosts end and nothing is voted; the hosts go on generating and the next boot follows them (step 8 of "Boot") |
 | 4 | dispatchers | nothing new reaches a host |
-| 5 | escrow lifecycle | no rotation starts mid-drain |
-| 6 | chain observer | nothing above still needs a snapshot |
-| 7 | nonce sweep | the nonce ledger's sweep stops and the step waits for the sweep in progress, so no sweep reads a closing session or retires an escrow once the live set is emptied |
-| 8 | escrow sessions | **destroys state** the steps above may still use; the nonce ledger takes its last reading of each escrow just before its session closes |
-| 9 | journal | every producer with a shutdown step above has stopped; it drains its queue into the ledger below, waiting for whatever budget remains, or for one second when the steps above leave less, and counts anything later as a late event, such as a line from the warmup, which is only cancelled, or from the republish after a devshard write |
-| 10 | nonce accounting | after every emitter, so the final snapshot holds the counters the run ended with |
-| 11 | runtime params | after the sessions whose schedule it answers for. It cancels the feed and closes the node-manager connection without waiting for an in-flight poll; nothing above it still reads a schedule by then |
-| 12 | height follower | after the sessions that carried its readings; it holds a block subscription and a dialled client |
-| 13 | store | every step above may still write to it |
-| 14 | public API connections | every step above can still reach it; closing earlier just forces a re-dial |
-| 15 | chain connection | every step above can still reach the chain; it is the gRPC connection the gateway dialed for chain reads and transactions, plus the idle HTTP connections of the RPC query fallback |
+| 5 | requested checks | the step in progress ends before the sessions and the store it uses go; open checks go on after the next start |
+| 6 | escrow lifecycle | no rotation starts mid-drain |
+| 7 | chain observer | nothing above still needs a snapshot |
+| 8 | nonce sweep | the nonce ledger's sweep stops and the step waits for the sweep in progress, so no sweep reads a closing session or retires an escrow once the live set is emptied |
+| 9 | escrow sessions | **destroys state** the steps above may still use; the nonce ledger takes its last reading of each escrow just before its session closes |
+| 10 | journal | every producer with a shutdown step above has stopped; it drains its queue into the ledger below, waiting for whatever budget remains, or for one second when the steps above leave less, and counts anything later as a late event, such as a line from the warmup, which is only cancelled, or from the republish after a devshard write |
+| 11 | nonce accounting | after every emitter, so the final snapshot holds the counters the run ended with |
+| 12 | runtime params | after the sessions whose schedule it answers for. It cancels the feed and closes the node-manager connection without waiting for an in-flight poll; nothing above it still reads a schedule by then |
+| 13 | height follower | after the sessions that carried its readings; it holds a block subscription and a dialled client |
+| 14 | store | every step above may still write to it |
+| 15 | public API connections | every step above can still reach it; closing earlier just forces a re-dial |
+| 16 | chain connection | every step above can still reach the chain; it is the gRPC connection the gateway dialed for chain reads and transactions, plus the idle HTTP connections of the RPC query fallback |
 
-`stopAll` runs every step **even after one fails**, except a step marked `needsQuiesced` (step 8): if anything above it failed, work may still be running, so closing the sessions would pull storage out from under it. That step is skipped and the skip is reported. A stream cancelled in step 1 hands its race off to keep running and step 2 waits for it, so a host still generating when the grace period left to step 2 runs out makes that drain overrun and step 8 is skipped (`TestShutdownSkipsEscrowSessionsWhenADrainOverran`).
+`stopAll` runs every step **even after one fails**, except a step marked `needsQuiesced` (step 9): if anything above it failed, work may still be running, so closing the sessions would pull storage out from under it. That step is skipped and the skip is reported. A stream cancelled in step 1 hands its race off to keep running and step 2 waits for it, so a host still generating when the grace period left to step 2 runs out makes that drain overrun and step 9 is skipped (`TestShutdownSkipsEscrowSessionsWhenADrainOverran`).
 
 Each drain is bounded by the grace period but **not cancelled** by it — a step that runs out of time is reported as "abandoned with work still running" rather than killed mid-vote.
 
-The `journal` step (9) is bounded the same way, but with a floor: it waits for its queue for whatever budget remains, or for one second whenever the steps above it leave less than one second of the grace period, so its queue can still reach the ledger, and a close that outlasts that wait is reported as "abandoned with events still queued".
+The `journal` step (10) is bounded the same way, but with a floor: it waits for its queue for whatever budget remains, or for one second whenever the steps above it leave less than one second of the grace period, so its queue can still reach the ledger, and a close that outlasts that wait is reported as "abandoned with events still queued".
 
 **Docker's stop timeout.** Docker sends SIGKILL ten seconds after SIGTERM unless the service sets `stop_grace_period`, and ten seconds is the grace period itself, so a gateway with a stream still open would be killed before the journal drains, the final accounting snapshot is written and the store closes. Both compose files that run the gateway (`deploy/docker-compose.devshard-gateway.yml` and the join stack's `deploy/join/docker-compose.devshard-gateway.yml`) set `stop_grace_period: 30s`, which covers the grace period, the journal's one-second floor and the steps after it. A deployment that raises the grace period raises this with it.
 
@@ -689,6 +693,8 @@ The families no question above needs, with the help text each one exports.
 | `devshard_gateway_participant_prefill_seconds_per_input_token` | Receipt-to-first-content time divided by input tokens, by participant and model. |
 | `devshard_gateway_participant_receipt_seconds` | Time from inference send until receipt confirmation by participant and model. |
 | `devshard_gateway_participant_total_attempt_seconds` | Total inference attempt time by participant and model. |
+| `devshard_gateway_requested_checks_invalid_total` | Requested checks in which the asked host found the participant's answer invalid. |
+| `devshard_gateway_requested_checks_total` | Requested checks by result and by who asked. |
 | `devshard_gateway_served_bindings_total` | Total served streams checked against the Finish their host signed, by verdict. |
 | `devshard_gateway_stream_log_replays_total` | Repeated streamed requests that took over a live stream log, counted when the takeover starts. Like a cache hit it runs no race; it is not counted in the cache hits. |
 
@@ -892,6 +898,54 @@ A chat request whose prompt and `max_tokens` its model's context cannot hold is 
 | a route or its auth tier | `api/routes.go`, `routes()` |
 | what shuts down when | `app/lifecycle.go`, `shutdownOrder` |
 | a metric or its labels | `metrics/` |
+
+## Requested checks
+
+With `GATEWAY_REQUESTED_CHECKS_ENABLED=true` an answer that somebody knows to be broken can be sent to another host for a check. A negative result opens the ordinary validation vote, and an answer the vote rejects is refunded to the escrow. [`checks/README.md`](../checks/README.md) has the states, the order in which hosts are asked and the client's budget.
+
+The operator names the escrow and the nonce. `POST` answers 202 with the check as it stands, `GET` on the same path reads it, also after a restart and after the escrow settled:
+
+```bash
+curl -sS -X POST "$GATEWAY/v1/admin/devshards/93033/checks/412" -H "Authorization: Bearer $ADMIN_KEY"
+curl -sS "$GATEWAY/v1/admin/devshards/93033/checks/412" -H "Authorization: Bearer $ADMIN_KEY"
+```
+
+```json
+{"escrow_id":"93033","nonce":412,"state":"vote_open","votes_valid":0,"votes_invalid":1,"vote_threshold":8,"requested_at":"2026-01-01T12:00:00Z","updated_at":"2026-01-01T12:01:30Z","executor":"gonka1executor","asked_by":"operator","requests":1,"host_answers":{"gonka1checker":"taken"}}
+```
+
+A client names its own answer by the `X-Request-Id` the gateway returned with it, and uses the API key it was requested with:
+
+```bash
+curl -sS -X POST "$GATEWAY/v1/requests/$REQUEST_ID/check" -H "Authorization: Bearer $API_KEY"
+curl -sS "$GATEWAY/v1/requests/$REQUEST_ID/check" -H "Authorization: Bearer $API_KEY"
+```
+
+```json
+{"request_id":"req-1","state":"valid","votes_valid":0,"votes_invalid":0,"vote_threshold":8,"requested_at":"2026-01-01T12:00:00Z","updated_at":"2026-01-01T12:01:30Z"}
+```
+
+A video is named by its own id, with the same replies; `request_id` is then the video's id:
+
+```bash
+curl -sS -X POST "$GATEWAY/v1/videos/$VIDEO_ID/check" -H "Authorization: Bearer $API_KEY"
+curl -sS "$GATEWAY/v1/videos/$VIDEO_ID/check" -H "Authorization: Bearer $API_KEY"
+```
+
+The check of a video can take half an hour on each host asked. In this version a host votes against a video only when it claims other tokens than it costs. Any other failure gives no vote, and such a check ends `no_host_could_check` ([`checks/README.md`](../checks/README.md), "Flow").
+
+The check always covers the attempt that was served. An unknown id, another client's request or video, one that failed, a video that is not finished or was deleted, and a request answered from the response cache all get the same 404. A client over its budget gets 429.
+
+What a check costs:
+
+- **The host asked** replays the answer once, or one step of a video, and is not paid for it.
+- **The other hosts** replay it only if a vote opens.
+- **The executor** hands the payload over once more for every replay, and loses the price of the answer if the vote rejects it.
+- **The escrow** pays the fee of one nonce whenever a pass sequences verdicts. While a check is open the gateway also asks every host of that escrow for its mempool every 30 seconds.
+
+The hosts limit an escrow to 3 checks per executor and one more for every 4 answers that executor finished. A dishonest gateway can therefore make the others replay about a quarter of an executor's answers without paying for it, pick the answers most likely to look wrong, and pick the moment. It cannot invent a result: the asked host replays the answer itself, a majority of the slots has to agree before anything is refunded, and an error answer that claims no tokens or a single missed fetch does not count against the executor ([`devshard/docs/attacks.md`](../../../docs/attacks.md), "Requested checks").
+
+`devshard_gateway_requested_checks_total` counts how checks end, and `devshard_gateway_requested_checks_invalid_total` counts, per executor, those that said "invalid"; that includes an executor that did not hand the payload over. Each finished check writes one `requested check finished` line.
 
 ## One process per escrow set
 
