@@ -475,6 +475,11 @@ type harness struct {
 
 func newHarness(t *testing.T, tune ...func(*config.Config)) *harness {
 	t.Helper()
+	return newHarnessWithChecks(t, nil, tune...)
+}
+
+func newHarnessWithChecks(t *testing.T, requested RequestedChecks, tune ...func(*config.Config)) *harness {
+	t.Helper()
 	configuration := config.Defaults()
 	storageDir := t.TempDir()
 	configuration.Server.StorageDir = storageDir
@@ -529,6 +534,7 @@ func newHarness(t *testing.T, tune ...func(*config.Config)) *harness {
 		HostWindows:  fakeHostWindows{hosts: live.hosts},
 		Telemetry:    live.telemetry,
 		Rejections:   live.rejections,
+		Checks:       requested,
 		LimiterBook:  live.limiterBook,
 		CacheResults: live.cached,
 		Journal:      live.events,

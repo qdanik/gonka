@@ -173,6 +173,16 @@ const (
 	Removed         = "removed"
 )
 
+// What came of an answer that was sent to a check.
+const (
+	Executor     = "executor"
+	Result       = "result"
+	AskedBy      = "asked_by"
+	CheckedBy    = "checked_by"
+	VotesValid   = "votes_valid"
+	VotesInvalid = "votes_invalid"
+)
+
 // Process and transport.
 const (
 	Port             = "port"

@@ -38,7 +38,6 @@ import (
 	"devshard/cmd/gateway/videos"
 	"devshard/cmd/gateway/warmup"
 	"devshard/logging"
-	"devshard/signing"
 	"devshard/transport"
 )
 
@@ -154,6 +153,7 @@ type gateway struct {
 	events       *journal.Journal
 	warmup       *warmup.Prober
 	hostPings    *hostping.Pinger
+	checks       *requestedChecks
 	heights      *heights.Oracle
 	governance   *runtimeParams
 	chain        *commonchain.Client
@@ -255,6 +255,7 @@ func compose(ctx context.Context, values env.Values, storageDir string, gatewayS
 	devshardWork := make(chan struct{}, 1)
 	depletion := &depletionNotice{}
 	finishes := &finishNotice{}
+	answerChecks := &requestedChecks{}
 	shadowProbes := shadow.New(clock, probeBounds{configuration: configHolder, snapshots: observer})
 	escrows, router, prober, err := newRouting(routingDeps{
 		Sessions:     sources.Serving,
@@ -274,12 +275,14 @@ func compose(ctx context.Context, values env.Values, storageDir string, gatewayS
 		Journal:      events,
 		Timeouts:     raceObserver,
 		Shadow:       shadowProbes,
+		Checks:       answerChecks,
 		Now:          clock,
 	})
 	if err != nil {
 		return nil, err
 	}
 	hosts.SetUnvoteableSource(escrows)
+	answerChecks.open(configuration, gatewayStore, escrows, telemetry, events, clock)
 	retention := newSessionRetention(storageDir, configuration.Server.SessionRetentionEpochs, gatewayStore, escrows)
 	observer.Subscribe(func(snapshot chain.PhaseSnapshot) { retention.observe(ctx, snapshot) })
 	observer.Subscribe(func(snapshot chain.PhaseSnapshot) { escrows.ShareChainMaxNonce(snapshot.MaxNonce) })
@@ -404,7 +407,7 @@ func compose(ctx context.Context, values env.Values, storageDir string, gatewayS
 		metrics.NewFundingCollector(fundingModels(manager), deadlineCounts(manager)),
 	)
 
-	server, err := api.New(api.Deps{
+	serverDeps := api.Deps{
 		Config:     configHolder,
 		Escrows:    escrows,
 		Inference:  races,
@@ -443,7 +446,11 @@ func compose(ctx context.Context, values env.Values, storageDir string, gatewayS
 		StatsTokenizerFallbacks: metrics.NewStatsTokenizerRecorder(telemetry),
 		RequestBodies:           requestBodies,
 		MediaBodies:             mediaBodies,
-	})
+	}
+	if answerChecks.service != nil {
+		serverDeps.Checks = answerChecks.service
+	}
+	server, err := api.New(serverDeps)
 	if err != nil {
 		return nil, err
 	}
@@ -463,6 +470,7 @@ func compose(ctx context.Context, values env.Values, storageDir string, gatewayS
 		manager:      manager,
 		router:       router,
 		races:        races,
+		checks:       answerChecks,
 		owedVotes:    owedVotes,
 		videos:       videoMaker,
 		finishes:     finishes,
@@ -485,14 +493,4 @@ func compose(ctx context.Context, values env.Values, storageDir string, gatewayS
 		devshardWork: devshardWork,
 		bootSteps:    (*gateway).bootOrder,
 	}, nil
-}
-
-type environmentSigner struct{}
-
-func (environmentSigner) SignerFor(privateKeyEnv string) (*signing.Secp256k1Signer, error) {
-	keyHex, err := env.PrivateKey(privateKeyEnv)
-	if err != nil {
-		return nil, err
-	}
-	return signing.SignerFromHex(keyHex)
 }

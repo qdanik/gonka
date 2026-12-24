@@ -62,6 +62,7 @@ func Build(values env.Values, overrides Overrides, clientKeys ...string) (*Confi
 	overrideIfSet(&configuration.Capture.SampleRate, values.CaptureSampleRate)
 	overrideIfSet(&configuration.Capture.MaxBytes, values.CaptureMaxBytes)
 
+	overrideIfSet(&configuration.RequestedChecks.Enabled, values.RequestedChecksEnabled)
 	overrideIfSet(&configuration.HeightSync.Enabled, values.HeightSyncEnabled)
 	overrideIfSet(&configuration.HeightSync.RequireSeed, values.HeightSyncRequireSeed)
 	overrideIfSet(&configuration.HeightSync.ChainOracle, values.HeightSyncChainOracle)
