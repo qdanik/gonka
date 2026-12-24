@@ -268,7 +268,7 @@ func (w *world) service(t *testing.T) *Service {
 
 func order(id string) Order {
 	return Order{ID: id, Caller: "key-1", MaxPerHost: 1, Request: Request{
-		Model: videoModel, Prompt: "a cat on a roof", Width: defaultWidth, Height: defaultHeight, Seconds: defaultSeconds, FPS: defaultFPS,
+		Model: videoModel, Prompt: "a cat on a roof for " + id, Width: defaultWidth, Height: defaultHeight, Seconds: defaultSeconds, FPS: defaultFPS,
 	}}
 }
 

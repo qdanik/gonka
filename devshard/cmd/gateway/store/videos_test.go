@@ -8,7 +8,7 @@ import (
 
 func videoRecord(id string, createdAt time.Time) VideoRecord {
 	return VideoRecord{
-		ID: id, Caller: "key-1", Model: "wan", EscrowID: "7", Nonce: 42, PrivateKeyEnv: "OWNER_KEY",
+		ID: id, Caller: "key-1", RequestHash: "hash of " + id, Model: "wan", EscrowID: "7", Nonce: 42, PrivateKeyEnv: "OWNER_KEY",
 		Participant: "host-a", HostURL: "https://host-a/devshard/v1",
 		Width: 1280, Height: 720, Seconds: 5, FPS: 24, Tokens: 108_000,
 		Status: VideoQueued, CreatedAt: createdAt, Deadline: createdAt.Add(time.Hour),
