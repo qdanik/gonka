@@ -10,6 +10,7 @@ import (
 	"common/completionapi"
 	"common/storage/payloads"
 	devshardpkg "devshard"
+	"devshard/logging"
 	"devshard/observability"
 )
 
@@ -88,6 +89,11 @@ func answerRequest(
 	}
 
 	resp, err := execute(ctx, req.Model, modified.NewBody)
+	if errors.Is(err, errEngineFailed) && hasFiles(req.Prompt) {
+		logging.Warn("the ML node failed on a request with files, finishing the inference at zero cost",
+			"escrow_id", req.EscrowID, "inference_id", req.InferenceID, "error", err)
+		return answerWithError(req, engineFailureAnswer)
+	}
 	if err != nil {
 		return nil, err
 	}
