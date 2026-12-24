@@ -164,6 +164,7 @@ func sessionLargeProcedures() []string {
 		rpcpbconnect.SessionServiceVerifyTimeoutProcedure,
 		rpcpbconnect.SessionServiceVerifyErrorMissProcedure,
 		rpcpbconnect.SessionServiceChallengeReceiptProcedure,
+		rpcpbconnect.SessionServiceRequestCheckProcedure,
 	}
 }
 
@@ -174,6 +175,7 @@ func sessionUnaryProcedures() []string {
 		rpcpbconnect.SessionServiceVerifyTimeoutProcedure,
 		rpcpbconnect.SessionServiceVerifyErrorMissProcedure,
 		rpcpbconnect.SessionServiceChallengeReceiptProcedure,
+		rpcpbconnect.SessionServiceRequestCheckProcedure,
 		rpcpbconnect.SessionServiceGetDiffsProcedure,
 		rpcpbconnect.SessionServiceGetMempoolProcedure,
 		rpcpbconnect.SessionServiceGetStateProcedure,
@@ -192,6 +194,7 @@ func AllProcedurePaths() []string {
 		rpcpbconnect.SessionServiceVerifyTimeoutProcedure,
 		rpcpbconnect.SessionServiceVerifyErrorMissProcedure,
 		rpcpbconnect.SessionServiceChallengeReceiptProcedure,
+		rpcpbconnect.SessionServiceRequestCheckProcedure,
 		rpcpbconnect.SessionServiceGetDiffsProcedure,
 		rpcpbconnect.SessionServiceGetMempoolProcedure,
 		rpcpbconnect.SessionServiceGetStateProcedure,

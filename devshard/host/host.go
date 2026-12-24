@@ -206,6 +206,10 @@ type Host struct {
 	// this host applied MsgFinishInference. Used when validation later finds
 	// the live record gone (sealed/drained). Not part of consensus.
 	finishObs map[uint64]inferenceFinishObs
+
+	requestedChecks map[string]*requestedCheckCount
+	// requestedChecksEnded holds, oldest first, the inferences whose requested check ended without a verdict.
+	requestedChecksEnded []uint64
 }
 
 // SnapshotInterval controls how often hosts persist full state snapshots.
@@ -302,6 +306,7 @@ func NewHost(
 		validating:         make(map[uint64]struct{}),
 		validationCooldown: make(map[uint64]time.Time),
 		finishObs:          make(map[uint64]inferenceFinishObs),
+		requestedChecks:    make(map[string]*requestedCheckCount),
 		ownSeed:            ownSeed,
 		peerSeen:           heightsync.NewPeerSeen(uint32(len(group)), 0),
 		heartbeatCfg:       heightsync.DefaultHeartbeatConfig(),
@@ -1412,6 +1417,7 @@ type validationFlow string
 const (
 	validationFlowShouldValidate validationFlow = "should_validate"
 	validationFlowChallenged     validationFlow = "challenged"
+	validationFlowRequested      validationFlow = "requested"
 )
 
 // collectValidationJobs finds inferences this host still owes a validation for.
@@ -1485,20 +1491,7 @@ func (h *Host) collectValidationJobs() []validateJob {
 			flow = validationFlowShouldValidate
 		}
 		h.validating[infID] = struct{}{}
-		jobs = append(jobs, validateJob{
-			inferenceID:     infID,
-			validatorSlot:   h.sortedSlots[0],
-			flow:            flow,
-			model:           rec.Model,
-			promptHash:      rec.PromptHash,
-			responseHash:    rec.ResponseHash,
-			servedHash:      rec.ServedHash,
-			inputTokens:     rec.InputTokens,
-			outputTokens:    rec.OutputTokens,
-			escrowID:        h.escrowID,
-			executorAddress: h.slotToAddr[rec.ExecutorSlot],
-			epochID:         h.epochID,
-		})
+		jobs = append(jobs, h.newValidateJob(infID, &rec, flow))
 		available--
 		if available == 0 {
 			break
@@ -1506,6 +1499,23 @@ func (h *Host) collectValidationJobs() []validateJob {
 	}
 
 	return jobs
+}
+
+func (h *Host) newValidateJob(infID uint64, rec *types.InferenceRecord, flow validationFlow) validateJob {
+	return validateJob{
+		inferenceID:     infID,
+		validatorSlot:   h.sortedSlots[0],
+		flow:            flow,
+		model:           rec.Model,
+		promptHash:      rec.PromptHash,
+		responseHash:    rec.ResponseHash,
+		servedHash:      rec.ServedHash,
+		inputTokens:     rec.InputTokens,
+		outputTokens:    rec.OutputTokens,
+		escrowID:        h.escrowID,
+		executorAddress: h.slotToAddr[rec.ExecutorSlot],
+		epochID:         h.epochID,
+	}
 }
 
 func (h *Host) startValidationWorkers(q <-chan validateJob, count int) {
@@ -1563,7 +1573,8 @@ func (h *Host) EnqueueDueValidations() {
 	}
 }
 
-func (h *Host) enqueueValidation(job validateJob) {
+// enqueueValidation reports whether the queue took the job. A job it did not take is no longer marked as validating.
+func (h *Host) enqueueValidation(job validateJob) bool {
 	h.validationLifecycleMu.RLock()
 	q := h.validationQueue
 	closed := h.validationClosed || validationEnqueueStopped.Load()
@@ -1572,7 +1583,7 @@ func (h *Host) enqueueValidation(job validateJob) {
 		h.mu.Lock()
 		delete(h.validating, job.inferenceID)
 		h.mu.Unlock()
-		return
+		return false
 	}
 
 	select {
@@ -1580,6 +1591,7 @@ func (h *Host) enqueueValidation(job validateJob) {
 		h.validationLifecycleMu.RUnlock()
 		observability.IncValidation(observability.StageValidationPicked, observability.MetricStatusQueued)
 		observability.SetValidationQueueDepth(h.escrowID, len(q))
+		return true
 	default:
 		h.validationLifecycleMu.RUnlock()
 		h.mu.Lock()
@@ -1588,6 +1600,7 @@ func (h *Host) enqueueValidation(job validateJob) {
 		observability.IncValidation(observability.StageValidationPicked, observability.MetricStatusError)
 		observability.IncValidationQueueDrop()
 		observability.Log(context.Background(), observability.LevelWarn, "validation queue full; retry later", observability.StageValidationPicked, observability.WhereHostValidationQueue, h.escrowID, observability.ReasonQueueFull, nil, "inference_id", job.inferenceID)
+		return false
 	}
 }
 
@@ -1636,9 +1649,13 @@ func (h *Host) hasMempoolValidationOrVote(infID uint64) bool {
 // another host challenged the inference while this validator was running.
 // Called outside the mutex.
 func (h *Host) validateAsync(ctx context.Context, job validateJob) {
+	published := false
 	defer func() {
 		h.mu.Lock()
 		delete(h.validating, job.inferenceID)
+		if job.flow == validationFlowRequested && !published {
+			h.rememberEndedCheckLocked(job.inferenceID)
+		}
 		h.mu.Unlock()
 		h.validationLifecycleMu.RLock()
 		queue := h.validationQueue
@@ -1689,6 +1706,7 @@ func (h *Host) validateAsync(ctx context.Context, job validateJob) {
 		EscrowID:        job.escrowID,
 		ExecutorAddress: job.executorAddress,
 		EpochID:         job.epochID,
+		Requested:       job.flow == validationFlowRequested,
 	})
 	if err != nil {
 		var conflict *devshard.LeaseConflict
@@ -1716,9 +1734,9 @@ func (h *Host) validateAsync(ctx context.Context, job validateJob) {
 				"inference_id", job.inferenceID, "model", job.model)
 			return // Keep the obligation eligible after cooldown.
 		}
-		// Payload already pruned on the executor, or an answer no replay can
-		// judge. Drop silently -- no MsgValidation, no challenge, no error in
-		// the executor receipt path.
+		// Payload already pruned on the executor, or an answer that no replay
+		// or no requested check may judge. Drop silently -- no MsgValidation,
+		// no challenge, no error in the executor receipt path.
 		if errors.Is(err, devshard.ErrValidationSkipped) {
 			logging.Info("validation skipped",
 				"subsystem", "host",
@@ -1854,6 +1872,7 @@ func (h *Host) validateAsync(ctx context.Context, job validateJob) {
 	})
 	observability.SetMempoolSize(h.escrowID, h.mempool.Len())
 	h.mu.Unlock()
+	published = true
 	observability.IncValidation(observability.StageVotePublished, observability.MetricStatusOK)
 	fields := []any{
 		"inference_id", job.inferenceID,
@@ -1864,6 +1883,9 @@ func (h *Host) validateAsync(ctx context.Context, job validateJob) {
 		"validation_result", validationResultLabel(result.Valid),
 		"validation_reason", result.Reason,
 		"result_valid", result.Valid,
+	}
+	if job.flow == validationFlowRequested {
+		observability.IncRequestedCheckResult(validationResultLabel(result.Valid))
 	}
 	fields = append(fields, result.Details...)
 	observability.Log(ctx, observability.LevelInfo, "validation tx published", observability.StageVotePublished, observability.WhereHostPublishValidation, h.escrowID, observability.ReasonOK, nil, fields...)

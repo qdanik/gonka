@@ -218,6 +218,8 @@ func connectAdmissionPath(escrowID, procedure string) string {
 		return "/sessions/" + escrowID + "/verify-error-miss"
 	case rpcpbconnect.SessionServiceChallengeReceiptProcedure:
 		return "/sessions/" + escrowID + "/challenge-receipt"
+	case rpcpbconnect.SessionServiceRequestCheckProcedure:
+		return "/sessions/" + escrowID + "/request-check"
 	case rpcpbconnect.SessionServiceSeedHeightSyncProcedure:
 		return "/sessions/" + escrowID + "/height-sync"
 	case rpcpbconnect.SessionServiceRepairHeightSyncProcedure:

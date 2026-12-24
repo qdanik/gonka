@@ -115,6 +115,19 @@ func (c *lazyHostClient) VerifyErrorMiss(ctx context.Context, inferenceID uint64
 	return tv.VerifyErrorMiss(ctx, inferenceID, diffs, artifacts)
 }
 
+func (c *lazyHostClient) RequestCheck(ctx context.Context, inferenceID uint64, diffs []types.Diff) (host.CheckAnswer, error) {
+	hc, done, err := c.client(ctx)
+	if err != nil {
+		return host.CheckAnswerUnspecified, err
+	}
+	defer done()
+	r, ok := hc.(CheckRequester)
+	if !ok {
+		return host.CheckAnswerUnspecified, fmt.Errorf("%T does not request checks", hc)
+	}
+	return r.RequestCheck(ctx, inferenceID, diffs)
+}
+
 func (c *lazyHostClient) SeedHeightSync(ctx context.Context) (bool, error) {
 	hc, done, err := c.client(ctx)
 	if err != nil {
@@ -203,4 +216,17 @@ func (c *lazyHostClient) Close() {
 	if !c.view {
 		c.lazy.Close()
 	}
+}
+
+func (c *lazyHostClient) GetMempool(ctx context.Context) ([]*types.DevshardTx, error) {
+	hc, done, err := c.client(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	reader, ok := hc.(mempoolReader)
+	if !ok {
+		return nil, fmt.Errorf("%T does not serve its mempool", hc)
+	}
+	return reader.GetMempool(ctx)
 }

@@ -130,7 +130,7 @@ func (v *Validator) Validate(ctx context.Context, req devshardpkg.ValidateReques
 	if err != nil {
 		return nil, devshardpkg.ErrValidationDeferred
 	}
-	promptPayload, responsePayload, err := v.fetchPayloadsFor(ctx, req, inferenceID, epochID)
+	promptPayload, responsePayload, err := v.fetchPayloadsWithRequestedRetry(ctx, req, inferenceID, epochID)
 	if err != nil {
 		if verdict := executorFaultVerdict(ctx, v.phase, req, epochID, err, v.voteFalseOnFetchFailure); verdict != nil {
 			return verdict, nil
@@ -148,6 +148,9 @@ func (v *Validator) Validate(ctx context.Context, req devshardpkg.ValidateReques
 			return nil, fmt.Errorf("%w: %v", devshardpkg.ErrValidationSkipped, err)
 		}
 		return nil, observability.Classify(observability.ReasonPayloadFetchErr, observability.WhereRuntimeValidate, fmt.Errorf("fetch payloads from executor: %w", err))
+	}
+	if req.Requested && isUnpaidError(req, responsePayload) {
+		return nil, fmt.Errorf("%w: the answer is an error that claims no tokens", devshardpkg.ErrValidationSkipped)
 	}
 
 	if video.IsRequest(promptPayload) {
