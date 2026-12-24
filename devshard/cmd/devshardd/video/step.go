@@ -15,14 +15,18 @@ import (
 	"github.com/labstack/echo/v4"
 )
 
-// maxStepSize is the longest message about one step, the plugin's own limit. Longer ones would make it refuse the video.
+// maxStepSize is the longest message about one step, the plugin's own limit. Longer ones would make it refuse the video. maxOpenAge is below the two hours an ML node keeps the steps by default, which leaves time for the download.
 const (
+	maxOpenAge   = 110 * time.Minute
 	maxStepSize  = 512 << 20
 	maxStepPiece = 1 << 20
 
 	openStep   = "open"
 	revealStep = "reveal"
 )
+
+// ErrTooOld means that a video's steps are too old or deleted, or that it is unknown here, so an honest executor cannot open it.
+var ErrTooOld = errors.New("the video is too old to open, or this host keeps nothing about it")
 
 var errStepTooLarge = errors.New("the ML node's message is longer than 512 MiB")
 
@@ -32,20 +36,14 @@ type stepRequest struct {
 	Answer     string `json:"answer,omitempty"`
 }
 
-// MadeAt returns when the ML node finished a video, and the zero time for one that was never made. ErrNotFound means that the host keeps nothing about it.
-func (r *Runner) MadeAt(escrowID string, nonce uint64) (time.Time, error) {
-	stored, err := r.library.load(videoKey{escrowID, nonce})
-	return stored.MadeAt, err
-}
-
-// OpenStep passes on the ML node's message about the step randomness picks, or its closed fingerprints when answerHash is set, in pieces that are not kept. Any error means that the message is not whole; ErrNotFound means that the video is gone.
+// OpenStep passes on the ML node's message about the step randomness picks, or its closed fingerprints when answerHash is set, in pieces that are not kept. Any error means that the message is not whole; ErrNotFound means that the ML node no longer has the video.
 func (r *Runner) OpenStep(ctx context.Context, escrowID string, nonce uint64, randomness, answerHash []byte, send func(piece []byte) error) error {
 	stored, err := r.library.load(videoKey{escrowID, nonce})
+	if errors.Is(err, ErrNotFound) || err == nil && time.Since(stored.MadeAt) > maxOpenAge {
+		return ErrTooOld
+	}
 	if err != nil {
 		return err
-	}
-	if stored.Committed == nil {
-		return ErrNotFound
 	}
 	response, err := node{r.client, stored.Endpoint}.openStep(ctx, stored.Committed.Commitment.ID, randomness, answerHash)
 	if err != nil {
@@ -54,6 +52,9 @@ func (r *Runner) OpenStep(ctx context.Context, escrowID string, nonce uint64, ra
 	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode == http.StatusNotFound {
 		return ErrNotFound
+	}
+	if response.StatusCode == http.StatusGone {
+		return ErrTooOld
 	}
 	if response.StatusCode != http.StatusOK {
 		return fmt.Errorf("open the video: the ML node answered %d", response.StatusCode)

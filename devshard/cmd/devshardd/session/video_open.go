@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
-	"time"
 
 	"connectrpc.com/connect"
 
@@ -19,15 +18,26 @@ import (
 	"devshard/types"
 )
 
-// maxVideoOpenTime is how long an ML node keeps the steps of a video. After it an honest executor cannot open one.
-const maxVideoOpenTime = 3 * time.Hour
-
 // SetVideoSteps lets members of a group check this host's videos. Without it every such call is refused.
 func (m *HostManager) SetVideoSteps(runner *video.Runner) {
 	m.videoSteps = runner
 }
 
-// ServeOpenVideo opens one step of a finished video of this host. PayloadHandler already checked that the caller is in the group. FailedPrecondition means that this host has not seen the finish in a diff yet, so the caller may try again. OutOfRange means that the video is older than maxVideoOpenTime or unknown here, so no try can succeed and the executor may be honest.
+// resumeVideos goes on with the videos an earlier process left unfinished, before the session can answer anybody.
+func (m *HostManager) resumeVideos(escrowHost *host.Host) {
+	if m.videoSteps == nil {
+		return
+	}
+	prompts, err := m.videoSteps.Prompts(escrowHost.EscrowID())
+	if err != nil {
+		logging.Warn("some videos were not resumed", "escrow_id", escrowHost.EscrowID(), "error", err)
+	}
+	for nonce, prompt := range prompts {
+		escrowHost.ResumeVideo(context.Background(), nonce, prompt)
+	}
+}
+
+// ServeOpenVideo opens one step of a finished video of this host. PayloadHandler already checked that the caller is in the group. FailedPrecondition means that this host has not seen the finish in a diff yet, so the caller may try again. OutOfRange means video.ErrTooOld.
 func (m *HostManager) ServeOpenVideo(ctx context.Context, core rpcserver.SessionCore, req *rpcpb.OpenVideoRequest, send func(piece []byte) error) error {
 	srv, isServer := core.(*transport.Server)
 	if !isServer {
@@ -48,19 +58,16 @@ func (m *HostManager) ServeOpenVideo(ctx context.Context, core rpcserver.Session
 		return connect.NewError(connect.CodePermissionDenied, errors.New("the random value is not the one of this inference"))
 	}
 
-	// Any other error of MadeAt comes back from OpenStep, which reads the same record.
-	madeAt, err := m.videoSteps.MadeAt(escrowHost.EscrowID(), inferenceID)
-	if errors.Is(err, video.ErrNotFound) || err == nil && time.Since(madeAt) > maxVideoOpenTime {
-		return connect.NewError(connect.CodeOutOfRange, errors.New("the video is too old to open, or this host keeps nothing about it"))
-	}
-
 	err = m.videoSteps.OpenStep(ctx, escrowHost.EscrowID(), inferenceID, randomness, req.GetAnswerHash(), send)
+	if errors.Is(err, video.ErrTooOld) {
+		return connect.NewError(connect.CodeOutOfRange, video.ErrTooOld)
+	}
 	if errors.Is(err, video.ErrNotFound) {
 		return connect.NewError(connect.CodeNotFound, video.ErrNotFound)
 	}
 	if err != nil {
 		logging.Warn("a video was not opened to another host", "escrow_id", escrowHost.EscrowID(), "inference_id", inferenceID, "error", err)
-		return connect.NewError(connect.CodeInternal, errors.New("the video was not opened"))
+		return connect.NewError(connect.CodeUnavailable, errors.New("the video was not opened"))
 	}
 	return nil
 }
@@ -86,25 +93,4 @@ func (m *HostManager) VideoRandomness(escrowID string, inferenceID uint64) ([]by
 		return nil, storage.ErrSessionNotFound
 	}
 	return host.DeriveCheckRandomness(m.store, escrowID, inferenceID, srv.Host().LatestNonce())
-}
-
-// VideoOpenDeadline returns until when an executor that does not open its video may get a vote for it. The time starts when this host stored the finish, because a video may take longer than any time counted from its order.
-func (m *HostManager) VideoOpenDeadline(escrowID string, inferenceID uint64) (time.Time, error) {
-	srv, isLoaded := m.existingServer(escrowID)
-	if !isLoaded {
-		return time.Time{}, storage.ErrSessionNotFound
-	}
-	escrow, _, isKnown := srv.Host().SnapshotForTimeout(inferenceID)
-	if !isKnown {
-		return time.Time{}, types.ErrInferenceNotFound
-	}
-	storedAt, err := host.FinishStoredAt(m.store, escrowID, inferenceID, srv.Host().LatestNonce())
-	if err != nil {
-		return time.Time{}, err
-	}
-	return storedAt.Add(videoOpenTime(escrow.Config)), nil
-}
-
-func videoOpenTime(config types.SessionConfig) time.Duration {
-	return min(time.Duration(config.InferenceSealGraceSeconds)*time.Second, maxVideoOpenTime)
 }

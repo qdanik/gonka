@@ -31,9 +31,9 @@ func TestAStepHasALargestSize(t *testing.T) {
 		"over the limit": {maxStepSize + 1, errStepTooLarge},
 	} {
 		t.Run(name, func(t *testing.T) {
-			library, err := NewLibrary(t.TempDir(), 1, time.Hour)
+			library, err := NewLibrary(t.TempDir())
 			require.NoError(t, err)
-			leaveJob(t, library, committedCat(), time.Now())
+			require.NoError(t, library.save(videoKey{testEscrow, 7}, job{Endpoint: testEndpoint, Committed: &committed{Commitment: Commitment{ID: "c0de"}}, MadeAt: time.Now()}))
 			runner := NewRunner(library, &http.Client{Transport: nodeAnswer(func(*http.Request) (*http.Response, error) {
 				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(io.LimitReader(zeroReader{}, message.size))}, nil
 			})})
@@ -46,6 +46,38 @@ func TestAStepHasALargestSize(t *testing.T) {
 
 			require.ErrorIs(t, err, message.wantErr)
 			require.LessOrEqual(t, longest, maxStepPiece)
+		})
+	}
+}
+
+// Test flow:
+//  1. Ask for a step the ML node does not hand over: of videos made 100 and 115 minutes ago, one of unknown age, one its owner deleted, and one whose steps the node has deleted.
+//  2. Assert only a video young enough and unknown to the node is reported missing, and the others too old. A node is asked about a young video only.
+func TestAVideoIsMissingOnlyWhileItsStepsShouldBeKept(t *testing.T) {
+	for name, testCase := range map[string]struct {
+		madeAt    time.Time
+		isDeleted bool
+		status    int
+		want      error
+		isAsked   bool
+	}{
+		"young":         {madeAt: time.Now().Add(-100 * time.Minute), status: http.StatusNotFound, want: ErrNotFound, isAsked: true},
+		"old":           {madeAt: time.Now().Add(-115 * time.Minute), status: http.StatusNotFound, want: ErrTooOld},
+		"unknown age":   {status: http.StatusNotFound, want: ErrTooOld},
+		"deleted":       {madeAt: time.Now(), isDeleted: true, status: http.StatusNotFound, want: ErrTooOld},
+		"steps deleted": {madeAt: time.Now(), status: http.StatusGone, want: ErrTooOld, isAsked: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			scripted := &mlNode{downloadStatus: testCase.status}
+			runner, library := newTestRunner(t, scripted, t.TempDir())
+			if !testCase.isDeleted {
+				require.NoError(t, library.save(videoKey{testEscrow, 7}, job{Endpoint: testEndpoint, Committed: &committed{Commitment: Commitment{ID: "c0de"}}, MadeAt: testCase.madeAt}))
+			}
+
+			err := runner.OpenStep(t.Context(), testEscrow, 7, []byte{1}, nil, nil)
+
+			require.ErrorIs(t, err, testCase.want)
+			require.Equal(t, testCase.isAsked, len(scripted.downloads) == 1)
 		})
 	}
 }

@@ -197,14 +197,14 @@ The first two answer the same object:
 
 **Before turning it on**, check that:
 
-- the model's hosts run devshard v6.2.0 or later, with an ML node that has the video plugin for vLLM-Omni ([`devshard/docs/video-generation.md`](../../../docs/video-generation.md), "What the ML node has to serve") and the settings in the same document ("Settings"). An older devshard refuses the body as a malformed chat;
+- the model's hosts run devshard v6.2.0 or later, with an ML node that has the video plugin for vLLM-Omni ([`devshard/docs/video-generation.md`](../../../docs/video-generation.md), "What the ML node has to serve"). An older devshard refuses the body as a malformed chat;
 - no shadow host applies to the model. A video order cannot be repeated as a probe, so the nonce of a shadow host would wait for a chat that never comes and the escrow would serve nobody. Where the network names shadow hosts, give the model an empty list: `{"models":{"<model>":{"participants":{"shadow":[]}}}}` ("The participants setting").
 
 **Decide who may order.** No limit is per caller: one caller can take every place on the hosts and spend the escrows up to `max_tokens` a video. Keep the model's `access` at `api_key` or `admin_only`, never `open` ("Who may call what").
 
-**A host's file is not verified.** Validators check the tokens a host claims and one step of the generation, and in this version a failed step is only logged. Nobody checks what the file shows, so turn generation on for a model whose hosts you know. The file stays on the host, 24 hours by default, and is gone if the host is.
+**A host's file is not verified.** Validators check the tokens a host claims and one step of the generation, and in this version a failed step is only logged. Nobody checks what the file shows, so turn generation on for a model whose hosts you know. The file stays on the host for 24 hours, and is gone if the host is.
 
-`video generated` (Info) and `video not generated` (Warn) carry the video's id as `request`, its `escrow`, `nonce`, `host`, `model` and `duration_ms`, and the second a `reason`: `request_refused`, `host_busy`, `generation_failed`, `timed_out`, `host_unavailable` or `interrupted`. An `error` on it holds only the status when a host refused the nonce, never the host's text. `video request failed` (Warn) is a client's call that failed on a host or on the store: the client reads a general sentence, the line has the cause. `a video's state was not saved` (Error) carries the `escrow` and `nonce`: the store refused the write, so a restart may follow the video from an older state.
+`video generated` (Info) and `video not generated` (Warn) carry the video's id as `request`, its `escrow`, `nonce`, `host`, `model` and `duration_ms`, and the second a `reason`: `request_refused`, `generation_failed`, `host_unavailable` or `interrupted`. An `error` on it holds only the status when a host refused the nonce, never the host's text. `video request failed` (Warn) is a client's call that failed on a host or on the store: the client reads a general sentence, the line has the cause. `a video's state was not saved` (Error) carries the `escrow` and `nonce`: the store refused the write, so a restart may follow the video from an older state.
 
 ### Which setting wins
 
@@ -920,7 +920,7 @@ curl -sS "$GATEWAY/v1/admin/devshards/93033/validation/412" -H "Authorization: B
 {"escrow_id":"93033","nonce":412,"state":"vote_open","votes_valid":0,"votes_invalid":1,"vote_threshold":8,"requested_at":"2026-01-01T12:00:00Z","updated_at":"2026-01-01T12:01:30Z","executor":"gonka1executor","requests":1,"host_answers":{"gonka1other":"taken"}}
 ```
 
-The validation of a video can take half an hour on each host asked. In this version a host votes against a video only when it claims other tokens than it costs, or when its executor does not open it in time ([`devshard/docs/video-generation.md`](../../../docs/video-generation.md), "An executor that does not open its video"). Any other failure gives no vote, and such a validation ends `no_host_could_validate` ([`ondemand/README.md`](../ondemand/README.md), "Flow").
+The validation of a video can take half an hour on each host asked. In this version a host votes against a video only when it claims other tokens than it costs, or when its executor does not open it. Any other failure gives no vote, and such a validation ends `no_host_could_validate` ([`ondemand/README.md`](../ondemand/README.md), "Flow").
 
 An unknown escrow or nonce gets 404. On an escrow without traffic the finish of the newest answer is sent only after `DEVSHARD_QUIET_SETTLE_DELAY` (5 minutes by default), so its validation stays `waiting` until then.
 

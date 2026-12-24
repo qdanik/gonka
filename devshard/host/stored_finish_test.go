@@ -146,7 +146,7 @@ func (e answeringExecutor) ChallengeReceipt(ctx context.Context, inferenceID uin
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	video := e.host.VideoRequest(ctx, inferenceID)
+	video := e.host.VideoRequest(inferenceID)
 	return receipt, RecoveryTxsFor(e.host.MempoolTxs(), inferenceID), video, nil
 }
 
@@ -359,7 +359,7 @@ func TestOnlyAnOwedFinishIsReadFromStorage(t *testing.T) {
 		},
 		"still executing": func(t *testing.T, escrow *storedFinishEscrow) (*Host, []types.Diff) {
 			h := escrow.openHost(t, storedFinishExecutor, escrow.start, escrow.confirm)
-			h.executing[storedFinishInference] = struct{}{}
+			h.executing[storedFinishInference] = nil
 			return h, nil
 		},
 		"catch-up page": func(t *testing.T, escrow *storedFinishEscrow) (*Host, []types.Diff) {

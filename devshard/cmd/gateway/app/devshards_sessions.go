@@ -27,13 +27,8 @@ import (
 	"devshard/user"
 )
 
-type escrowRecords interface {
-	devshardLookup
-	VideoNonces(ctx context.Context, escrowID string) ([]uint64, error)
-}
-
 // chainBackedSessions owns the chain connection because it is the only provider that needs one.
-func chainBackedSessions(records escrowRecords, storageDir string) sessionSources {
+func chainBackedSessions(records devshardLookup, storageDir string) sessionSources {
 	return func(endpoints config.Chain, heightSettings config.HeightSync, routePrefix string, adoption *transport.PeerRPCAdoption, steps user.StepTimer) (chainSources, error) {
 		// This client carries the CometBFT RPC fallback for reads and transactions. See ../README.md, "Escrow sessions and the chain connection".
 		chainClient, err := commonchain.NewWithQueryFallback(endpoints.GRPCEndpoint, endpoints.RPCEndpoint)
@@ -116,7 +111,7 @@ func sessionInputs(ctx context.Context, records devshardLookup, storageDir, escr
 }
 
 // The bridge is one object for the process. See ../README.md, "Escrow sessions and the chain connection".
-func servingSessions(records escrowRecords, storageDir string, escrowBridge bridge.MainnetBridge, heightSettings config.HeightSync, follower *heights.Oracle, governance *runtimeParams, routePrefix string, adoption *transport.PeerRPCAdoption, steps user.StepTimer) registry.SessionFactory {
+func servingSessions(records devshardLookup, storageDir string, escrowBridge bridge.MainnetBridge, heightSettings config.HeightSync, follower *heights.Oracle, governance *runtimeParams, routePrefix string, adoption *transport.PeerRPCAdoption, steps user.StepTimer) registry.SessionFactory {
 	return func(ctx context.Context, escrowID string) (registry.EscrowSession, error) {
 		record, keyHex, storagePath, err := sessionInputs(ctx, records, storageDir, escrowID)
 		if err != nil {
@@ -152,7 +147,6 @@ func servingSessions(records escrowRecords, storageDir string, escrowBridge brid
 		if err != nil {
 			return nil, err
 		}
-		session.SetVideoNonces(func(ctx context.Context) ([]uint64, error) { return records.VideoNonces(ctx, escrowID) })
 		heights.StartCadence(session, heightSettings)
 		return registry.NewSessionHandle(session, machine), nil
 	}

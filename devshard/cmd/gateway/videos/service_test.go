@@ -34,8 +34,6 @@ const (
 	executionTimeout = 32 * time.Minute
 	refusalTimeout   = time.Minute
 
-	statusInterrupted store.VideoStatus = "interrupted"
-
 	completedRecord = `data: {"object":"video","status":"completed","usage":{"completion_tokens":86400}}` + "\n\ndata: [DONE]\n\n"
 	busyRecord      = `data: {"object":"video","status":"failed","error":{"code":429,"message":"full"}}` + "\n\ndata: [DONE]\n\n"
 )
@@ -52,12 +50,6 @@ func (f fakeSession) Inference(uint64) (types.InferenceRecord, bool) {
 	f.world.mu.Lock()
 	defer f.world.mu.Unlock()
 	return types.InferenceRecord{Status: f.world.nonce}, true
-}
-
-func (f fakeSession) Phase() types.SessionPhase {
-	f.world.mu.Lock()
-	defer f.world.mu.Unlock()
-	return f.world.phase
 }
 
 func (f fakeSession) ArmQuietSettle() {}
@@ -88,7 +80,6 @@ type world struct {
 	send     func(attempt int, answer io.Writer, onReceipt func()) error
 	unsigned bool
 	nonce    types.InferenceStatus
-	phase    types.SessionPhase
 	rejected bool
 	state    func() (HostState, error)
 	hostGone error
@@ -217,12 +208,6 @@ func (w *world) hostSays(state HostState, err error) {
 	w.state = func() (HostState, error) { return state, err }
 }
 
-func (w *world) enter(phase types.SessionPhase) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.phase = phase
-}
-
 func (w *world) of(id string) store.VideoRecord {
 	video, _, _ := w.Video(context.Background(), id)
 	return video
@@ -318,8 +303,8 @@ func TestAVideoIsMadeWithOneNonce(t *testing.T) {
 }
 
 // Test flow:
-//  1. Have the host answer the nonce with a failed record straight away: it is already making all the videos it can.
-//  2. Assert the video failed as host_busy after one send, with no vote, and the ledger counts a failed video and nothing produced.
+//  1. Have the host answer the nonce with a failed record straight away: its ML node could not make it.
+//  2. Assert the video failed as generation_failed after one send, with no vote, and the ledger counts a failed video and nothing produced.
 func TestAHostsRefusalEndsTheVideoWithoutASecondAttempt(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		around := newWorld("host-a", "host-b")
@@ -333,7 +318,7 @@ func TestAHostsRefusalEndsTheVideoWithoutASecondAttempt(t *testing.T) {
 		}
 		synctest.Wait()
 
-		if video := around.of("video-1"); video.Status != store.VideoFailed || video.Failure != store.VideoFailureHostBusy {
+		if video := around.of("video-1"); video.Status != store.VideoFailed || video.Failure != store.VideoFailureGeneration {
 			t.Errorf("video = %+v", video)
 		}
 		if len(around.picked) != 1 || around.sends != 1 || len(around.votes) != 0 || around.attempts[0].OutputTokens != 0 || around.attempts[0].Media != (accounting.MediaTotals{FailedVideos: 1}) {
@@ -486,107 +471,39 @@ func TestAHostsWordsStayOutOfTheLog(t *testing.T) {
 }
 
 // Test flow:
-//  1. Have a host take the nonce and stop answering.
-//  2. Assert the video stays open until the escrow's execution timeout, so a host that comes back is not given up on, and fails right after it.
-//  3. Assert no vote was cast here: the sweep of overdue nonces casts it.
-func TestAHostThatGoesSilentIsGivenUpAtTheExecutionTimeout(t *testing.T) {
+//  1. Have a host report the video running past the execution timeout, then stop answering.
+//  2. Assert the video stays open while the host answers and for ten minutes after, and fails right after them.
+//  3. Assert no vote was cast here.
+func TestAVideoIsFollowedForAsLongAsItsHostAnswers(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		around := newWorld("host-a")
-		around.hostSays(HostState{}, errUnreachable)
+		around.send = func(_ int, _ io.Writer, onReceipt func()) error { onReceipt(); return errUnreachable }
+		around.hostSays(HostState{Status: store.VideoInProgress}, nil)
 		if _, err := around.service(t).Create(t.Context(), order("video-1")); err != nil {
 			t.Fatalf("Create() = %v", err)
 		}
-		time.Sleep(executionTimeout)
+		time.Sleep(executionTimeout + user.TimeoutBuffer + time.Minute)
 		synctest.Wait()
-		if video := around.of("video-1"); video.Status != store.VideoQueued {
-			t.Errorf("before the timeout: %+v", video)
+		if video := around.of("video-1"); video.Status != store.VideoInProgress {
+			t.Errorf("past the execution timeout: %+v", video)
 		}
-		time.Sleep(user.TimeoutBuffer + pollInterval + time.Second)
+		around.hostSays(HostState{}, errUnreachable)
+		time.Sleep(hostSilence - pollInterval)
+		synctest.Wait()
+		if video := around.of("video-1"); video.Status != store.VideoInProgress {
+			t.Errorf("before the silence limit: %+v", video)
+		}
+		time.Sleep(2 * pollInterval)
 		synctest.Wait()
 		if video := around.of("video-1"); video.Status != store.VideoFailed || video.Failure != store.VideoFailureHostSilent || len(around.votes) != 0 {
-			t.Errorf("after the timeout: %+v, votes = %v", video, around.votes)
+			t.Errorf("after the silence limit: %+v, votes = %v", video, around.votes)
 		}
 	})
 }
 
 // Test flow:
-//  1. Have a host report the video in progress for six hours, far past the execution timeout, and then stop answering.
-//  2. Assert the video is still in progress after the six hours and just before the silence reaches its bound, and the service names its nonce as being made.
-//  3. Assert it fails for the silence right after the bound, and its nonce is no longer named.
-func TestARunningVideoIsGivenUpOnlyForASilentHost(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		around := newWorld("host-a")
-		around.hostSays(HostState{Status: store.VideoInProgress}, nil)
-		service := around.service(t)
-		if _, err := service.Create(t.Context(), order("video-1")); err != nil {
-			t.Fatalf("Create() = %v", err)
-		}
-		time.Sleep(6 * time.Hour)
-		synctest.Wait()
-		around.hostSays(HostState{}, errUnreachable)
-		time.Sleep(videoHostSilence - 2*pollInterval)
-		synctest.Wait()
-		if video := around.of("video-1"); video.Status != store.VideoInProgress || !service.IsBeingMade(videoEscrow, video.Nonce) || service.IsBeingMade("another", video.Nonce) {
-			t.Errorf("before the bound: %+v", video)
-		}
-		passPolls(3)
-		if video := around.of("video-1"); video.Status != store.VideoFailed || video.Failure != store.VideoFailureHostSilent || service.IsBeingMade(videoEscrow, video.Nonce) {
-			t.Errorf("after the bound: %+v", video)
-		}
-	})
-}
-
-// Test flow:
-//  1. Stop the service while a host makes a video, and start another on the same records six hours later, when the host misses the first polls.
-//  2. Assert the video stays open, and is completed once the host answers.
-//  3. Do the same with a host that never answers again, and assert the video fails after the bound for silence.
-func TestARestartGivesALongVideoTimeToAnswer(t *testing.T) {
-	for _, testCase := range []struct {
-		name    string
-		isBack  bool
-		status  store.VideoStatus
-		failure store.VideoFailure
-	}{
-		{"the host comes back", true, store.VideoCompleted, store.VideoFailureNone},
-		{"the host is gone", false, store.VideoFailed, store.VideoFailureHostSilent},
-	} {
-		t.Run(testCase.name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				around := newWorld("host-a")
-				around.hostSays(HostState{Status: store.VideoInProgress}, nil)
-				first := around.service(t)
-				if _, err := first.Create(t.Context(), order("video-1")); err != nil {
-					t.Fatalf("Create() = %v", err)
-				}
-				time.Sleep(6 * time.Hour)
-				synctest.Wait()
-				first.Stop()
-				around.hostSays(HostState{}, errUnreachable)
-				if err := around.service(t).Resume(t.Context()); err != nil {
-					t.Fatalf("Resume() = %v", err)
-				}
-				passPolls(3)
-				if video := around.of("video-1"); video.Status != store.VideoInProgress {
-					t.Fatalf("after three failed polls: %+v", video)
-				}
-				if testCase.isBack {
-					around.hostSays(HostState{Status: store.VideoCompleted}, nil)
-					passPolls(1)
-				} else {
-					time.Sleep(videoHostSilence)
-					synctest.Wait()
-				}
-				if video := around.of("video-1"); video.Status != testCase.status || video.Failure != testCase.failure {
-					t.Errorf("in the end: %+v", video)
-				}
-			})
-		})
-	}
-}
-
-// Test flow:
-//  1. Have a host report the video made while its finish cannot be collected, and go silent before the nonce's deadline.
-//  2. Assert the video ends completed at the deadline: what the host said last holds.
+//  1. Have a host report the video made while its finish cannot be collected, and go silent.
+//  2. Assert the video ends completed after ten silent minutes: what the host said last holds.
 func TestAMadeVideoIsNotLostWithItsFinish(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		around := newWorld("host-a")
@@ -597,7 +514,7 @@ func TestAMadeVideoIsNotLostWithItsFinish(t *testing.T) {
 		}
 		passPolls(1)
 		around.hostSays(HostState{}, errUnreachable)
-		time.Sleep(executionTimeout + user.TimeoutBuffer + pollInterval)
+		time.Sleep(hostSilence + pollInterval)
 		synctest.Wait()
 		if video := around.of("video-1"); video.Status != store.VideoCompleted || video.Failure != store.VideoFailureNone {
 			t.Errorf("at the deadline: %+v", video)
@@ -606,52 +523,9 @@ func TestAMadeVideoIsNotLostWithItsFinish(t *testing.T) {
 }
 
 // Test flow:
-//  1. Have a host take a video's nonce and then no longer answer it, and report that the video is over or that it does not have it.
-//  2. Assert the video stays open while the escrow is active and while it finalizes, because the finish may still be fetched.
-//  3. Settle the escrow, and assert the video ends within one poll as the host said last.
-func TestASettledEscrowEndsAVideoAsItsHostSaidLast(t *testing.T) {
-	for _, testCase := range []struct {
-		name    string
-		state   HostState
-		err     error
-		status  store.VideoStatus
-		failure store.VideoFailure
-	}{
-		{"failed", HostState{Status: store.VideoFailed}, nil, store.VideoFailed, store.VideoFailureGeneration},
-		{"made", HostState{Status: store.VideoCompleted}, nil, store.VideoCompleted, store.VideoFailureNone},
-		{"not on the host", HostState{}, ErrNotOnHost, store.VideoFailed, store.VideoFailureInterrupted},
-	} {
-		t.Run(testCase.name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				around := newWorld("host-a")
-				around.send = func(_ int, _ io.Writer, onReceipt func()) error { onReceipt(); return errUnreachable }
-				around.hostSays(HostState{Status: store.VideoInProgress}, nil)
-				if _, err := around.service(t).Create(t.Context(), order("video-1")); err != nil {
-					t.Fatalf("Create() = %v", err)
-				}
-				passPolls(1)
-				around.hostSays(testCase.state, testCase.err)
-				for _, phase := range []types.SessionPhase{types.PhaseActive, types.PhaseFinalizing} {
-					around.enter(phase)
-					passPolls(2)
-					if video := around.of("video-1"); video.Status != store.VideoInProgress {
-						t.Fatalf("in phase %d: %+v", phase, video)
-					}
-				}
-				around.enter(types.PhaseSettlement)
-				passPolls(1)
-				if video := around.of("video-1"); video.Status != testCase.status || video.Failure != testCase.failure {
-					t.Errorf("after the settlement: %+v", video)
-				}
-			})
-		})
-	}
-}
-
-// Test flow:
 //  1. Have a host answer a made video's nonce with the largest record a host makes, 2 MiB, and with one a byte longer, in the pieces a stream arrives in.
 //  2. Assert the first ends the video completed at once.
-//  3. Assert the longer one is never half-read: the video is followed to the nonce's deadline, where it fails once its host is silent, and one exchange keeps no more than the limit.
+//  3. Assert the longer one is never half-read: the video fails once its host has been silent for ten minutes, and one exchange keeps no more than the limit.
 func TestARecordIsReadWholeOrNotAtAll(t *testing.T) {
 	const opening, closing = `data: {"object":"video","status":"completed","request":{"prompt":"`, `"}}`
 	const largestHostRecord, streamPiece = 2 << 20, 32 << 10
@@ -663,7 +537,7 @@ func TestARecordIsReadWholeOrNotAtAll(t *testing.T) {
 		wantWait     time.Duration
 	}{
 		{"at the limit", largestHostRecord - len(opening) - len(closing), store.VideoCompleted, store.VideoFailureNone, 0},
-		{"over the limit", largestHostRecord - len(opening) - len(closing) + 1, store.VideoFailed, store.VideoFailureHostSilent, executionTimeout},
+		{"over the limit", largestHostRecord - len(opening) - len(closing) + 1, store.VideoFailed, store.VideoFailureHostSilent, hostSilence},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -696,9 +570,9 @@ func TestARecordIsReadWholeOrNotAtAll(t *testing.T) {
 }
 
 // Test flow:
-//  1. Restart the host in the middle of a video: it reports the video interrupted.
-//  2. Assert the same nonce is sent again, which makes the host go on, and the video then completes.
-func TestAnInterruptedVideoIsResumedWithTheSameNonce(t *testing.T) {
+//  1. Have the host take the nonce and then know nothing of the video.
+//  2. Assert the same nonce is sent again, and the video completes once the host has it.
+func TestAVideoItsHostDoesNotKnowIsSentAgainWithTheSameNonce(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		around := newWorld("host-a")
 		around.send = func(attempt int, answer io.Writer, onReceipt func()) error {
@@ -709,7 +583,7 @@ func TestAnInterruptedVideoIsResumedWithTheSameNonce(t *testing.T) {
 			_, err := io.WriteString(answer, completedRecord)
 			return err
 		}
-		around.hostSays(HostState{Status: statusInterrupted}, nil)
+		around.hostSays(HostState{}, ErrNotOnHost)
 		if _, err := around.service(t).Create(t.Context(), order("video-1")); err != nil {
 			t.Fatalf("Create() = %v", err)
 		}
@@ -761,16 +635,17 @@ func TestAHostMakesNoMoreVideosThanAllowed(t *testing.T) {
 // Test flow:
 //  1. Stop the service while a host makes a video, and start another on the same records.
 //  2. Assert the video is still open after the stop, and the new service follows it to the end without sending anything.
-//  3. Do the same with a video its host reports interrupted, and assert it ends as interrupted: the prompt is gone, so nothing can resume it.
+//  3. Do the same with a video its host does not know, and assert it ends as interrupted: the prompt is gone, so nothing can resume it.
 func TestARestartFollowsAVideoWithoutItsPrompt(t *testing.T) {
 	for _, testCase := range []struct {
 		name    string
 		state   HostState
+		err     error
 		status  store.VideoStatus
 		failure store.VideoFailure
 	}{
-		{"completed", HostState{Status: store.VideoCompleted}, store.VideoCompleted, store.VideoFailureNone},
-		{"interrupted", HostState{Status: statusInterrupted}, store.VideoFailed, store.VideoFailureInterrupted},
+		{"completed", HostState{Status: store.VideoCompleted}, nil, store.VideoCompleted, store.VideoFailureNone},
+		{"unknown to its host", HostState{}, ErrNotOnHost, store.VideoFailed, store.VideoFailureInterrupted},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -788,7 +663,7 @@ func TestARestartFollowsAVideoWithoutItsPrompt(t *testing.T) {
 					t.Errorf("Create() after the stop = %v after %d picks, want ErrStopped and no new nonce", err, len(around.picked))
 				}
 
-				around.hostSays(testCase.state, nil)
+				around.hostSays(testCase.state, testCase.err)
 				sends := around.sends
 				if err := around.service(t).Resume(t.Context()); err != nil {
 					t.Fatalf("Resume() = %v", err)

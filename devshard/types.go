@@ -42,9 +42,6 @@ type ExecuteRequest struct {
 	// a response for this inference. The zero value runs the model.
 	Recovery Recovery
 
-	// SessionEnded is set for a video: it closes when the session leaves Active, and the generation must then end with a finish that charges nothing.
-	SessionEnded <-chan struct{}
-
 	// ResponseWriter, if set, receives the raw ML node response as it streams.
 	// The engine should write inference output here for real-time forwarding.
 	ResponseWriter http.ResponseWriter

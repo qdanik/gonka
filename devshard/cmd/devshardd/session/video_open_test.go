@@ -8,9 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
-	"regexp"
 	"runtime"
 	"testing"
 	"time"
@@ -25,7 +22,6 @@ import (
 	"devshard/host"
 	"devshard/internal/testutil"
 	"devshard/signing"
-	"devshard/storage"
 	"devshard/transport"
 	"devshard/transport/rpcpb"
 	"devshard/types"
@@ -40,14 +36,13 @@ const (
 	openedRequest   = `{"model":"wan","prompt":"a cat","size":"64x64","aspect_ratio":"1:1","seconds":"1","fps":8.0,"seed":7}`
 )
 
-// openedHost is a host with one video in its library, reached by the members of its group over their signed connection. asked is what its ML node was asked about a step, and job the file that keeps the video's record.
+// openedHost is a host with one video in its library, reached by the members of its group over their signed connection. asked is what its ML node was asked about a step.
 type openedHost struct {
 	url     string
 	manager *HostManager
 	user    *signing.Secp256k1Signer
 	members []*signing.Secp256k1Signer
 	asked   []string
-	job     string
 }
 
 // newOpenedHost starts the host of localSlot, whose ML node answers open and reveal with answerStep, and applies the first diffs of the inference.
@@ -57,9 +52,11 @@ func newOpenedHost(t *testing.T, localSlot, diffs int, isVideoKept bool, answerS
 	t.Cleanup(func() { httpguard.SetAllowPrivate(false) })
 	opened := &openedHost{}
 	node := http.NewServeMux()
-	node.HandleFunc("POST /v1/videos/committed", func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, `{"request":`+openedRequest+`,"commitment":{"id":"c0de","root":"beef"}}`)
-	})
+	made := func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"id":"c0de","status":"completed","request":`+openedRequest+`,"commitment":{"id":"c0de","root":"beef"}}`)
+	}
+	node.HandleFunc("POST /v1/videos/committed", made)
+	node.HandleFunc("GET /v1/videos/committed/c0de", made)
 	node.HandleFunc("GET /v1/videos/committed/c0de/content", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, "mp4")
 	})
@@ -73,9 +70,7 @@ func newOpenedHost(t *testing.T, localSlot, diffs int, isVideoKept bool, answerS
 
 	manager, _, user, members := setupBindTestGroupSignedBy(t, openedEscrow, localSlot)
 	opened.manager, opened.user, opened.members = manager, user, members
-	directory := t.TempDir()
-	opened.job = filepath.Join(directory, "42-1.json")
-	library, err := video.NewLibrary(directory, 1, time.Hour)
+	library, err := video.NewLibrary(t.TempDir())
 	require.NoError(t, err)
 	runner := video.NewRunner(library, nodeServer.Client())
 	record := []byte(`{}`)
@@ -109,17 +104,6 @@ func newOpenedHost(t *testing.T, localSlot, diffs int, isVideoKept bool, answerS
 	return opened
 }
 
-// age makes the host take the video for one made so long ago.
-func (o *openedHost) age(t *testing.T, age time.Duration) {
-	t.Helper()
-	job, err := os.ReadFile(o.job)
-	require.NoError(t, err)
-	madeAt := regexp.MustCompile(`"made_at":"[^"]+"`)
-	require.Regexp(t, madeAt, string(job))
-	job = madeAt.ReplaceAll(job, []byte(`"made_at":"`+time.Now().Add(-age).Format(time.RFC3339Nano)+`"`))
-	require.NoError(t, os.WriteFile(o.job, job, 0o600))
-}
-
 func (o *openedHost) randomness(t *testing.T) []byte {
 	t.Helper()
 	value, err := host.DeriveCheckRandomness(o.manager.store, openedEscrow, openedInference, 3)
@@ -143,33 +127,10 @@ func answerText(text string) http.HandlerFunc {
 }
 
 // Test flow:
-//  1. Ask until when a video has to be opened that was confirmed at second 1001 and whose finish this host has just stored, and on inferences the host does not know.
-//  2. Assert the deadline is the seal grace after the finish was stored, whenever the video was confirmed, and that an unknown one is an error and no time.
-//  3. Assert a longer seal grace gives no more than the three hours an ML node keeps the steps.
-func TestTheTimeToOpenAVideoCountsFromItsFinish(t *testing.T) {
-	const liveOpenTime = time.Hour
-	before := time.Now().Truncate(time.Second)
-	manager := newOpenedHost(t, openedExecutor, 3, false, nil).manager
-	_, err := manager.SessionServer(openedEscrow)
-	require.NoError(t, err)
-
-	end, err := manager.VideoOpenDeadline(openedEscrow, openedInference)
-	require.NoError(t, err)
-	require.WithinRange(t, end, before.Add(liveOpenTime), time.Now().Add(liveOpenTime))
-	require.Equal(t, maxVideoOpenTime, videoOpenTime(types.SessionConfig{InferenceSealGraceSeconds: 100_000}))
-
-	_, err = manager.VideoOpenDeadline(openedEscrow, openedInference+1)
-	require.ErrorIs(t, err, types.ErrInferenceNotFound)
-	_, err = manager.VideoOpenDeadline("another", openedInference)
-	require.ErrorIs(t, err, storage.ErrSessionNotFound)
-}
-
-// Test flow:
-//  1. Let another member open a finished video that is almost too old, then reveal the same step.
+//  1. Let another member open a finished video, then reveal the same step.
 //  2. Assert it gets the ML node's messages, and that the node was asked with this host's random value and the member's hash.
 func TestAMemberOpensAFinishedVideo(t *testing.T) {
 	opened := newOpenedHost(t, openedExecutor, 3, true, answerText("message"))
-	opened.age(t, maxVideoOpenTime-time.Minute)
 	randomness, answerHash := opened.randomness(t), sha256.Sum256([]byte("answer"))
 
 	for _, hash := range [][]byte{nil, answerHash[:]} {
@@ -189,14 +150,13 @@ func TestAMemberOpensAFinishedVideo(t *testing.T) {
 }
 
 // Test flow:
-//  1. Ask for a step as a non-member, of another host's video, of an unfinished one, of one the host keeps nothing about, of one that is too old, with another random value and with a malformed hash.
+//  1. Ask for a step as a non-member, of another host's video, of an unfinished one, of one that is gone, with another random value and with a malformed hash.
 //  2. Assert each is refused with its own code and the ML node is never asked.
 func TestAStepIsRefused(t *testing.T) {
 	for name, refused := range map[string]struct {
 		localSlot, diffs int
 		isGone, isOwner  bool
 		randomness, hash []byte
-		age              time.Duration
 		want             connect.Code
 	}{
 		"non-member":           {localSlot: 1, diffs: 3, isOwner: true, want: connect.CodePermissionDenied},
@@ -204,16 +164,12 @@ func TestAStepIsRefused(t *testing.T) {
 		"unfinished":           {localSlot: 1, diffs: 2, randomness: []byte{1}, want: connect.CodeFailedPrecondition},
 		"unknown":              {localSlot: 1, diffs: 0, randomness: []byte{1}, want: connect.CodeFailedPrecondition},
 		"gone":                 {localSlot: 1, diffs: 3, isGone: true, want: connect.CodeOutOfRange},
-		"too old":              {localSlot: 1, diffs: 3, age: maxVideoOpenTime + time.Second, want: connect.CodeOutOfRange},
 		"another random value": {localSlot: 1, diffs: 3, randomness: make([]byte, sha256.Size), want: connect.CodePermissionDenied},
 		"no random value":      {localSlot: 1, diffs: 3, randomness: []byte{}, want: connect.CodePermissionDenied},
 		"malformed hash":       {localSlot: 1, diffs: 3, hash: []byte{1}, want: connect.CodeInvalidArgument},
 	} {
 		t.Run(name, func(t *testing.T) {
 			opened := newOpenedHost(t, refused.localSlot, refused.diffs, !refused.isGone, answerText("message"))
-			if refused.age > 0 {
-				opened.age(t, refused.age)
-			}
 			caller := opened.members[0]
 			if refused.isOwner {
 				caller = opened.user
@@ -243,12 +199,12 @@ func TestABrokenOpeningIsAnError(t *testing.T) {
 		want   connect.Code
 	}{
 		"lost by the node": {func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) }, connect.CodeNotFound},
-		"another round":    {func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusConflict) }, connect.CodeInternal},
+		"another round":    {func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusConflict) }, connect.CodeUnavailable},
 		"broken off": {func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = io.WriteString(w, "half of the mes")
 			_ = http.NewResponseController(w).Flush()
 			panic(http.ErrAbortHandler)
-		}, connect.CodeInternal},
+		}, connect.CodeUnavailable},
 	} {
 		t.Run(name, func(t *testing.T) {
 			opened := newOpenedHost(t, openedExecutor, 3, true, broken.answer)

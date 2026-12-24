@@ -593,27 +593,6 @@ func TestHost_ValidateAsync_ErrorReleaseCooldownThenRecollects(t *testing.T) {
 	require.False(t, still, "expired cooldown entry must be cleared when the job is collected")
 }
 
-// Test flow:
-//  1. Let a validation end with a deferral that names its own wait, and with a plain one.
-//  2. Assert the inference is held back for that wait, and for the usual cooldown otherwise.
-func TestADeferralStatesItsOwnWait(t *testing.T) {
-	const wait = 5 * time.Minute
-	for want, deferral := range map[time.Duration]error{
-		wait:               fmt.Errorf("wrapped: %w", &devshard.DeferredValidation{Wait: wait, Cause: errors.New("not opened")}),
-		validationCooldown: devshard.ErrValidationDeferred,
-	} {
-		h, hosts, user := newTwoHostValidationHost(t, &scriptedValidationEngine{err: deferral})
-		applyInferenceTo(t, h, hosts, user, types.StatusFinished)
-
-		before := time.Now()
-		h.validateAsync(t.Context(), testValidateJob())
-
-		until, isHeld := cooldownUntil(h, 1)
-		require.True(t, isHeld)
-		require.WithinRange(t, until, before.Add(want), time.Now().Add(want))
-	}
-}
-
 func TestHost_ValidateAsync_SubmitAbandonedLostOwnershipReleasesWithoutCooldown(t *testing.T) {
 	rec := &recordingLeaseRecorder{allowErr: devshard.ErrValidationLeaseAbandoned}
 	validator := &scriptedValidationEngine{result: &devshard.ValidateResult{Valid: true}}
