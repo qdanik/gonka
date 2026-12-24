@@ -1271,18 +1271,19 @@ func storedResponseEpochs(epochID uint64) []uint64 {
 	return epochs
 }
 
-// ResumeVideo goes on with a video an earlier process of this host began, when its record still waits for a finish. A response already stored is published instead.
-func (h *Host) ResumeVideo(ctx context.Context, inferenceID uint64, prompt []byte) {
+// ResumeVideo goes on with a video an earlier process of this host began, when its record still waits for a finish. A response already stored is published instead. It reports false when the escrow is past taking a finish: a record only unknown before that can still arrive.
+func (h *Host) ResumeVideo(ctx context.Context, inferenceID uint64, prompt []byte) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	rec, isKnown := h.sm.GetInference(inferenceID)
 	if !isKnown || !h.slotIDs[rec.ExecutorSlot] || !takesFinish(rec.Status) {
-		return
+		return h.sm.Phase() != types.PhaseSettlement
 	}
 	h.executing[inferenceID] = videoPrompt(prompt)
 	job := h.newExecuteRequest(inferenceID, rec, &InferencePayload{Prompt: prompt})
 	job.Recovery = devshard.RecoveryStoredFirst
 	h.RunExecutionDetached(ctx, job)
+	return true
 }
 
 // executeAsync runs inference and adds MsgFinishInference to the mempool.

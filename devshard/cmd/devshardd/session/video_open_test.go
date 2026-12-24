@@ -43,6 +43,7 @@ type openedHost struct {
 	user    *signing.Secp256k1Signer
 	members []*signing.Secp256k1Signer
 	asked   []string
+	videos  string
 }
 
 // newOpenedHost starts the host of localSlot, whose ML node answers open and reveal with answerStep, and applies the first diffs of the inference.

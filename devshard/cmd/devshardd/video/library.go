@@ -155,29 +155,29 @@ func (l *Library) isUnfinishedJob(name string) bool {
 	return err == nil && json.Unmarshal(raw, &stored) == nil && !stored.isFinished()
 }
 
-// Prompts returns the signed prompt of every video of the escrow that is kept here, by nonce.
-func (r *Runner) Prompts(escrowID string) (map[uint64][]byte, error) {
+// Kept returns a task for every video kept here whose escrow isWanted accepts.
+func (r *Runner) Kept(isWanted func(escrowID string) bool) ([]Task, error) {
 	entries, err := os.ReadDir(r.library.directory)
 	if err != nil {
 		return nil, fmt.Errorf("list videos: %w", err)
 	}
-	prompts := make(map[uint64][]byte)
+	var tasks []Task
 	var failures []error
 	for _, entry := range entries {
-		name, isOfEscrow := strings.CutPrefix(entry.Name(), escrowID+"-")
-		digits, isJob := strings.CutSuffix(name, jobSuffix)
+		name, isJob := strings.CutSuffix(entry.Name(), jobSuffix)
+		escrowID, digits, _ := strings.Cut(name, "-")
 		nonce, err := strconv.ParseUint(digits, 10, 64)
-		if !isOfEscrow || !isJob || err != nil {
+		if !isJob || err != nil || !isWanted(escrowID) {
 			continue
 		}
 		stored, err := r.library.load(videoKey{escrowID, nonce})
 		if err != nil {
 			failures = append(failures, err)
 		} else if len(stored.Prompt) > 0 {
-			prompts[nonce] = stored.Prompt
+			tasks = append(tasks, Task{EscrowID: escrowID, Nonce: nonce, Body: stored.Prompt})
 		}
 	}
-	return prompts, errors.Join(failures...)
+	return tasks, errors.Join(failures...)
 }
 
 func (l *Library) load(key videoKey) (job, error) {

@@ -83,7 +83,7 @@ In Go, `video.SignedTarget` builds the text and `transport.SignRequest` signs it
 
 ## Restarts
 
-The host keeps the video's job in `<data-dir>/videos` with the node's id of the video and the signed prompt. When it loads an escrow after a restart, it goes on with every unfinished video of it by itself: it asks the node about the id, downloads the file and signs the finish. A job without an id means the host stopped while ordering, so the video fails at no cost and no second one is started. An escrow that is already settled is not loaded.
+The host keeps the video's job in `<data-dir>/videos` with the node's id of the video and the signed prompt. When it loads an escrow after a restart, it goes on with every unfinished video of it by itself: it asks the node about the id, downloads the file and signs the finish. A job without an id means the host stopped while ordering, so the video fails at no cost and no second one is started. A settled escrow is not loaded, and a finalized one takes no more finishes: the host goes on with their videos without a session and signs no finish for them.
 
 A restart also loses a finish that no diff carries yet. The host rebuilds it from the stored response when another host asks about the execution timeout, or when it loads the escrow and finds the video's job ([inference-lifecycle.md](./inference-lifecycle.md#8-a-restarted-executor-rebuilds-a-lost-finish)).
 
