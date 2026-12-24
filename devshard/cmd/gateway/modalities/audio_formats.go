@@ -12,6 +12,22 @@ const (
 	wavFormatBytes       = 16
 	wavChannelsOffset    = 2
 	wavSampleRateOffset  = 4
+	wavBlockAlignOffset  = 12
+	wavSampleBitsOffset  = 14
+	wavSubformatOffset   = 24
+	wavSubformatTag      = 2
+	wavSubformatTail     = "\x00\x00\x00\x00\x10\x00\x80\x00\x00\xaa\x00\x38\x9b\x71"
+	wavPCM               = 0x0001
+	wavMSADPCM           = 0x0002
+	wavFloat             = 0x0003
+	wavALaw              = 0x0006
+	wavMuLaw             = 0x0007
+	wavIMAADPCM          = 0x0011
+	wavGSM               = 0x0031
+	wavMP3               = 0x0055
+	wavExtensible        = 0xfffe
+	wavPackedBits        = 24
+	wavPackedBytes       = 4
 	wavSamples           = "data"
 	wavUnknownLength     = 0xffffffff
 	wavLowestSampleRate  = 8_000
@@ -28,20 +44,48 @@ const (
 	mp3Sync            = 0x7ff
 	mp3VersionShift    = 19
 	mp3VersionMask     = 0x3
-	mp3NoVersion       = 1
+	mp3Version25       = 0
+	mp3Version2        = 2
+	mp3Version1        = 3
 	mp3LayerShift      = 17
 	mp3LayerMask       = 0x3
 	mp3LayerIII        = 1
 	mp3BitrateShift    = 12
 	mp3BitrateMask     = 0xf
-	mp3OpenBitrate     = 0
-	mp3NoBitrate       = 0xf
 	mp3SampleRateShift = 10
 	mp3SampleRateMask  = 0x3
-	mp3NoSampleRate    = 3
+	mp3PaddingShift    = 9
+	mp3PaddingMask     = 0x1
+
+	bitsPerByte     = 8
+	bitsPerKilobit  = 1000
+	mp3FrameSamples = 1152
+	mp3HalfFrame    = mp3FrameSamples / 2
 )
 
-var audioFormats = map[string]func(file []byte) error{audioFormatWAV: checkWAV, audioFormatMP3: checkMP3}
+type wavSampleBits struct{ multipleOf, most int }
+
+type mp3Version struct {
+	frameSamples int
+	kilobits     [mp3BitrateMask + 1]int
+	sampleRates  [mp3SampleRateMask + 1]int
+}
+
+var (
+	audioFormats = map[string]func(file []byte) error{audioFormatWAV: checkWAV, audioFormatMP3: checkMP3}
+
+	wavEncodings = map[uint16]wavSampleBits{
+		wavPCM: {1, 32}, wavFloat: {32, 64}, wavALaw: {8, 8}, wavMuLaw: {8, 8},
+		wavMSADPCM: {}, wavIMAADPCM: {}, wavGSM: {}, wavMP3: {},
+	}
+
+	mp3LowKilobits = [mp3BitrateMask + 1]int{0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160}
+	mp3Versions    = map[uint32]mp3Version{
+		mp3Version1:  {mp3FrameSamples, [mp3BitrateMask + 1]int{0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320}, [mp3SampleRateMask + 1]int{44_100, 48_000, 32_000}},
+		mp3Version2:  {mp3HalfFrame, mp3LowKilobits, [mp3SampleRateMask + 1]int{22_050, 24_000, 16_000}},
+		mp3Version25: {mp3HalfFrame, mp3LowKilobits, [mp3SampleRateMask + 1]int{11_025, 12_000, 8_000}},
+	}
+)
 
 func checkWAV(file []byte) error {
 	if !hasAt(file, 0, riffSignature) || !hasAt(file, riffFormOffset, wavSignature) {
@@ -74,14 +118,42 @@ func checkWAV(file []byte) error {
 }
 
 func checkWAVFormat(format []byte) error {
-	if len(format) < wavFormatBytes || binary.LittleEndian.Uint16(format[wavChannelsOffset:]) == 0 {
+	if len(format) < wavFormatBytes {
+		return errBrokenFile
+	}
+	channels := int(binary.LittleEndian.Uint16(format[wavChannelsOffset:]))
+	if channels == 0 {
 		return errBrokenFile
 	}
 	rate := binary.LittleEndian.Uint32(format[wavSampleRateOffset:])
 	if rate < wavLowestSampleRate || rate > wavHighestSampleRate {
 		return fmt.Errorf("has %d samples a second; send between %d and %d", rate, wavLowestSampleRate, wavHighestSampleRate)
 	}
+	encoding := wavEncoding(format)
+	allowed, isKnown := wavEncodings[encoding]
+	if !isKnown {
+		return fmt.Errorf("has WAV encoding 0x%04x; send PCM, float, A-law, mu-law, ADPCM, GSM or MP3", encoding)
+	}
+	if isCompressed := allowed == (wavSampleBits{}); isCompressed {
+		return nil
+	}
+	bits, blockAlign := int(binary.LittleEndian.Uint16(format[wavSampleBitsOffset:])), int(binary.LittleEndian.Uint16(format[wavBlockAlignOffset:]))
+	if bits == 0 || bits > allowed.most || bits%allowed.multipleOf != 0 {
+		return errBrokenFile
+	}
+	isPacked := encoding == wavPCM && bits == wavPackedBits && blockAlign == channels*wavPackedBytes
+	if wholeBytes := (bits + bitsPerByte - 1) / bitsPerByte; blockAlign != channels*wholeBytes && !isPacked {
+		return errBrokenFile
+	}
 	return nil
+}
+
+func wavEncoding(format []byte) uint16 {
+	encoding := binary.LittleEndian.Uint16(format)
+	if encoding == wavExtensible && hasAt(format, wavSubformatOffset+wavSubformatTag, wavSubformatTail) {
+		return binary.LittleEndian.Uint16(format[wavSubformatOffset:])
+	}
+	return encoding
 }
 
 func checkMP3(file []byte) error {
@@ -92,14 +164,16 @@ func checkMP3(file []byte) error {
 		}
 		file = skip(file, mp3TagBytes(file))
 	}
-	switch {
-	case opensWithMP3Frame(file):
-		return nil
-	case isTagged:
-		return errBrokenFile
-	default:
+	length, sampleRate, isFrame := readMP3Frame(file)
+	if !isFrame && !isTagged {
 		return errUnsupportedFile
 	}
+	// No two MPEG versions share a sample rate, so an equal rate also means an equal version.
+	_, nextSampleRate, goesOn := readMP3Frame(skip(file, length))
+	if isFrame && (len(file) == length || goesOn && nextSampleRate == sampleRate) {
+		return nil
+	}
+	return errBrokenFile
 }
 
 func mp3TagBytes(tag []byte) int {
@@ -113,13 +187,18 @@ func mp3TagBytes(tag []byte) int {
 	return mp3TagHeader + size
 }
 
-func opensWithMP3Frame(file []byte) bool {
+func readMP3Frame(file []byte) (length, sampleRate int, isFrame bool) {
 	if len(file) < mp3FrameHeader {
-		return false
+		return 0, 0, false
 	}
 	header := binary.BigEndian.Uint32(file)
-	bitrate := header >> mp3BitrateShift & mp3BitrateMask
-	return header>>mp3SyncShift == mp3Sync && header>>mp3VersionShift&mp3VersionMask != mp3NoVersion &&
-		header>>mp3LayerShift&mp3LayerMask == mp3LayerIII && bitrate != mp3OpenBitrate && bitrate != mp3NoBitrate &&
-		header>>mp3SampleRateShift&mp3SampleRateMask != mp3NoSampleRate
+	version := mp3Versions[header>>mp3VersionShift&mp3VersionMask]
+	bitrate := version.kilobits[header>>mp3BitrateShift&mp3BitrateMask] * bitsPerKilobit
+	sampleRate = version.sampleRates[header>>mp3SampleRateShift&mp3SampleRateMask]
+	// A zero in the tables is a value no frame header may have.
+	if header>>mp3SyncShift != mp3Sync || header>>mp3LayerShift&mp3LayerMask != mp3LayerIII || bitrate == 0 || sampleRate == 0 {
+		return 0, 0, false
+	}
+	padding := int(header >> mp3PaddingShift & mp3PaddingMask)
+	return version.frameSamples/bitsPerByte*bitrate/sampleRate + padding, sampleRate, true
 }

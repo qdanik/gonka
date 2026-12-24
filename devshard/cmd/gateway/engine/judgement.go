@@ -25,6 +25,7 @@ const (
 	ExemptNeverDispatched
 	ExemptClientCancelled
 	ExemptNeverReported
+	ExemptMediaLeftOpen
 )
 
 type AttemptLabels struct {
@@ -69,9 +70,13 @@ func (o RaceOutcome) emptyOnAnotherHost(a AttemptOutcome) bool {
 		})
 }
 
+func (o RaceOutcome) emptyOverMediaLeftOpen(a AttemptOutcome) bool {
+	return !o.Media.IsEmpty() && a.Terminal == TerminalEmptyStream && !a.NonceFinished
+}
+
 // exemptOnBothLadders holds the rungs the verdict ladder shares with the sample ladder. See race.md, "The exemption ladder".
 func (o RaceOutcome) exemptOnBothLadders(a AttemptOutcome) bool {
-	return a.PhaseTransitionAborted || a.StateDivergent || a.LocalFault || a.GatewayPressure || o.longResponseExempt(a) || o.emptyStreamUnderPoCBypass(a) || o.emptyOnAnotherHost(a)
+	return a.PhaseTransitionAborted || a.StateDivergent || a.LocalFault || a.GatewayPressure || o.longResponseExempt(a) || o.emptyStreamUnderPoCBypass(a) || o.emptyOnAnotherHost(a) || o.emptyOverMediaLeftOpen(a)
 }
 
 // sampleExemption is the whole ladder of reasons an attempt contributes no perf sample. See README, "The exemption ladder".
@@ -103,6 +108,8 @@ func (o RaceOutcome) sampleExemption(a AttemptOutcome) SampleExemption {
 		return ExemptEmptyStreamNoWinner
 	case a.Terminal == TerminalClientCancelled && !o.silentPastDeadline(a):
 		return ExemptClientCancelled
+	case o.emptyOverMediaLeftOpen(a):
+		return ExemptMediaLeftOpen
 	}
 	return SampleRecorded
 }
