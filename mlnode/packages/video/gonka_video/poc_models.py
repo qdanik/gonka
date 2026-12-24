@@ -1,6 +1,7 @@
 """PoC only: one transformer call on synthetic inputs for each model family.
 
-A PoC model has poc_times, poc_latent, poc_text and forward(x, t, text, keys).
+A PoC model has poc_times, poc_latent, poc_text and forward(x, t, text, keys). `poc_batch` nonces go into one call: each
+node can have its own value. A nonce is wrong when more than `poc_threshold` of its bits differ.
 """
 
 import torch
@@ -29,11 +30,10 @@ class Reflections:
         def hook(module, args, out):
             if self.keys is None:
                 return None
-            h, v = out.float(), noise(self.keys, BLOCKS + i, (1, out.shape[-1])).float()
-            if h.dim() == 2:  # packed tokens of one nonce
-                v = v[0]
+            v = noise(self.keys, BLOCKS + i, (1, out.shape[-1])).float()
             v = v / v.norm(dim=-1, keepdim=True)
-            return (h - 2.0 * (h * v).sum(-1, keepdim=True) * v).to(out.dtype)
+            h = out.float().reshape(len(v), -1, out.shape[-1])  # MiniMax H3 has the tokens of all nonces in one row
+            return (h - 2.0 * (h * v).sum(-1, keepdim=True) * v).reshape(out.shape).to(out.dtype)
 
         return hook
 
@@ -41,7 +41,7 @@ class Reflections:
 class WanPoc:
     """Wan 2.1, Wan 2.2 T2V-A14B and Wan 2.2 TI2V-5B. The two calls use the two expert transformers of Wan 2.2."""
 
-    poc_times, poc_text = (1000.0, 500.0), (16, 4096)
+    poc_times, poc_text, poc_batch, poc_threshold = (1000.0, 500.0), (16, 4096), 512, 0.0145
 
     def __init__(self, pipeline):
         self.p, self.device = pipeline, pipeline.device
@@ -69,46 +69,47 @@ class WanPoc:
 
 
 class H3Poc:
-    """MiniMax H3 on a small layout, 4 seconds at 128x128. The text rows are synthetic, so that a node gets the same
-    function with or without its text encoder. The latent of the chain is the video rows; the audio rows are zero."""
+    """MiniMax H3 on a small layout: 16 rows of text, 2 of audio and 16 of video, one latent frame of 128x128. The text
+    rows come from the nonce, thus a node gets the same function with or without its text encoder. Near the time 1000
+    the output is not stable: 19% of the bits change with the batch size."""
 
-    poc_times, poc_text = (1000.0, 500.0), (1, 1)
+    poc_times, poc_text, poc_batch, poc_threshold = (600.0, 500.0), (16, 5120), 256, 0.024
+    poc_latent = (96, 16)  # width, rows
 
     def __init__(self, pipeline):
-        from vllm_omni.diffusion.models.minimax_h3 import pipeline_minimax_h3 as h3
-        from vllm_omni.diffusion.worker.utils import StepRequestState
-        from vllm_omni.inputs.data import OmniDiffusionSamplingParams
+        from vllm_omni.diffusion.models.minimax_h3 import batched_packing, denoise_loop, packed_sequence
 
-        self.device, name = pipeline.device, "gonka-video/poc"
-        size = dict(height=128, width=128, num_frames=97, fps=24.0, extra_args=dict(aspect_ratio="1:1"))
-        sampling = OmniDiffusionSamplingParams(num_inference_steps=4, seed=0, **size)
-        hidden = noise(torch.zeros(1, dtype=torch.int64), 0, (32, 5120))[0].bfloat16() / 64
-        text = dict(hidden_states=hidden, token_tags=torch.zeros(len(hidden), dtype=torch.int64))
-        prompt = dict(prompt=name, additional_information=dict(text_encoder_output=text))
-        with torch.inference_mode():
-            state = pipeline.prepare_encode(StepRequestState(request_id=name, sampling=sampling, prompt=prompt))
-        self.branch, self.transformer = state.extra[h3._STEP_BRANCH], state.extra[h3._STEP_TRANSFORMER]
-        self.audio = torch.zeros(tuple(state.extra[h3._STEP_AUDIO_ROWS].shape), device=self.device)
-        self.poc_latent = tuple(state.latents.shape[::-1])  # width, rows
+        self.device, self.transformer = pipeline.device, pipeline.transformer
+        self.pack = batched_packing.minimax_h3_batched_forward_kwargs
+        rows, width = self.poc_text
+        layout = packed_sequence.minimax_h3_packed_sequence(
+            text_len=rows, latent_t=1, latent_h=8, latent_w=8, audio_t=1, include_keyframe_cond=False, seq_len=rows + 18
+        )
+        self.branch = denoise_loop.MiniMaxH3DenoiseBranch(
+            packed=layout,
+            text_embeddings=torch.zeros(rows, width),
+            token_tags=layout["token_tags"],
+            device=self.device,
+        )
+        self.audio = torch.zeros(2, 32, device=self.device)
         self.reflections = Reflections([self.transformer], "MiniMaxH3DiTBlock")
 
     def forward(self, x, t, text, keys):
-        """The transformer takes one sequence, so this is one call for each row of x [B, width, rows]."""
-        out, time = [], 1.0 - t / 1000.0
+        """The rows of all nonces go into one sequence. The attention of the engine keeps them apart."""
+        n, time = len(x), 1.0 - t / 1000.0
+        kwargs = self.pack(
+            branches=[self.branch] * n,
+            video_rows=list(x.transpose(1, 2)),
+            audio_rows=[self.audio] * n,
+            t_video=[time] * n,
+            t_audio=[time] * n,
+            imgvid_cond_timesteps=[max(time, 0.999)] * n,
+            audio_ref_cond_timesteps=[1.0] * n,
+        )
+        kwargs["prompt_embeds"] = text.flatten(0, 1)
+        self.reflections.keys = keys
         try:
-            for row, key in zip(x, keys.split(1)):
-                self.reflections.keys = key
-                video, _ = self.transformer(
-                    **self.branch.forward_kwargs(
-                        video_rows=row.T.contiguous(),
-                        audio_rows=self.audio,
-                        t_video=time,
-                        t_audio=time,
-                        imgvid_cond_timestep=max(time, 0.999),
-                        audio_ref_cond_timestep=1.0,
-                    )
-                )
-                out.append(video.float().T)
+            video, _ = self.transformer(**kwargs)
         finally:
             self.reflections.keys = None
-        return torch.stack(out)
+        return video.float().unflatten(0, (n, -1)).transpose(1, 2)

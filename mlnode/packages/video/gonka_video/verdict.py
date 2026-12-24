@@ -2,6 +2,10 @@
 
 Difference: how far the answer of the executor is from the answer of the validator. A distilled model is far.
 
+Rounding: the difference in units of the rounding noise of the validator. The validator runs the step again with some
+other last bits in the latents, and the change of its own answer is the unit. An honest host is near 1 for each model,
+step and prompt. Weights with less precision are above.
+
 Novelty: the path from noise to video is smooth, thus a host that skips a step can only mix the answers of other steps.
 We remove from both answers all that the lines near the step predict, and take the cosine of what stays. It is near 1
 for a calculated step and near 0 for a mixture.
@@ -21,12 +25,13 @@ SMALL = 0.1  # an output with fewer values than this part of the largest output 
 
 @dataclass
 class Limits:
-    """When to refuse. The network must give the values for the model, see README.md."""
+    """When to refuse. An honest host with Wan 2.2 or MiniMax H3 passes. README.md has smaller limits for Wan."""
 
     difference: float = 0.10
-    novelty: float = 0.15
-    part: float = 0.05
-    chain: float = 0.10
+    rounding: float = 1.5
+    novelty: float = 0.7
+    part: float = 0.6
+    chain: float = 0.02
 
 
 def window(k: int, rounds: int) -> list:
@@ -50,13 +55,14 @@ def _cos(line, answer, near):
     return 0.0 if na <= EXACT * np.linalg.norm(line) or nb == 0 else float(a @ b / (na * nb))
 
 
-def compare(shapes: list, line, answer, near: list) -> dict:
-    """Difference and novelty of the selected round.
+def compare(shapes: list, line, answer, noise: list, near: list) -> dict:
+    """The numbers of the selected round.
 
     Args:
         shapes: the shape of each output row of the round.
         line: fingerprints of the executor, one for each row.
         answer: fingerprints of the validator for the same rows.
+        noise: the difference of two runs of the validator, one for each row.
         near: fingerprints of the executor for the rounds in the window, a list of rows for each round.
     """
     rows = []
@@ -73,25 +79,26 @@ def compare(shapes: list, line, answer, near: list) -> dict:
             )
         )
     size = [math.prod(s) for s in shapes]
-    large = [r for r, n in zip(rows, size) if n >= SMALL * max(size)]
+    large = [(r, own) for r, own, n in zip(rows, noise, size) if n >= SMALL * max(size)]
     return dict(
         difference=max(r["difference"] for r in rows),
-        novelty=min(r["novelty"] for r in large),
-        part=min(r["part"] for r in large),
+        rounding=math.sqrt(sum((r["difference"] / max(n, 1e-30)) ** 2 for r, n in large) / len(large)),
+        novelty=min(r["novelty"] for r, _ in large),
+        part=min(r["part"] for r, _ in large),
     )
 
 
-def judge(opening, chain: float, answer: bytes, closed: bytes) -> dict:
-    """The numbers of a check from the fingerprints of both nodes."""
+def judge(opening, chain: float, answer: bytes, noise: list, closed: bytes) -> dict:
+    """The numbers of a check from the fingerprints of both nodes and the noise of the validator."""
     line, shapes = opening.close(closed), opening.rows[opening.k]
     near = [v for r, v in opening.near.items() if opening.rows[r] == shapes]
-    return dict(compare(shapes, line, unpack(answer, line.shape[1]), near), chain=chain)
+    return dict(compare(shapes, line, unpack(answer, line.shape[1]), noise, near), chain=chain)
 
 
 def decide(numbers: dict, limits: Limits) -> list:
     """The reasons to refuse. An empty list means that the check passed."""
     lim, bad = asdict(limits), []
-    for name, low in (("difference", False), ("chain", False), ("novelty", True), ("part", True)):
+    for name, low in dict(difference=False, rounding=False, chain=False, novelty=True, part=True).items():
         value = numbers[name]
         if value != value or (value < lim[name] if low else value > lim[name]):
             bad.append(f"{name} {value:.3g} is {'below' if low else 'above'} {lim[name]:g}")

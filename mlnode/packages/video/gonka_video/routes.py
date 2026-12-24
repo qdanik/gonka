@@ -173,7 +173,7 @@ async def validate(body: VideoCheck) -> dict:
             answer = store.read(item, "answer.bin")
             result["answer"] = hashlib.sha256(answer).hexdigest()  # goes to the executor before the reveal
             closed = await ask(client, f"{url}/reveal", dict(randomness=rnd, answer=result["answer"]))
-        numbers = await asyncio.to_thread(judge, theirs, check["chain"], answer, closed)
+        numbers = await asyncio.to_thread(judge, theirs, check["chain"], answer, check["noise"], closed)
         result.update(numbers, received_bytes=len(data) + len(closed), reasons=decide(numbers, limits))
     except Refused as e:
         result["reasons"] = [str(e)]

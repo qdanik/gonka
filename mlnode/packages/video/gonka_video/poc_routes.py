@@ -40,8 +40,8 @@ class Validation(BaseModel):
     artifacts: list[Artifact]
 
 
-class StatTest(BaseModel):  # for Wan 2.2 T2V-A14B, see docs/video-node.md
-    dist_threshold: float = 0.0145
+class StatTest(BaseModel):
+    dist_threshold: float | None = None  # the value of the model, see poc_models.py
     p_mismatch: float = 0.25
     fraud_threshold: float = 0.01
 

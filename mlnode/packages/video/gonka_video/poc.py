@@ -13,7 +13,6 @@ import numpy as np
 import torch
 
 BITS = 1024  # for each call
-BATCH = 512  # nonces in one call. It does not change the bits, thus each node can have its own value
 LATENT, TEXT, SIGNS, BLOCKS = 0, 1, 2, 3  # the streams of noise for one call
 
 
@@ -61,8 +60,8 @@ def chain(model, seeds: list, claimed=None) -> np.ndarray:
 
 def generate(model, block_hash: str, public_key: str, nonces: list) -> dict:
     out = []
-    for i in range(0, len(nonces), BATCH):
-        part = nonces[i : i + BATCH]
+    for i in range(0, len(nonces), model.poc_batch):
+        part = nonces[i : i + model.poc_batch]
         bits = chain(model, [_seed(block_hash, public_key, n) for n in part])
         out += [dict(nonce=n, vector_b64=base64.b64encode(b.tobytes()).decode()) for n, b in zip(part, bits)]
     return dict(artifacts=out)
@@ -81,12 +80,13 @@ def validate(
     block_hash: str,
     public_key: str,
     artifacts: list,
-    dist_threshold: float,
+    dist_threshold: float | None,
     p_mismatch: float,
     fraud_threshold: float,
 ) -> dict:
-    """A nonce is a mismatch when more than `dist_threshold` of its bits differ. The verdict is a binomial test over the
-    nonces: a share of `p_mismatch` is normal."""
+    """A nonce is a mismatch when more than `dist_threshold` of its bits differ, None is the value of the model. The
+    verdict is a binomial test over the nonces: a share of `p_mismatch` is normal."""
+    limit = model.poc_threshold if dist_threshold is None else dist_threshold
     shape = (len(model.poc_times), BITS // 8)
     claimed, mismatch, distance = [], [], []
     for a in artifacts:
@@ -94,12 +94,12 @@ def validate(
             claimed.append((a["nonce"], np.frombuffer(base64.b64decode(a["vector_b64"]), np.uint8).reshape(shape)))
         except ValueError:
             mismatch.append(a["nonce"])
-    for i in range(0, len(claimed), BATCH):
-        nonces, bits = zip(*claimed[i : i + BATCH])
+    for i in range(0, len(claimed), model.poc_batch):
+        nonces, bits = zip(*claimed[i : i + model.poc_batch])
         bits = np.stack(bits)
         own = chain(model, [_seed(block_hash, public_key, n) for n in nonces], bits)
         far = np.unpackbits(own ^ bits, axis=-1).mean(axis=(1, 2)).tolist()
-        mismatch += [n for n, d in zip(nonces, far) if d > dist_threshold]
+        mismatch += [n for n, d in zip(nonces, far) if d > limit]
         distance += far
     p_value = _binomial_tail(len(mismatch), len(artifacts), p_mismatch)
     return dict(

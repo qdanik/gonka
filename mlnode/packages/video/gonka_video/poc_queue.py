@@ -51,8 +51,8 @@ def work(model):
                 order = json.load(f)
             if order != last:
                 last, count = order, 0
-            nonces = [order["start"] + order["step"] * (count + i) for i in range(poc.BATCH)]
+            nonces = [order["start"] + order["step"] * (count + i) for i in range(model.poc_batch)]
             write(f"{count:012d}.nonces", poc.generate(model, order["block_hash"], order["public_key"], nonces))
-            count += poc.BATCH
+            count += model.poc_batch
         else:
             return

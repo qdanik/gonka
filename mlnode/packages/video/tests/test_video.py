@@ -17,6 +17,7 @@ from gonka_video.verdict import Limits, compare, decide, judge
 
 STEPS = 12
 REQUEST = dict(prompt="a red fox", seed=1)
+TEXT = torch.randn(1, 8, 1024, generator=torch.Generator().manual_seed(3))
 
 
 @pytest.fixture(autouse=True)
@@ -61,7 +62,7 @@ class Wan(torch.nn.Module):
 
     def run(self, call, request):
         g = torch.Generator().manual_seed(request["seed"])
-        x, text = torch.randn(1, 16, 3, 12, 16, generator=g), torch.randn(1, 8, 1024, generator=g)
+        x, text = torch.randn(1, 16, 3, 12, 16, generator=g), TEXT
         sampler = UniPCMultistepScheduler(prediction_type="flow_prediction", use_flow_sigmas=True, flow_shift=5.0)
         sampler.set_timesteps(STEPS)
         for i, t in enumerate(sampler.timesteps):
@@ -70,21 +71,21 @@ class Wan(torch.nn.Module):
 
 
 class H3(torch.nn.Module):
-    """One call for each step, two outputs, and latents inside a longer sequence with the text."""
+    """One call for each step, two outputs, latents inside a longer sequence with the text, and positions."""
 
     def __init__(self):
         super().__init__()
         self.model = Model(96, 32)
 
-    def transformer_call(self, x, audio_x, time, text, step):
+    def transformer_call(self, x, audio_x, time, text, step, positions):
         return tuple(self.model([x[0, 20:148], audio_x[0, 148:]], time, text, step))
 
     def run(self, call, request):
         g = torch.Generator().manual_seed(request["seed"])
-        x, audio, text = torch.zeros(1, 160, 96), torch.zeros(1, 160, 32), torch.randn(1, 20, 1024, generator=g)
+        x, audio, text = torch.zeros(1, 160, 96), torch.zeros(1, 160, 32), TEXT
         x[0, 20:148], audio[0, 148:] = torch.randn(128, 96, generator=g), torch.randn(12, 32, generator=g)
         for i in range(STEPS):
-            video, sound = call(x, audio, torch.tensor(1 - i / STEPS), text, i)
+            video, sound = call(x, audio, torch.tensor(1 - i / STEPS), text, i, torch.arange(9000.0).double())
             x, audio = x.clone(), audio.clone()
             x[0, 20:148] -= video / STEPS
             audio[0, 148:] -= sound / STEPS
@@ -118,7 +119,8 @@ class Node:
         rnd = next(b for b in (i.to_bytes(4, "big") for i in range(10_000)) if pick(g.root, b, g.rounds) == k)
         replay = Replay(Opening(g.open(rnd), g.root, request, rnd))
         self.run(replay, request)
-        return judge(replay.opening, replay.chain, replay.result(), g.reveal(rnd))
+        answer = replay.result()
+        return judge(replay.opening, replay.chain, answer, replay.noise, g.reveal(rnd))
 
 
 @pytest.mark.parametrize("k", [0, 5, STEPS - 1])
@@ -206,10 +208,20 @@ def _not_finite(rounds):
     rounds[5]["states"]["hidden_states"][0, 0, 0, 0, 0] = float("nan")
 
 
-@pytest.mark.parametrize(
-    "change",
-    [_more_calls, _more_rows, _other_shape, _shape_with_text, _not_finite, list.pop, lambda r: r.append(r[-1])],
-)
+def _other_text(rounds):
+    for r in rounds:
+        r["texts"].reverse()
+
+
+def _no_text(rounds):
+    for r in rounds:
+        r["texts"] = [{} for _ in r["texts"]]
+
+
+CHANGES = [_more_calls, _more_rows, _other_shape, _shape_with_text, _not_finite, _other_text, _no_text]
+
+
+@pytest.mark.parametrize("change", [*CHANGES, list.pop, lambda r: r.append(r[-1])])
 def test_wrong_record_is_refused(change):
     """A host can put any data under its root. The check must refuse it, not stop with an error."""
     with pytest.raises(Refused):
@@ -232,8 +244,27 @@ def test_small_output_counts_only_for_the_difference():
     g = np.random.default_rng(1)
     line = g.normal(size=(2, 4096))
     answer = np.stack([line[0], line[1] + g.normal(size=4096)])
-    numbers = compare([(1000, 96), (60, 32)], line, answer, [g.normal(size=(2, 4096))])
-    assert numbers["novelty"] > 0.99 and numbers["difference"] > 0.5
+    numbers = compare([(1000, 96), (60, 32)], line, answer, [0.01, 0.01], [g.normal(size=(2, 4096))])
+    assert numbers["novelty"] > 0.99 and numbers["difference"] > 0.5 and numbers["rounding"] == 0
+
+
+def test_text_of_another_gpu_type_is_not_a_difference_of_the_model():
+    """The encoder of the executor gives a text with other last bits. The validator takes this text for its own call."""
+
+    class OtherGPU(Wan):
+        def run(self, call, request):
+            super().run(lambda text, **rest: call(text=text * (1 + 1e-3 * torch.sin(text * 99)), **rest), request)
+
+    numbers = Node(Wan).check(Node(OtherGPU).record(), 5)
+    assert numbers["difference"] < 1e-3 and numbers["rounding"] < 1
+
+
+def test_rounding_shows_weights_with_less_precision():
+    host = Node(Wan)
+    for p in host.pipeline.model.parameters():
+        p.data = (p * 1024).round() / 1024
+    numbers = Node(Wan).check(host.record(), 5)
+    assert decide(numbers, Limits(rounding=99)) == [] and len(decide(numbers, Limits())) == 1
 
 
 class Block(torch.nn.Linear):
@@ -241,7 +272,7 @@ class Block(torch.nn.Linear):
 
 
 class PoCModel:
-    device, poc_times, poc_latent, poc_text = "cpu", (1000.0, 500.0), (4, 2, 16, 16), (8, 16)
+    device, poc_times, poc_latent, poc_text, poc_batch = "cpu", (1000.0, 500.0), (4, 2, 16, 16), (8, 16), 512
 
     def __init__(self):
         torch.manual_seed(3)
@@ -257,7 +288,7 @@ class PoCModel:
 def test_poc_finds_artifacts_of_another_key(monkeypatch):
     stat = dict(dist_threshold=0.04, p_mismatch=0.001, fraud_threshold=0.01)
     artifacts = poc.generate(PoCModel(), "block", "key", list(range(6)))["artifacts"]
-    monkeypatch.setattr(poc, "BATCH", 4)  # each node has its own batch
+    monkeypatch.setattr(PoCModel, "poc_batch", 4)  # each node has its own batch
     good = poc.validate(PoCModel(), "block", "key", artifacts, **stat)
     bad = poc.validate(PoCModel(), "block", "other key", artifacts, **stat)
     assert (good["n_mismatch"], good["fraud_detected"]) == (0, False)
@@ -266,7 +297,7 @@ def test_poc_finds_artifacts_of_another_key(monkeypatch):
 
 def test_poc_queue_does_tasks_first_and_mines_until_the_order_is_gone(monkeypatch):
     monkeypatch.setenv("GONKA_VIDEO_SECRET", "engine")
-    monkeypatch.setattr(poc, "BATCH", 2)
+    monkeypatch.setattr(PoCModel, "poc_batch", 2)
     generate, seen = poc.generate, []
 
     def slow(model, block_hash, public_key, nonces):

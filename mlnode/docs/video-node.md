@@ -6,10 +6,10 @@ engine that `MLNODE_VLLM_MODULE` names. The video image sets it to `gonka_video.
 
 ## Image
 
-`ghcr.io/millcreek-rd/mlnode:4.1.0-video-rc5`. The package is private: use `docker login ghcr.io` first. To build it:
+`ghcr.io/millcreek-rd/mlnode:4.1.0-video-rc6`. The package is private: use `docker login ghcr.io` first. To build it:
 
 ```bash
-VERSION=4.1.0-video-rc5 make -C mlnode build-video
+VERSION=4.1.0-video-rc6 make -C mlnode build-video
 ```
 
 The engine uses CUDA 13 and needs an NVIDIA driver of version 580 or newer. A data center GPU can have an older driver:
@@ -38,7 +38,7 @@ the audio track.
 
 ```bash
 docker run -d --gpus all --network host --shm-size 16g -v $PWD/models:/models:ro \
-  ghcr.io/millcreek-rd/mlnode:4.1.0-video-rc5 python -m uvicorn api.app:app --host 0.0.0.0 --port 8080
+  ghcr.io/millcreek-rd/mlnode:4.1.0-video-rc6 python -m uvicorn api.app:app --host 0.0.0.0 --port 8080
 
 curl -X POST localhost:8080/api/v1/inference/up -H 'Content-Type: application/json' -d '{
   "model": "/models/Wan2.2-T2V-A14B-Diffusers", "dtype": "auto", "additional_args": ["--max-num-seqs", "1"]}'
@@ -77,33 +77,39 @@ from the chain after the commitment. Without it the validator makes a value, whi
 ```bash
 curl -X POST localhost:8080/v1/videos/validation -H 'Content-Type: application/json' -d '{
   "request": {...}, "commitment": {...}, "executor_url": "http://<executor>:8080", "randomness": "<hex>",
-  "limits": {"difference": 0.05, "novelty": 0.35, "part": 0.15}}'
+  "limits": {"difference": 0.05, "rounding": 1.2}}'
 ```
 
-The answer has `valid`, `reasons`, the selected `round` and the four numbers. The
-[README of the plugin](../packages/video/README.md) explains them and has the limits for each model. The status 502 means
-that the executor did not answer.
+These `limits` are for Wan 2.2. MiniMax H3 uses the defaults. The answer has `valid`, `reasons`, the selected `round` and
+the five numbers. The [README of the plugin](../packages/video/README.md) explains them. The status 502 means that the
+executor did not answer. All nodes must use the same version of the image, with the compiler of the engine on.
 
 ## PoC
 
-PoC uses the MLNode routes `/api/v1/inference/pow/init/generate`, `generate`, `status` and `stop`. One nonce of Wan 2.2
-is two calls of the transformer with 16 tokens, one call for each expert. An H100 makes 32,000 nonces in one minute. A
-running generation waits for the PoC between two model calls and continues after it.
+PoC uses the MLNode routes `/api/v1/inference/pow/init/generate`, `generate`, `status` and `stop`. One nonce is two calls
+of the transformer on a small input: 16 tokens for Wan 2.2, with one call for each expert, and 34 rows for MiniMax H3. One
+artifact has 256 bytes. A running generation waits for the PoC between two model calls and continues after it.
 
-A nonce is wrong when more than `dist_threshold` of its 2048 bits differ. The defaults of the plugin are
-`dist_threshold` 0.0145, `p_mismatch` 0.25 and `fraud_threshold` 0.01. They are for Wan 2.2 T2V-A14B: do not send the
-values of a language model. An RTX 3090 checked 1024 nonces of an H100 for each row:
-
-| Weights of the H100 | Different bits, mean | Wrong nonces |
+| Model | Nonces in one minute | `dist_threshold` |
 | --- | --- | --- |
-| BF16 | 1.07% | 12% |
-| int8 | 1.48% | 52% |
-| FP8 | 3.4% | 99.6% |
-| FP4 | 7.1% | 100% |
-| int4 | 10.7% | 100% |
+| Wan 2.2 T2V-A14B | 32,000 on an H100, 61,000 on a B200 | 0.0145 |
+| MiniMax H3 | 19,000 on a B200 | 0.024 |
 
-An RTX 3090 with the attention code of PyTorch in place of FlashAttention gets the same result for BF16: 1.06% and 11%. The
-compiler of the engine must stay on. An honest node with `--enforce-eager` rounds in another way and gets 38% wrong nonces.
+A nonce is wrong when more than `dist_threshold` of its 2048 bits differ. The other values of `stat_test` are `p_mismatch`
+0.25 and `fraud_threshold` 0.01. All of them are defaults of the plugin: do not send the values of a language model. An
+H100 made the nonces for Wan, and a B200 those for H3. The validators were an RTX 3090, and for some rows also an H100 and a
+B200. Each row has 1024 nonces:
+
+| Weights | Wan 2.2: different bits | Wrong nonces | MiniMax H3: different bits | Wrong nonces |
+| --- | --- | --- | --- | --- |
+| BF16 | 1.04 to 1.07% | 10 to 12% | 1.8% | 12% |
+| int8 | 1.47 to 1.48% | 50 to 52% | 3.0% | 76% |
+| FP8 | 3.4% | 99.6% | 4.3% | 100% |
+| FP4 | 7.1% | 100% | 8.6% | 100% |
+| int4 | 10.7% | 100% | 17% | 100% |
+
+The compiler of the engine must stay on. An honest node with `--enforce-eager` rounds in another way and gets 38% wrong
+nonces.
 
 ## Settings
 

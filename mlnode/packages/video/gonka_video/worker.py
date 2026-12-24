@@ -89,14 +89,14 @@ class VideoWorkerExtension:
     def _gv_check(self, order, execute):
         from vllm_omni.errors import OmniClientError
 
-        item, result = order["id"], dict(reason="", chain=None)
+        item, result = order["id"], dict(reason="", chain=None, noise=None)
         randomness = bytes.fromhex(order["randomness"])
         replay = Replay(Opening(store.read(item, "opening.bin"), order["root"], order["request"], randomness))
         try:
             with contextlib.suppress(Finished):
                 execute(replay)
             store.write(item, "answer.bin", replay.result())
-            result["chain"] = replay.chain
+            result["chain"], result["noise"] = replay.chain, replay.noise
         except Refused as e:
             result["reason"] = str(e)
         store.write(item, "check.json", json.dumps(result).encode())

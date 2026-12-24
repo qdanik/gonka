@@ -5,7 +5,7 @@ ARG MLNODE_IMAGE=ghcr.io/gonka-ai/mlnode:4.0.0-sigma5-cu12@sha256:9c4604e5c52c4c
 FROM ${MLNODE_IMAGE}
 ARG VLLM_VERSION=0.34.0
 ARG VLLM_OMNI_VERSION=0.34.0
-ARG MLNODE_RELEASE_VERSION=4.1.0-video-rc5
+ARG MLNODE_RELEASE_VERSION=4.1.0-video-rc6
 
 # The engine has its own Python environment, because it needs CUDA 13.
 RUN curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/bin sh \
