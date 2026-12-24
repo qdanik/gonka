@@ -253,6 +253,21 @@ func writeControlFailure(w http.ResponseWriter, err error) bool {
 	return true
 }
 
+func (s *Server) writeCheckFailure(w http.ResponseWriter, r *http.Request, order checks.Order, err error) {
+	isRefusal := errors.Is(err, checks.ErrUnknownAnswer) || errors.Is(err, checks.ErrUnknownEscrow) || errors.Is(err, checks.ErrClientBudgetSpent)
+	isClient := order.ClientKeyID != ""
+	switch {
+	case isRefusal:
+		s.writeErrorFor(w, err)
+	case isClient:
+		// The cause can be a database's own words, which only the operator may read.
+		logging.Warn("requested check failed", logkey.Request, r.PathValue("id"), logkey.Error, err)
+		writeError(w, http.StatusInternalServerError, "the gateway cannot use its records of checks now")
+	default:
+		writeControlFailure(w, err)
+	}
+}
+
 // limiterRefusal names the limiter's refusal for the rejection counter and the journal; refused is false for any other error.
 func limiterRefusal(err error) (label string, refused bool) {
 	if noLiveWeight(err) {

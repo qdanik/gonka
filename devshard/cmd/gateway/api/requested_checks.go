@@ -2,15 +2,12 @@ package api
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"strconv"
 	"time"
 
 	"devshard/cmd/gateway/checks"
-	"devshard/cmd/gateway/internal/logkey"
 	"devshard/cmd/gateway/store"
-	"devshard/logging"
 )
 
 // RequestedChecks sends finished answers to another host for a check; *checks.Service satisfies it.
@@ -146,19 +143,4 @@ func (s *Server) serveCheck(w http.ResponseWriter, r *http.Request, order checks
 		return
 	}
 	writeJSON(w, http.StatusOK, render(check))
-}
-
-func (s *Server) writeCheckFailure(w http.ResponseWriter, r *http.Request, order checks.Order, err error) {
-	isRefusal := errors.Is(err, checks.ErrUnknownAnswer) || errors.Is(err, checks.ErrUnknownEscrow) || errors.Is(err, checks.ErrClientBudgetSpent)
-	isClient := order.ClientKeyID != ""
-	switch {
-	case isRefusal:
-		s.writeErrorFor(w, err)
-	case isClient:
-		// The cause can be a database's own words, which only the operator may read.
-		logging.Warn("requested check failed", logkey.Request, r.PathValue("id"), logkey.Error, err)
-		writeError(w, http.StatusInternalServerError, "the gateway cannot use its records of checks now")
-	default:
-		writeControlFailure(w, err)
-	}
 }
