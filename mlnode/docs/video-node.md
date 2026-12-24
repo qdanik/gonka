@@ -105,7 +105,7 @@ B200. Each row has 1024 nonces:
 | BF16 | 1.04 to 1.07% | 10 to 12% | 1.8% | 12% |
 | int8 | 1.47 to 1.48% | 50 to 52% | 3.0% | 76% |
 | FP8 | 3.4% | 99.6% | 4.3% | 100% |
-| FP4 | 7.1% | 100% | 8.6% | 100% |
+| FP4 | 7.1% | 100% | 8.5% | 100% |
 | int4 | 10.7% | 100% | 17% | 100% |
 
 The compiler of the engine must stay on. An honest node with `--enforce-eager` rounds in another way and gets 38% wrong
