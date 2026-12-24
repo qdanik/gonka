@@ -34,7 +34,7 @@ These are the host's own bounds. A model takes less than that: when its node ref
 
 ## How a video is made
 
-1. `Create` checks that a host has room, has the scheduler commit a nonce on one that does, saves the record and answers the client with status `queued`.
+1. `Create` returns the caller's video of the same request if one is being made ("The same order again"). Otherwise it checks that a host has room, has the scheduler commit a nonce on one that does, saves the record and answers the client with status `queued`.
 2. `exchange` sends the nonce, whether or not the client is still there, because an unsent nonce is paid in full. It leaves 5 seconds after the receipt: the host works on without the connection.
 3. Until the escrow has the host's valid receipt, the same nonce goes to the same host again every 5 seconds: a send may be lost on the way, and only a receipt the escrow accepted counts, not that the host answered. When the nonce's refusal falls due, about 65 seconds after the order, the gateway votes once. The video fails only when that vote refunded the nonce; otherwise the group knows of the host's work, and the video is followed.
 4. `follow` asks the host for the status every 5 seconds and stores what changed. A client's `GET` reads the store and not the host, except for the words of a refused request ("The file").
@@ -48,6 +48,8 @@ These are the host's own bounds. A model takes less than that: when its node ref
 | the host restarts midway | the nonce is sent again and the host resumes the video |
 | the host goes silent | polled until the nonce's execution deadline, then `failed`, `host_unavailable`; the sweep of overdue nonces votes on it as on any other |
 | the host says the video is made, and its finish cannot be fetched by the deadline | what the host said last holds: `completed`, with the file |
+
+**The same order again.** What a client sees is in [`docs/operations.md`](../docs/operations.md), "Video generation". The record keeps the SHA-256 of the body for the host (`request_hash`), so a repeat is known after a restart too, whatever the client's bytes looked like, and full hosts do not refuse it. Every check before `Create` applies to a repeat as to any order, the chain's state included. All holders of the admin key are one caller.
 
 **How many at once.** One host makes at most `video_generation_max_per_host` videos of this gateway, 2 by default. Orders are taken one at a time so that the count holds, and with every host full the client gets a 503 with `Retry-After` and no nonce is spent: the scheduler never serves a full host as the last one left (`RequestProfile.StrictExclude`). A host keeps its place taken until its video ends, a lost send's until the refusal is settled. The host has a limit of its own (`DEVSHARD_MAX_RUNNING_VIDEOS`), which also covers other gateways: past it a video fails as `host_busy` at no cost.
 

@@ -147,6 +147,7 @@ var migrations = []string{
 		created_at TEXT NOT NULL,
 		deadline TEXT NOT NULL
 	);`,
+	`ALTER TABLE generated_videos ADD COLUMN request_hash TEXT NOT NULL DEFAULT ''`,
 }
 
 // ErrLegacyDatabase reports a gateway.db this gateway did not create, and legacyOnlyTables are the tables that prove it; both are kept out of the migrations block. See README.md, "The devshardctl-database guard".

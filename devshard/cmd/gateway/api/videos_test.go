@@ -22,6 +22,7 @@ type fakeVideos struct {
 	records   map[string]store.VideoRecord
 	orders    []videos.Order
 	createErr error
+	repeats   string
 	findErr   error
 	refusal   string
 	file      func(byteRange string) (*http.Response, error)
@@ -33,6 +34,9 @@ func (f *fakeVideos) Create(_ context.Context, order videos.Order) (store.VideoR
 	f.orders = append(f.orders, order)
 	if f.createErr != nil {
 		return store.VideoRecord{}, f.createErr
+	}
+	if f.repeats != "" {
+		return f.records[f.repeats], nil
 	}
 	video := aVideo(order.ID, order.Caller, store.VideoQueued)
 	f.records[video.ID] = video
@@ -113,6 +117,48 @@ func TestAVideoIsOrderedAndReadBack(t *testing.T) {
 	}
 	if got := live.inference.runs.Load() + live.limiter.acquires.Load(); got != 0 {
 		t.Errorf("races and limiter slots = %d, want none: a video goes past the chat path", got)
+	}
+}
+
+// Test flow:
+//  1. Have the service answer an order with the caller's video in progress.
+//  2. Assert the client gets that video with status 200, and both the object and the request id header name it.
+func TestARepeatedOrderIsAnsweredWithTheVideoInProgress(t *testing.T) {
+	live := newVideoHarness(t)
+	live.videos.records["video_first"] = aVideo("video_first", idOfAPIKey(clientKey), store.VideoInProgress)
+	live.videos.repeats = "video_first"
+
+	got := live.request(t, http.MethodPost, "/v1/videos", videoBody, callerHeaders(clientKey))
+
+	if got.Code != http.StatusOK || !strings.Contains(got.Body.String(), `"id":"video_first","object":"video","model":"qwen","status":"in_progress"`) {
+		t.Errorf("POST = %d %s, want 200 with video_first in progress", got.Code, got.Body.String())
+	}
+	if id := got.Header().Get(RequestIDHeader); id != "video_first" {
+		t.Errorf("%s = %q, want the id of the answered video", RequestIDHeader, id)
+	}
+}
+
+// Test flow:
+//  1. Order a video with a client's key, with the admin key, without a key and with a key nobody has.
+//  2. Assert only the last two orders are anonymous.
+func TestOnlyAnOrderWithoutAKnownKeyIsAnonymous(t *testing.T) {
+	for _, testCase := range []struct {
+		name      string
+		headers   map[string]string
+		anonymous bool
+	}{
+		{"a client's key", callerHeaders(clientKey), false},
+		{"the admin key", adminHeaders(), false},
+		{"no key", nil, true},
+		{"an unknown key", callerHeaders("nobody's"), true},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			live := newVideoHarness(t)
+			got := live.request(t, http.MethodPost, "/v1/videos", videoBody, testCase.headers)
+			if len(live.videos.orders) != 1 || live.videos.orders[0].Anonymous != testCase.anonymous {
+				t.Errorf("POST = %d, orders = %+v; want one with Anonymous = %t", got.Code, live.videos.orders, testCase.anonymous)
+			}
+		})
 	}
 }
 

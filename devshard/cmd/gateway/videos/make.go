@@ -170,6 +170,9 @@ func (s *Service) progressed(video store.VideoRecord, state HostState) store.Vid
 		return video
 	}
 	video.Status, video.Progress = state.Status, state.Progress
+	s.mu.Lock()
+	s.making[video.ID] = video
+	s.mu.Unlock()
 	s.save(video)
 	return video
 }
@@ -186,10 +189,11 @@ func (s *Service) finish(video store.VideoRecord, end ending, isTaken bool) {
 		attempt.Usage, attempt.OutputTokens = accounting.UsageWinner, int64(video.Tokens)
 		attempt.Media = accounting.MediaTotals{GeneratedVideos: 1, GeneratedVideoSeconds: video.Seconds}
 	}
-	s.save(video)
+	// Before the save: who reads that the video is over may order the same one at once and must not get this one.
 	s.mu.Lock()
 	delete(s.making, video.ID)
 	s.mu.Unlock()
+	s.save(video)
 	s.deps.Events.ProbeRecorded(video.EscrowID, attempt)
 	s.deps.Events.VideoFinished(Result{
 		ID: video.ID, Escrow: video.EscrowID, Participant: video.Participant, Model: video.Model, Nonce: video.Nonce,
