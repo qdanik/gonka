@@ -371,6 +371,7 @@ func (h *Host) afterCommitLocked(diff types.Diff, phaseBefore types.SessionPhase
 		}
 	}
 	h.countFinishedLocked(diff.Txs)
+	h.endVideosAfterActiveLocked()
 	if h.store == nil {
 		return
 	}

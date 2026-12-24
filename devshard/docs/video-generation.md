@@ -160,4 +160,5 @@ Then it checks one step of the generation on its own ML node, with `POST /v1/vid
 
 - **The file.** Nothing proves that the MP4 shows what the ML node computed. The owner sees it, no host does. The video is still no secret from the group: every member, not only the hosts picked to check it, can read the signed request with its seed and open the latents of the picked step, and so can compute the video again.
 - **The other steps.** One check sees one step, so a host that skips one step of 40 is caught about once in 40 checks.
+- **A finish at the last moment.** A host can say that it is still making a video until the settlement, and then sign a finish at the full price that nobody has time to check. That costs it one of its places for videos all that time.
 - **A silent executor.** A host that never opens its videos gets no vote against it. The log of the checking host names it.

@@ -65,7 +65,7 @@ func (k videoKey) name() string {
 type job struct {
 	Endpoint  string          `json:"endpoint,omitempty"`
 	Committed *committed      `json:"committed,omitempty"`
-	Deadline  time.Time       `json:"deadline"`
+	Deadline  time.Time       `json:"deadline,omitzero"`
 	State     State           `json:"state"`
 	Response  json.RawMessage `json:"response,omitempty"`
 	Tokens    uint64          `json:"tokens,omitempty"`

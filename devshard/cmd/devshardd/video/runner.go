@@ -15,14 +15,13 @@ import (
 	"devshard/logging"
 )
 
-// A node gets maxDownloadTries tries, a minute, to hand over a finished file. The finish leaves finishMargin before the deadline, because it has to reach the session before an execution timeout is accepted.
+// A node gets maxDownloadTries tries, a minute, to hand over a finished file.
 const (
 	responseObject = "video"
 	failureType    = "video_error"
 
 	downloadPause    = 5 * time.Second
 	maxDownloadTries = 12
-	finishMargin     = time.Minute
 )
 
 // ErrNotStarted means a nonce was sent again and its video is not this process's to make: the host never began it, or another process of the host is still generating it.
@@ -42,13 +41,14 @@ func newFailure(code int, format string, arguments ...any) *Failure {
 	return &Failure{Code: code, Type: failureType, Message: shortMessage(fmt.Sprintf(format, arguments...))}
 }
 
-// Task is one nonce that asks for a video. IsStartedElsewhere is set when an earlier process took the nonce: its video is fetched if the ML node finished it, and never started again.
+// Task is one nonce that asks for a video. IsStartedElsewhere is set when an earlier process took the nonce: its video is fetched if the ML node finished it, and never started again. SessionEnded closes when the video can no longer be paid.
 type Task struct {
 	EscrowID           string
 	Nonce              uint64
 	Model              string
 	Body               []byte
 	IsStartedElsewhere bool
+	SessionEnded       <-chan struct{}
 }
 
 // Answer is the response the finish commits to, and the tokens it claims.
@@ -60,8 +60,10 @@ type Answer struct {
 // LockNode runs one call on an ML node that serves the model and holds the node until the call returns. After a failed call it tries another node, unless ctx has ended.
 type LockNode func(ctx context.Context, run func(endpoint string) (*http.Response, error)) (*http.Response, error)
 
-// Runner generates videos.
+// Runner generates videos. Limit ends one that takes longer, counted from the order; zero means no limit.
 type Runner struct {
+	Limit time.Duration
+
 	library *Library
 	client  *http.Client
 }
@@ -126,7 +128,7 @@ func CheckClaim(body, stored []byte, inputTokens, outputTokens uint64) error {
 	return nil
 }
 
-// Generate makes the task's video and keeps the file. ctx carries the run's deadline. A video that cannot be made is an answer too, at no cost, so the host always has a finish to sign. The error is ErrNotStarted or a broken encoding.
+// Generate makes the task's video and keeps the file. The generation ends at the runner's limit or with the task's session. A video that cannot be made is an answer too, at no cost, so the host always has a finish to sign. The error is ErrNotStarted or a broken encoding.
 func (r *Runner) Generate(ctx context.Context, task Task, lockNode LockNode) (Answer, error) {
 	key := videoKey{task.EscrowID, task.Nonce}
 	request, err := ParseRequest(task.Body)
@@ -156,7 +158,7 @@ func (r *Runner) Generate(ctx context.Context, task Task, lockNode LockNode) (An
 	}
 	defer release()
 	if !isKnown {
-		stored = job{Deadline: readyBy(ctx, time.Now()), State: State{Status: StatusQueued}}
+		stored = job{Deadline: r.deadline(time.Now()), State: State{Status: StatusQueued}}
 	}
 	return r.makeAndRecord(ctx, key, task, request, stored, lockNode)
 }
@@ -172,7 +174,7 @@ func (r *Runner) refuse(key videoKey, task Task, failure *Failure) (Answer, erro
 }
 
 func (r *Runner) makeAndRecord(ctx context.Context, key videoKey, task Task, request Request, stored job, lockNode LockNode) (Answer, error) {
-	runCtx, cancel := context.WithDeadline(ctx, stored.Deadline)
+	runCtx, cancel := runContext(ctx, stored.Deadline, task.SessionEnded)
 	defer cancel()
 
 	started := time.Now()
@@ -386,7 +388,26 @@ func encodeAnswer(tokens uint64, answer response) (Answer, error) {
 	return Answer{Response: served, Tokens: tokens}, nil
 }
 
-func readyBy(ctx context.Context, now time.Time) time.Time {
-	deadline, _ := ctx.Deadline()
-	return deadline.Add(-min(finishMargin, deadline.Sub(now)/2))
+func (r *Runner) deadline(now time.Time) time.Time {
+	if r.Limit == 0 {
+		return time.Time{}
+	}
+	return now.Add(r.Limit)
+}
+
+// runContext ends at the deadline, if there is one, or when the session ends. The parent goes on, because the answer still has to be stored.
+func runContext(parent context.Context, deadline time.Time, sessionEnded <-chan struct{}) (ctx context.Context, cancel context.CancelFunc) {
+	if deadline.IsZero() {
+		ctx, cancel = context.WithCancel(parent)
+	} else {
+		ctx, cancel = context.WithDeadline(parent, deadline)
+	}
+	go func() {
+		select {
+		case <-sessionEnded:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	return ctx, cancel
 }

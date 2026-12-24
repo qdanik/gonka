@@ -64,6 +64,7 @@ type runtimeConfig struct {
 	MaxRunningVideos        int
 	MLCallbackURL           string
 	VideoRetention          time.Duration
+	VideoGenerationTimeout  time.Duration
 	Node                    ChainNodeConfig
 }
 
@@ -187,6 +188,11 @@ func loadRuntimeConfig(args []string, protocolVersion, linkBinaryVersion string)
 		return runtimeConfig{}, fmt.Errorf("DEVSHARD_VIDEO_RETENTION: %s is shorter than %s, which a running video may need", videoRetention, minVideoRetention)
 	}
 
+	videoGenerationTimeout, err := parseDurationEnv("DEVSHARD_VIDEO_GENERATION_TIMEOUT", 0)
+	if err != nil {
+		return runtimeConfig{}, fmt.Errorf("DEVSHARD_VIDEO_GENERATION_TIMEOUT: %w", err)
+	}
+
 	mlCallbackURL, err := parseCallbackURL(mlCallbackURLEnv)
 	if err != nil {
 		return runtimeConfig{}, err
@@ -213,6 +219,7 @@ func loadRuntimeConfig(args []string, protocolVersion, linkBinaryVersion string)
 		MaxRunningVideos:            maxRunningVideos,
 		MLCallbackURL:               mlCallbackURL,
 		VideoRetention:              videoRetention,
+		VideoGenerationTimeout:      videoGenerationTimeout,
 		Node:                        loadNodeConfigFromEnv(),
 	}, nil
 }

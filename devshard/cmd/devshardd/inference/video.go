@@ -26,6 +26,7 @@ func (e *Engine) executeVideo(ctx context.Context, req devshardpkg.ExecuteReques
 		Model:              req.Model,
 		Body:               req.Prompt,
 		IsStartedElsewhere: req.Recovery == devshardpkg.RecoveryStoredOnly,
+		SessionEnded:       req.SessionEnded,
 	}, func(ctx context.Context, run func(string) (*http.Response, error)) (*http.Response, error) {
 		return e.doWithLockedNode(ctx, observability.PathExecute, req.Model, req.EscrowID, run)
 	})

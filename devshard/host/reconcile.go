@@ -174,6 +174,7 @@ func (h *Host) applyDurableRecordLocked(rec types.DiffRecord) error {
 
 	h.mempool.RemoveIncluded(rec.Txs)
 	h.countFinishedLocked(rec.Txs)
+	h.endVideosAfterActiveLocked()
 	h.recordValidationObsFromAppliedDiff(rec.Txs)
 	phaseAfter := h.sm.Phase()
 	settledNow := phaseBefore != types.PhaseSettlement && phaseAfter == types.PhaseSettlement

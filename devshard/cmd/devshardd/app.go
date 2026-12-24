@@ -310,6 +310,7 @@ func buildHostManager(
 		return nil, err
 	}
 	videoRunner := video.NewRunner(videos, inference.NewNoRedirectClient(noClientTimeout))
+	videoRunner.Limit = cfg.VideoGenerationTimeout
 	eng.UseVideos(videoRunner)
 
 	instanceAddr := chainRuntime.identity.GetSignerAddress()

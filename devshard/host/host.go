@@ -166,6 +166,7 @@ type Host struct {
 	sortedSlots []uint32            // deterministic slot order for this host
 	executing   map[uint64]struct{} // inference IDs with in-flight execution
 	rebuilds    storedFinishRebuilds
+	videos      videoRuns
 	validating  map[uint64]struct{} // inference IDs with queued or in-flight validation
 	// validationCooldown is inference ID -> not-before. The zero time holds the
 	// inference until it leaves the validatable set; any other time expires.
@@ -303,6 +304,7 @@ func NewHost(
 		sortedSlots:        sortedSlots,
 		executing:          make(map[uint64]struct{}),
 		rebuilds:           newStoredFinishRebuilds(),
+		videos:             newVideoRuns(),
 		validating:         make(map[uint64]struct{}),
 		validationCooldown: make(map[uint64]time.Time),
 		finishObs:          make(map[uint64]inferenceFinishObs),
@@ -319,6 +321,7 @@ func NewHost(
 	h.repairResponder = heightsync.NewRepairResponderBudget(h.repairCfg, uint32(len(group)), h.heartbeatCfg.Interval)
 	h.closeReady = heightsync.NewCloseReady(h.PrimarySlot(), h.heartbeatCfg)
 	h.installOwedValidations()
+	h.endVideosAfterActiveLocked()
 	return h, nil
 }
 
@@ -1280,9 +1283,10 @@ func storedResponseEpochs(epochID uint64) []uint64 {
 // The detached context still carries a deadline. ReleaseExecution only runs when
 // RunExecution returns, so under a plain uncancellable context a wedged engine
 // would hold h.executing[id] for the process lifetime and permanently block this
-// inference; engine node-acquire loops also treat ctx as their only exit.
+// inference; engine node-acquire loops also treat ctx as their only exit. A
+// video has no deadline and ends with its session instead.
 func (h *Host) executeAsync(ctx context.Context, job *devshard.ExecuteRequest) {
-	execCtx, cancel := h.ExecutionContext(ctx)
+	execCtx, cancel := h.ExecutionContext(ctx, job)
 	go func() {
 		defer cancel()
 		_, _ = h.RunExecution(execCtx, job)
@@ -1291,8 +1295,12 @@ func (h *Host) executeAsync(ctx context.Context, job *devshard.ExecuteRequest) {
 
 // ExecutionContext detaches a signed execution from the request that started
 // it. Once the receipt is out the inference is owed: a client that leaves must
-// not stop the model run, the payload store, or the Finish.
-func (h *Host) ExecutionContext(ctx context.Context) (context.Context, context.CancelFunc) {
+// not stop the model run, the payload store, or the Finish. The caller must run
+// job next: RunExecution releases what this call records for a video.
+func (h *Host) ExecutionContext(ctx context.Context, job *devshard.ExecuteRequest) (context.Context, context.CancelFunc) {
+	if h.startVideoRun(job) {
+		return context.WithCancel(context.WithoutCancel(ctx))
+	}
 	return context.WithTimeout(context.WithoutCancel(ctx), h.executionBudget())
 }
 
@@ -1302,7 +1310,7 @@ func (h *Host) RunExecutionDetached(ctx context.Context, job *devshard.ExecuteRe
 	h.executeAsync(ctx, job)
 }
 
-// executionBudget is the wall clock a detached execution may use. Past
+// executionBudget is the wall clock a detached execution of a text may use. Past
 // ExecutionTimeout verifiers accept an execution timeout for the inference, so
 // work continuing beyond it can no longer be settled.
 func (h *Host) executionBudget() time.Duration {
@@ -1315,6 +1323,7 @@ func (h *Host) executionBudget() time.Duration {
 func (h *Host) ReleaseExecution(inferenceID uint64) {
 	h.mu.Lock()
 	delete(h.executing, inferenceID)
+	h.releaseVideoRunLocked(inferenceID)
 	h.mu.Unlock()
 }
 

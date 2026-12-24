@@ -62,7 +62,7 @@ func resumedCatTask(nonce uint64) Task {
 
 func testContext(t *testing.T) context.Context {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), testRunBudget)
+	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	return ctx
 }
@@ -148,7 +148,7 @@ func TestAVideoIsMadeOnceAndKept(t *testing.T) {
 
 // Test flow:
 //  1. Generate videos the node refuses, fails, breaks off, never finishes, makes for another request or never hands over, and one the host itself refuses. The node's lock moves on after every error and every 5xx, as the engine's does.
-//  2. Assert each still has an answer, at no cost, with the code of the side at fault, a minute before the run's deadline at the latest.
+//  2. Assert each still has an answer, at no cost, with the code of the side at fault, at the runner's limit at the latest.
 //  3. Assert no node was asked a second time for the same video.
 //  4. Assert the node's words about its own failure are in neither the answer nor the host's log, which has their status and length, and the prompt is not in the log.
 //  5. Assert the owner reads the same reason from the host.
@@ -177,7 +177,7 @@ func TestAVideoThatCannotBeMadeCostsNothing(t *testing.T) {
 		"the failure quotes the prompt": {createStatus: 500, createBody: `{"detail":"cannot render: a cat"}`, wantCode: http.StatusBadGateway, wantMessage: "could not make", hiddenWords: "cannot render: a cat", wantLogged: "answered 500 with 20 bytes"},
 		"the node's proxy gives up":     {createStatus: 502, createBody: "vLLM connection failed", createTime: 15 * time.Minute, wantCode: http.StatusBadGateway, wantMessage: "could not make", wantTime: 15 * time.Minute},
 		"the connection breaks":         {createError: io.ErrUnexpectedEOF, createTime: 3 * time.Minute, wantCode: http.StatusBadGateway, wantMessage: "could not make", wantTime: 3 * time.Minute},
-		"the node never finishes":       {createTime: testRunBudget, wantCode: http.StatusGatewayTimeout, wantMessage: "in time", wantTime: testRunBudget - finishMargin},
+		"the node never finishes":       {createTime: 2 * testRunBudget, wantCode: http.StatusGatewayTimeout, wantMessage: "in time", wantTime: testRunBudget},
 		"the node commits to nothing":   {createBody: `{"id":"c0de","request":` + madeCat + `}`, wantCode: http.StatusBadGateway, wantMessage: "could not make"},
 		"fewer steps than asked":        {body: strings.Replace(catVideo, `"fps":24`, `"fps":24,"num_inference_steps":40`, 1), createBody: madeAnswer(strings.Replace(madeCat, `"seed":7`, `"seed":7,"num_inference_steps":1`, 1)), wantCode: http.StatusBadGateway, wantMessage: "could not make", wantLogged: "num_inference_steps"},
 		"the node forgets the video":    {createBody: madeAnswer(madeCat), downloadStatus: 404, wantCode: http.StatusBadGateway, wantMessage: "does not know", wantDownloads: 1},
@@ -197,6 +197,7 @@ func TestAVideoThatCannotBeMadeCostsNothing(t *testing.T) {
 				}
 				directory := t.TempDir()
 				runner, library := newTestRunner(t, scripted, directory, 1)
+				runner.Limit = testRunBudget
 				hostLog := captureLog(t)
 				task := catTask(7)
 				wantCreates := []string{testEndpoint}
@@ -232,6 +233,49 @@ func TestAVideoThatCannotBeMadeCostsNothing(t *testing.T) {
 				require.Equal(t, wantCreates, scripted.creates())
 				require.Len(t, scripted.downloads, testCase.wantDownloads)
 				require.Zero(t, library.running, "the place is free again")
+			})
+		})
+	}
+}
+
+// Test flow:
+//  1. Generate a video that takes six hours: without a limit, with a limit it keeps, with one it does not, and in a session that ends on the way.
+//  2. Assert the first two are made, and the others end at that moment with a timeout at no cost.
+func TestAVideoEndsOnlyAtItsLimitOrWithItsSession(t *testing.T) {
+	const createTime = 6 * time.Hour
+	for name, testCase := range map[string]struct {
+		limit, sessionEndsAfter time.Duration
+		wantTime                time.Duration
+		isMade                  bool
+	}{
+		"no limit":          {wantTime: createTime, isMade: true},
+		"a limit it keeps":  {limit: createTime + time.Hour, wantTime: createTime, isMade: true},
+		"a limit it breaks": {limit: time.Hour, wantTime: time.Hour},
+		"the session ends":  {sessionEndsAfter: 10 * time.Minute, wantTime: 10 * time.Minute},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				scripted := finishingNode()
+				scripted.createTime = createTime
+				runner, _ := newTestRunner(t, scripted, t.TempDir(), 1)
+				runner.Limit = testCase.limit
+				task := catTask(7)
+				if testCase.sessionEndsAfter > 0 {
+					sessionEnded := make(chan struct{})
+					time.AfterFunc(testCase.sessionEndsAfter, func() { close(sessionEnded) })
+					task.SessionEnded = sessionEnded
+				}
+				started := time.Now()
+
+				answer, err := runner.Generate(testContext(t), task, lockTestNode)
+
+				require.NoError(t, err)
+				require.Equal(t, testCase.wantTime, time.Since(started))
+				require.Equal(t, testCase.isMade, answer.Tokens > 0)
+				require.Equal(t, testCase.isMade, !IsFailure(answer.Response))
+				if !testCase.isMade {
+					require.Equal(t, http.StatusGatewayTimeout, decodeResponse(t, answer).Error.Code)
+				}
 			})
 		})
 	}
