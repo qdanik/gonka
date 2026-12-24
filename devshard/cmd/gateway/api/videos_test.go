@@ -79,7 +79,7 @@ func (f hostFile) answer(string) (*http.Response, error) {
 func newVideoHarness(t *testing.T, tune ...func(*config.Config)) *harness {
 	t.Helper()
 	live := newHarness(t, tune...)
-	switched := live.request(t, http.MethodPatch, "/v1/admin/modalities/qwen?allow_off_chain=true", `{"video_generation":{"enabled":true,"max_running_per_host":3,"max_tokens":86400}}`, adminHeaders())
+	switched := live.request(t, http.MethodPatch, "/v1/admin/filters/qwen?allow_off_chain=true", `{"filters":{"video_generation":"allow","video_generation_max_per_host":3,"video_generation_max_tokens":86400}}`, adminHeaders())
 	if switched.Code != http.StatusOK {
 		t.Fatalf("switching video generation on: %d (%s)", switched.Code, switched.Body.String())
 	}

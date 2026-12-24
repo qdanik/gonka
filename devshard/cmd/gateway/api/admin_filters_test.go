@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -505,6 +506,7 @@ func TestEveryFilterRouteIsAdminOnly(t *testing.T) {
 		{http.MethodGet, filtersPresetPath, ""},
 		{http.MethodGet, filtersRoutePath + filtersQwenModel, ""},
 		{http.MethodPut, filtersRoutePath + filtersQwenModel, `{"preset":"minimax"}`},
+		{http.MethodPatch, filtersRoutePath + filtersQwenModel, `{"filters":{"images":"allow"}}`},
 		{http.MethodDelete, filtersRoutePath + filtersQwenModel, ""},
 	}
 	for _, call := range calls {
@@ -536,7 +538,7 @@ func TestPatchKeepsTheOtherFilters(t *testing.T) {
 }
 
 // Test flow:
-//  1. Store one knob for Qwen, then PATCH an empty body, a null, an unknown knob, an unknown value and the removal of that only knob; PATCH a model off chain; PATCH a stored row the gateway could not read.
+//  1. Store one knob for Qwen, then PATCH an empty body, a null, an unknown knob, an unknown value, a media limit above and below its range and the removal of that only knob; PATCH a model off chain; PATCH a stored row the gateway could not read.
 //  2. Assert each is refused with its own status, and the stored knob outlives them all.
 func TestPatchRefusals(t *testing.T) {
 	live := newFiltersHarness(t)
@@ -550,6 +552,8 @@ func TestPatchRefusals(t *testing.T) {
 		{"null", filtersQwenModel, `null`, http.StatusBadRequest},
 		{"unknown knob", filtersQwenModel, `{"filters":{"image":"allow"}}`, http.StatusBadRequest},
 		{"unknown value", filtersQwenModel, `{"filters":{"images":"maybe"}}`, http.StatusBadRequest},
+		{"limit above its range", filtersQwenModel, `{"filters":{"images_max_count":1000}}`, http.StatusBadRequest},
+		{"limit below its range", filtersQwenModel, `{"filters":{"video_generation_max_per_host":0}}`, http.StatusBadRequest},
 		{"nothing left", filtersQwenModel, `{"filters":{"images":null}}`, http.StatusBadRequest},
 		{"off chain", filtersOffChain, `{"filters":{"images":"allow"}}`, http.StatusNotFound},
 		{"unreadable row", filtersChainOnly, `{"filters":{"images":"allow"}}`, http.StatusConflict},
@@ -585,5 +589,53 @@ func TestConcurrentPatchesBothSurvive(t *testing.T) {
 		if got := live.filters.Profiles().For(filtersQwenModel).ModalitySettings().Input(); len(got) != 3 {
 			t.Fatalf("modalities = %v, want text, image and video", got)
 		}
+	}
+}
+
+// Test flow:
+//  1. For each kind, PATCH it on with limits of its own, then PATCH only its switch off.
+//  2. Assert the effective filters show that switch alone on, and keep the limits once it is off.
+//  3. Assert the public model list names the kind only while it is on.
+func TestPatchSwitchesOneKindAndKeepsItsLimits(t *testing.T) {
+	testCases := []struct {
+		kind, modality string
+		limits         map[string]any
+	}{
+		{"images", "text+image->text", map[string]any{"images_max_count": 8.0, "images_max_pixels": 1000000.0, "image_tokens_cap": 16384.0}},
+		{"videos", "text+video->text", map[string]any{"videos_max_count": 2.0, "video_tokens_estimate": 4096.0}},
+		{"audio", "text+audio->text", map[string]any{"audio_max_count": 3.0, "audio_tokens_estimate": 5000.0}},
+		{"files", "text+file->text", map[string]any{"files_max_count": 4.0}},
+		{"video_generation", "text->text+video", map[string]any{"video_generation_max_per_host": 4.0, "video_generation_max_tokens": 108000.0}},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.kind, func(t *testing.T) {
+			live := newFiltersHarness(t)
+			live.escrows.models = []string{filtersQwenModel}
+			patchAndCheck := func(patch map[string]any, modality string) {
+				t.Helper()
+				body, err := json.Marshal(map[string]any{"filters": patch})
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := map[string]any{"images": "reject", "videos": "reject", "audio": "reject", "files": "reject", "video_generation": "reject"}
+				maps.Copy(want, testCase.limits)
+				maps.Copy(want, patch)
+				entry := patchFilters(t, live, filtersQwenModel, string(body))
+				for knob, value := range want {
+					if entry.Effective[knob] != value {
+						t.Errorf("after PATCH %s: %s = %v, want %v", body, knob, entry.Effective[knob], value)
+					}
+				}
+				models := decodeInto[modelListResponse](t, live.request(t, http.MethodGet, "/v1/models", "", adminHeaders()))
+				if got := models.Data[0].Architecture.Modality; got != modality {
+					t.Errorf("after PATCH %s: modality = %s, want %s", body, got, modality)
+				}
+			}
+
+			on := maps.Clone(testCase.limits)
+			on[testCase.kind] = "allow"
+			patchAndCheck(on, testCase.modality)
+			patchAndCheck(map[string]any{testCase.kind: "reject"}, "text->text")
+		})
 	}
 }

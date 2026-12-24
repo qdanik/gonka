@@ -56,7 +56,7 @@ Every filter a built-in preset uses is a knob; [`filters/README.md`](../filters/
 | `template_kwargs` | `{forced: {...}, denied: [...]}` | kwargs the template always gets, or never sees |
 | `tools`, `parallel_tool_calls`, `reject_json_schema` | `allow`/`reject`, `keep`/`strip`, bool | for a model served without tool calling or schema-guided decoding |
 | `force_zero_penalties`, `reject_structured_outputs`, `allow_safety_identifier`, `keep_reasoning_split`, `default_reasoning_split`, `output_tokens_floor` | as named | Kimi's and MiniMax's deltas, open to any model |
-| `images`, `videos`, `audio`, `files`, `images_max_count`, `videos_max_count`, `audio_max_count`, `files_max_count`, `images_max_pixels`, `image_tokens_cap`, `video_tokens_estimate`, `audio_tokens_estimate` | `allow`/`reject`, integers | whether a request may carry images, video, audio or text files, off for every model, and how much of them; `/v1/admin/modalities` sets the same filters under shorter names ("Media and text files") |
+| `images`, `videos`, `audio`, `files`, `images_max_count`, `videos_max_count`, `audio_max_count`, `files_max_count`, `images_max_pixels`, `image_tokens_cap`, `video_tokens_estimate`, `audio_tokens_estimate` | `allow`/`reject`, integers | whether a request may carry images, video, audio or text files, off for every model, and how much of them ("Media and text files") |
 | `video_generation`, `video_generation_max_per_host`, `video_generation_max_tokens` | `allow`/`reject`, integers | whether the model generates videos through `/v1/videos`, off for every model, how many one host makes at once and the dearest one ("Video generation") |
 | `tools_max_count`, `pattern_budget_bytes` | integers, 1 to 256 and 1 to 8192 | how many entries `tools` may carry (default 256) and how many bytes of distinct regular-expression text one request's schemas may carry (default 4096); any value from 1 up to the ceiling is accepted and a value outside that range is a 400; a setting that stores either knob is unreadable to a gateway release that predates it, which runs the model's built-in filters instead |
 
@@ -84,54 +84,54 @@ A PUT or PATCH checks that the chain registers the model. An unknown model answe
 
 #### Media and text files
 
-Images, video, audio and text files are off for every model until an operator turns them on, one model and one kind at a time. `/v1/admin/modalities` does that; a change applies to the next request, without a restart, and is kept across one.
+Images, video, audio and text files are off for every model until an operator turns them on, one model and one kind at a time. A PATCH of `/v1/admin/filters/{model}` does that; a change applies to the next request, without a restart, and is kept across one.
 
 ```sh
-# what every model takes
-curl -H "Authorization: Bearer $DEVSHARD_ADMIN_API_KEY" "$GATEWAY/v1/admin/modalities"
+# what every model takes: the media filters under `effective`
+curl -H "Authorization: Bearer $DEVSHARD_ADMIN_API_KEY" "$GATEWAY/v1/admin/filters"
 
 # turn images on for one model, at most 8 in a request
 curl -X PATCH -H "Authorization: Bearer $DEVSHARD_ADMIN_API_KEY" \
-  "$GATEWAY/v1/admin/modalities/moonshotai/Kimi-K2.6" \
-  -d '{"image":{"enabled":true,"max_files":8}}'
+  "$GATEWAY/v1/admin/filters/moonshotai/Kimi-K2.6" \
+  -d '{"filters":{"images":"allow","images_max_count":8}}'
 
-# turn them off again; the other fields stay as they were set
+# turn them off again; the other filters stay as they were set
 curl -X PATCH -H "Authorization: Bearer $DEVSHARD_ADMIN_API_KEY" \
-  "$GATEWAY/v1/admin/modalities/moonshotai/Kimi-K2.6" \
-  -d '{"image":{"enabled":false}}'
+  "$GATEWAY/v1/admin/filters/moonshotai/Kimi-K2.6" \
+  -d '{"filters":{"images":"reject"}}'
 ```
 
-`GET` and `PATCH` of one model answer the same entry:
+`GET` and `PATCH` of one model answer its entry, and the list holds one entry per model. What holds for the model is under `effective`, whether its preset or its stored setting put it there. An entry, trimmed to the media filters and the token limits:
 
 ```json
 {
   "model": "moonshotai/Kimi-K2.6",
   "on_chain": true,
-  "input_modalities": ["text", "image"],
-  "output_modalities": ["text"],
-  "context_window": {"tokens": 262144, "max_images": 131, "max_pixels_per_image": 64000000},
-  "image": {"enabled": true, "max_files": 8, "max_pixels": 178956970, "tokens_cap": 4096},
-  "video": {"enabled": false, "max_files": 10, "tokens_estimate": 8192},
-  "audio": {"enabled": false, "max_files": 10, "tokens_estimate": 8192},
-  "file": {"enabled": false, "max_files": 10},
-  "video_generation": {"enabled": false, "max_running_per_host": 2, "max_tokens": 500000}
+  "effective": {
+    "images": "allow", "images_max_count": 8, "images_max_pixels": 178956970, "image_tokens_cap": 4096,
+    "videos": "reject", "videos_max_count": 10, "video_tokens_estimate": 8192,
+    "audio": "reject", "audio_max_count": 10, "audio_tokens_estimate": 8192,
+    "files": "reject", "files_max_count": 10,
+    "video_generation": "reject", "video_generation_max_per_host": 2, "video_generation_max_tokens": 500000
+  },
+  "limits": {"default_max_tokens": 4096, "max_tokens_cap": 4096, "max_model_len": 262144, "source": "global"}
 }
 ```
 
-`video` is video a client sends; `video_generation` is video a host makes ("Video generation" below).
+`videos` is video a client sends; `video_generation` is video a host makes ("Video generation" below).
 
-| Field | Filter it sets | Default | Range | What it does |
-| --- | --- | --- | --- | --- |
-| `image.enabled`, `video.enabled`, `audio.enabled`, `file.enabled` | `images`, `videos`, `audio`, `files`: `allow` or `reject` | `false` | | a request with a kind that is off is a 400 |
-| `image.max_files`, `video.max_files`, `audio.max_files`, `file.max_files` | `images_max_count`, `videos_max_count`, `audio_max_count`, `files_max_count` | 600, 10, 10, 10 | 1 to 999 | the most files of the kind in one request |
-| `image.max_pixels` | `images_max_pixels` | 178 956 970 | 1 to 178 956 970 | the most pixels the images of one request have together, which bounds the memory a host decodes them in |
-| `image.tokens_cap` | `image_tokens_cap` | 4096 | 1 to 1 048 576 | the most prompt tokens the limiters and the ledgers count for one image, marked `media_estimate`, before its 2 marker tokens; a smaller image counts one token per 28 × 28 pixels, at least 64. 4096 is Kimi-K2.6's limit; set 16384 for a Qwen vision model |
-| `video.tokens_estimate` | `video_tokens_estimate` | 8192 | 1 to 1 048 576 | the prompt tokens one video is counted as in the same places. Neither estimate prices the request, and this one refuses nothing |
-| `audio.tokens_estimate` | `audio_tokens_estimate` | 8192 | 1 to 1 048 576 | the same for one audio clip |
+| Filter | Default | Range | What it does |
+| --- | --- | --- | --- |
+| `images`, `videos`, `audio`, `files`: `allow` or `reject` | `reject` | | a request with a kind that is off is a 400 |
+| `images_max_count`, `videos_max_count`, `audio_max_count`, `files_max_count` | 600, 10, 10, 10 | 1 to 999 | the most files of the kind in one request |
+| `images_max_pixels` | 178 956 970 | 1 to 178 956 970 | the most pixels the images of one request have together, which bounds the memory a host decodes them in |
+| `image_tokens_cap` | 4096 | 1 to 1 048 576 | the most prompt tokens the limiters and the ledgers count for one image, marked `media_estimate`, before its 2 marker tokens; a smaller image counts one token per 28 × 28 pixels, at least 64. 4096 is Kimi-K2.6's limit; set 16384 for a Qwen vision model |
+| `video_tokens_estimate` | 8192 | 1 to 1 048 576 | the prompt tokens one video is counted as in the same places. Neither estimate prices the request, and this one refuses nothing |
+| `audio_tokens_estimate` | 8192 | 1 to 1 048 576 | the same for one audio clip |
 
-`context_window` is read-only: what the model's context length leaves to images. The lower of it and `max_files` holds, and one image may have at most `max_pixels_per_image`; a request past either is a 400 that names the limit. It is absent when the gateway does not know the model's context length. The rule and a table by context length: [`modalities/README.md`](../modalities/README.md), "The context window".
+The model's context length sets two more limits: how many images a request may carry and how many pixels one image may have. They hold beside `images_max_count` and `images_max_pixels`, and a request past any of the four is a 400 that names the limit. The entry does not show these two. To find them, look up the entry's `limits.max_model_len` in the table of [`modalities/README.md`](../modalities/README.md), "The context window". When the entry has no `max_model_len`, the gateway does not know the context length and neither applies.
 
-These are the model's filters under shorter names, one stored setting: a change made here shows in `/v1/admin/filters/{model}` and the other way round, and `{"filters":{"images":"allow"}}` there turns images on too. A field left out stays as it is. To give a field back to its preset, set its filter to `null` through the filters API; `DELETE /v1/admin/filters/{model}` drops the model's whole setting, media included. The chain check, `allow_off_chain` and the 409 over an unreadable row work as for filters, and a value outside its range is refused under the name of the filter it sets. `/v1/models` lists what is on in the model's `input_modalities`. A default for several models at once belongs in their preset file ([`filters/README.md`](../filters/README.md), "Presets live in `presets/`").
+To give a filter back to its preset, set it to `null`; when the setting holds nothing else that is a 400, so use `DELETE /v1/admin/filters/{model}`, which drops the model's whole setting, media included. `/v1/models` lists what is on in the model's `input_modalities`. A default for several models at once belongs in their preset file ([`filters/README.md`](../filters/README.md), "Presets live in `presets/`").
 
 **Turn a kind on only for a model whose hosts take it.** Check first that:
 
@@ -160,21 +160,21 @@ What a client may send, and what it costs:
 
 #### Video generation
 
-Generating videos is off for every model until an operator turns it on for one, through the same routes as images:
+Generating videos is off for every model until an operator turns it on for one, through the same route as images:
 
 ```sh
 curl -X PATCH -H "Authorization: Bearer $DEVSHARD_ADMIN_API_KEY" \
-  "$GATEWAY/v1/admin/modalities/$VIDEO_MODEL" \
-  -d '{"video_generation":{"enabled":true,"max_running_per_host":2,"max_tokens":500000}}'
+  "$GATEWAY/v1/admin/filters/$VIDEO_MODEL" \
+  -d '{"filters":{"video_generation":"allow","video_generation_max_per_host":2,"video_generation_max_tokens":500000}}'
 ```
 
-| Field | Filter it sets | Default | Range | What it does |
-| --- | --- | --- | --- | --- |
-| `video_generation.enabled` | `video_generation`: `allow` or `reject` | `false` | | an order for a model that is off is a 400 |
-| `video_generation.max_running_per_host` | `video_generation_max_per_host` | 2 | 1 to 64 | how many videos one host makes for this gateway at once; with every host full an order is a 503 with `Retry-After: 30` |
-| `video_generation.max_tokens` | `video_generation_max_tokens` | 500 000 | 1 to 235 929 600 | the dearest video a client may order; a dearer one is a 400 that names both numbers |
+| Filter | Default | Range | What it does |
+| --- | --- | --- | --- |
+| `video_generation`: `allow` or `reject` | `reject` | | an order for a model that is off is a 400 |
+| `video_generation_max_per_host` | 2 | 1 to 64 | how many videos one host makes for this gateway at once; with every host full an order is a 503 with `Retry-After: 30` |
+| `video_generation_max_tokens` | 500 000 | 1 to 235 929 600 | the dearest video a client may order; a dearer one is a 400 that names both numbers |
 
-With generation on, `video` is among the model's `output_modalities` in `GET /v1/models` and in the settings above.
+With generation on, `video` is among the model's `output_modalities` in `GET /v1/models`.
 
 A client orders a video, asks for it until its `status` is `completed` or `failed`, and fetches the file. An order's body may be 64 KiB; a larger one is a 413:
 
@@ -810,7 +810,7 @@ How each escrow reaches its hosts is in two series: `devshard_gateway_escrow_ses
 | hosts the gateway distrusts | `GET /v1/admin/suspicious-hosts` |
 | the client API keys, without their values | `GET /v1/admin/api-keys` |
 | which filters each model runs, and where they come from | `GET /v1/admin/filters` |
-| which models take images, video, audio or text files, or generate videos, and how much | `GET /v1/admin/modalities` |
+| which models take images, video, audio or text files, or generate videos, and how much | `GET /v1/admin/filters`, under `effective` |
 | why one host is or is not taking work | `GET /v1/admin/hosts` |
 | how many more tokens each host, model and the network can take | `GET /v1/admin/capacity` |
 

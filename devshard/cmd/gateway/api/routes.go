@@ -78,8 +78,6 @@ func (s *Server) routes() []route {
 		{pattern: "/v1/admin/filters", label: "/v1/admin/filters", admin: true, alwaysOn: true, handler: s.handleAdminFilters},
 		{pattern: "/v1/admin/filters/presets", label: "/v1/admin/filters/presets", admin: true, alwaysOn: true, handler: s.handleAdminFilterPresets},
 		{pattern: "/v1/admin/filters/{model...}", label: "/v1/admin/filters/{model}", admin: true, alwaysOn: true, handler: s.handleAdminModelFilter},
-		{pattern: "/v1/admin/modalities", label: "/v1/admin/modalities", admin: true, alwaysOn: true, handler: s.handleAdminModalities},
-		{pattern: "/v1/admin/modalities/{model...}", label: "/v1/admin/modalities/{model}", admin: true, alwaysOn: true, handler: s.handleAdminModelModalities},
 		{pattern: "/v1/admin/hosts", label: "/v1/admin/hosts", admin: true, alwaysOn: true, handler: s.handleAdminHosts},
 		{pattern: "/v1/admin/capacity", label: "/v1/admin/capacity", admin: true, alwaysOn: true, handler: s.handleAdminCapacity},
 		{pattern: "/v1/admin/participants/unquarantine", label: "/v1/admin/participants/unquarantine", admin: true, alwaysOn: true, handler: s.handleAdminUnquarantine},
