@@ -165,6 +165,7 @@ Every built-in preset is a JSON file in [`presets/`](./presets), embedded into t
 | --- | --- | --- |
 | `kimi` | `moonshotai/Kimi-K2.6` | Zero penalties forced, `structured_outputs` rejected, `safety_identifier` allowed, thinking mirrored into `chat_template_kwargs.thinking`, a `thinking_token_budget` resolution, the empty-answer exemption, an output budget under 16 raised to its own floor instead of refused. |
 | `minimax` | `MiniMaxAI/MiniMax-M2.7` | Thinking fields stripped, `reasoning_split` kept. |
+| `minimax_h3` | `MiniMaxAI/MiniMax-H3` | Videos of 4 to 15 seconds at 24 fps, sides of at least 32 pixels, in the ratios 21:9, 16:9, 4:3, 1:1, 3:4 and 9:16; generation stays off. |
 | `glm_flash` | `zai-org/GLM-5.3-Flash` | Thinking forced on in `chat_template_kwargs.enable_thinking`. |
 | `default` | everything else | None. |
 
@@ -198,6 +199,11 @@ Every built-in preset is a JSON file in [`presets/`](./presets), embedded into t
 | `video_generation` | `allow`, `reject` | `reject` | `POST /v1/videos` for the model ([`videos/README.md`](../videos/README.md)); no part of a chat request |
 | `video_generation_max_per_host` | 1 to 64 | 2 | how many videos one host makes for this gateway at once |
 | `video_generation_max_tokens` | 1 to 235 929 600 | 500 000 | the dearest video a client may order, in tokens |
+| `video_generation_min_seconds`, `video_generation_max_seconds` | 1 to 120 | 1, 120 | the length of a video a client may order |
+| `video_generation_min_fps`, `video_generation_max_fps` | 1 to 120 | 1, 120 | its frame rate |
+| `video_generation_min_width`, `video_generation_max_width` | 16 to 4096 | 16, 4096 | its width |
+| `video_generation_min_height`, `video_generation_max_height` | 16 to 4096 | 16, 4096 | its height |
+| `video_generation_aspect_ratios` | a list of `W:H` | `[]`, any | its shape ([`modalities/README.md`](../modalities/README.md), "Aspect ratios") |
 | `output_tokens_floor` | 0 to `MaxOutputTokensFloor` | 0 | `max_tokens`, `max_completion_tokens` |
 | `tools_max_count` | 1 to `MaxToolsMaxCount` (256) | 256 | the most entries `tools` may carry; a longer array is a 400 |
 | `pattern_budget_bytes` | 1 to `MaxPatternBudgetBytes` (8192) | 4096 | the bytes of distinct pattern text one request may carry across every schema and `structured_outputs` regular expression |

@@ -21,6 +21,15 @@
     "video_generation": "reject",
     "video_generation_max_per_host": 2,
     "video_generation_max_tokens": 500000,
+    "video_generation_min_seconds": 1,
+    "video_generation_max_seconds": 120,
+    "video_generation_min_fps": 1,
+    "video_generation_max_fps": 120,
+    "video_generation_min_width": 16,
+    "video_generation_max_width": 4096,
+    "video_generation_min_height": 16,
+    "video_generation_max_height": 4096,
+    "video_generation_aspect_ratios": [],
     "tools_max_count": 256,
     "pattern_budget_bytes": 4096
   }

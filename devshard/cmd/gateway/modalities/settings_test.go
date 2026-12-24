@@ -16,7 +16,7 @@ func TestSettingsStayInsideTheirCeilings(t *testing.T) {
 		Audio:  AudioSettings{Policy: Reject, MaxCount: MaxFiles, TokensEstimate: MaxTokensEstimate},
 		Files:  FileSettings{Policy: Allow, MaxCount: MaxFiles},
 
-		VideoGeneration: VideoGenerationSettings{Policy: Allow, MaxPerHost: MaxVideosPerHost, MaxTokens: MaxVideoTokens},
+		VideoGeneration: VideoGenerationSettings{Policy: Allow, MaxPerHost: MaxVideosPerHost, MaxTokens: MaxVideoTokens, Limits: GeneralVideoLimits()},
 	}
 	if err := atCeilings.Validate(); err != nil {
 		t.Errorf("at the ceilings: Validate() = %v, want nil", err)
@@ -35,9 +35,35 @@ func TestSettingsStayInsideTheirCeilings(t *testing.T) {
 		"files \"yes\"":         func(settings *Settings) { settings.Files.Policy = "yes" },
 		"files_max_count":       func(settings *Settings) { settings.Files.MaxCount = 0 },
 
-		"video_generation \"on\"":       func(settings *Settings) { settings.VideoGeneration.Policy = "on" },
-		"video_generation_max_per_host": func(settings *Settings) { settings.VideoGeneration.MaxPerHost = 0 },
-		"video_generation_max_tokens":   func(settings *Settings) { settings.VideoGeneration.MaxTokens = MaxVideoTokens + 1 },
+		"video_generation \"on\"":          func(settings *Settings) { settings.VideoGeneration.Policy = "on" },
+		"video_generation_max_per_host":    func(settings *Settings) { settings.VideoGeneration.MaxPerHost = 0 },
+		"video_generation_max_tokens":      func(settings *Settings) { settings.VideoGeneration.MaxTokens = MaxVideoTokens + 1 },
+		"video_generation_min_seconds 0":   func(settings *Settings) { settings.VideoGeneration.Limits.Seconds.Lowest = 0 },
+		"video_generation_max_seconds 121": func(settings *Settings) { settings.VideoGeneration.Limits.Seconds.Highest = 121 },
+		"video_generation_min_fps 0":       func(settings *Settings) { settings.VideoGeneration.Limits.FPS.Lowest = 0 },
+		"video_generation_max_fps 121":     func(settings *Settings) { settings.VideoGeneration.Limits.FPS.Highest = 121 },
+		"video_generation_min_width 15":    func(settings *Settings) { settings.VideoGeneration.Limits.Width.Lowest = 15 },
+		"video_generation_max_width 4097":  func(settings *Settings) { settings.VideoGeneration.Limits.Width.Highest = 4097 },
+		"video_generation_min_height 15":   func(settings *Settings) { settings.VideoGeneration.Limits.Height.Lowest = 15 },
+		"video_generation_max_height 4097": func(settings *Settings) { settings.VideoGeneration.Limits.Height.Highest = 4097 },
+
+		"video_generation_min_seconds 16 and video_generation_max_seconds 15": func(settings *Settings) {
+			settings.VideoGeneration.Limits.Seconds = VideoRange{Lowest: 16, Highest: 15}
+		},
+		"video_generation_min_fps 25 and video_generation_max_fps 24": func(settings *Settings) {
+			settings.VideoGeneration.Limits.FPS = VideoRange{Lowest: 25, Highest: 24}
+		},
+		"video_generation_min_width 65 and video_generation_max_width 64": func(settings *Settings) {
+			settings.VideoGeneration.Limits.Width = VideoRange{Lowest: 65, Highest: 64}
+		},
+		"video_generation_min_height 65 and video_generation_max_height 64": func(settings *Settings) {
+			settings.VideoGeneration.Limits.Height = VideoRange{Lowest: 65, Highest: 64}
+		},
+		"video_generation_aspect_ratios \"16x9\"": func(settings *Settings) { settings.VideoGeneration.AspectRatios = []string{"16x9"} },
+		"video_generation_aspect_ratios \"0:1\"":  func(settings *Settings) { settings.VideoGeneration.AspectRatios = []string{"0:1"} },
+		"video_generation_aspect_ratios \"4097:1\"": func(settings *Settings) {
+			settings.VideoGeneration.AspectRatios = []string{"4097:1"}
+		},
 	} {
 		spoiled := atCeilings
 		spoil(&spoiled)
