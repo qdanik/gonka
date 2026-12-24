@@ -2,8 +2,10 @@ package api
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -353,7 +355,7 @@ func TestAdminFiltersDeleteReverts(t *testing.T) {
 
 // Test flow:
 //  1. GET the preset catalog.
-//  2. Assert four presets and that kimi carries the thinking budget.
+//  2. Assert five presets and that kimi carries the thinking budget.
 func TestAdminFilterPresetsListsCatalog(t *testing.T) {
 	live := newFiltersHarness(t)
 
@@ -365,7 +367,7 @@ func TestAdminFilterPresetsListsCatalog(t *testing.T) {
 	catalog := decodeInto[struct {
 		Presets map[string]map[string]any `json:"presets"`
 	}](t, recorder)
-	if len(catalog.Presets) != 4 || catalog.Presets["kimi"]["thinking_token_budget"] == nil {
+	if len(catalog.Presets) != 5 || catalog.Presets["kimi"]["thinking_token_budget"] == nil {
 		t.Errorf("presets = %v", catalog.Presets)
 	}
 }
@@ -505,6 +507,7 @@ func TestEveryFilterRouteIsAdminOnly(t *testing.T) {
 		{http.MethodGet, filtersPresetPath, ""},
 		{http.MethodGet, filtersRoutePath + filtersQwenModel, ""},
 		{http.MethodPut, filtersRoutePath + filtersQwenModel, `{"preset":"minimax"}`},
+		{http.MethodPatch, filtersRoutePath + filtersQwenModel, `{"filters":{"images":"allow"}}`},
 		{http.MethodDelete, filtersRoutePath + filtersQwenModel, ""},
 	}
 	for _, call := range calls {
@@ -536,7 +539,7 @@ func TestPatchKeepsTheOtherFilters(t *testing.T) {
 }
 
 // Test flow:
-//  1. Store one knob for Qwen, then PATCH an empty body, a null, an unknown knob, an unknown value and the removal of that only knob; PATCH a model off chain; PATCH a stored row the gateway could not read.
+//  1. Store one knob for Qwen, then PATCH an empty body, a null, an unknown knob, an unknown value, a media limit above and below its range and the removal of that only knob; PATCH a model off chain; PATCH a stored row the gateway could not read.
 //  2. Assert each is refused with its own status, and the stored knob outlives them all.
 func TestPatchRefusals(t *testing.T) {
 	live := newFiltersHarness(t)
@@ -550,6 +553,8 @@ func TestPatchRefusals(t *testing.T) {
 		{"null", filtersQwenModel, `null`, http.StatusBadRequest},
 		{"unknown knob", filtersQwenModel, `{"filters":{"image":"allow"}}`, http.StatusBadRequest},
 		{"unknown value", filtersQwenModel, `{"filters":{"images":"maybe"}}`, http.StatusBadRequest},
+		{"limit above its range", filtersQwenModel, `{"filters":{"images_max_count":1000}}`, http.StatusBadRequest},
+		{"limit below its range", filtersQwenModel, `{"filters":{"video_generation_max_per_host":0}}`, http.StatusBadRequest},
 		{"nothing left", filtersQwenModel, `{"filters":{"images":null}}`, http.StatusBadRequest},
 		{"off chain", filtersOffChain, `{"filters":{"images":"allow"}}`, http.StatusNotFound},
 		{"unreadable row", filtersChainOnly, `{"filters":{"images":"allow"}}`, http.StatusConflict},
@@ -584,6 +589,114 @@ func TestConcurrentPatchesBothSurvive(t *testing.T) {
 		}
 		if got := live.filters.Profiles().For(filtersQwenModel).ModalitySettings().Input(); len(got) != 3 {
 			t.Fatalf("modalities = %v, want text, image and video", got)
+		}
+	}
+}
+
+// Test flow:
+//  1. For each kind, PATCH it on with limits of its own, then PATCH only its switch off.
+//  2. Assert the effective filters show that switch alone on, and keep the limits once it is off.
+//  3. Assert the public model list names the kind only while it is on.
+func TestPatchSwitchesOneKindAndKeepsItsLimits(t *testing.T) {
+	testCases := []struct {
+		kind, modality string
+		limits         map[string]any
+	}{
+		{"images", "text+image->text", map[string]any{"images_max_count": 8.0, "images_max_pixels": 1000000.0, "image_tokens_cap": 16384.0}},
+		{"videos", "text+video->text", map[string]any{"videos_max_count": 2.0, "video_tokens_estimate": 4096.0}},
+		{"audio", "text+audio->text", map[string]any{"audio_max_count": 3.0, "audio_tokens_estimate": 5000.0}},
+		{"files", "text+file->text", map[string]any{"files_max_count": 4.0}},
+		{"video_generation", "text->text+video", map[string]any{"video_generation_max_per_host": 4.0, "video_generation_max_tokens": 108000.0}},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.kind, func(t *testing.T) {
+			live := newFiltersHarness(t)
+			live.escrows.models = []string{filtersQwenModel}
+			patchAndCheck := func(patch map[string]any, modality string) {
+				t.Helper()
+				body, err := json.Marshal(map[string]any{"filters": patch})
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := map[string]any{"images": "reject", "videos": "reject", "audio": "reject", "files": "reject", "video_generation": "reject"}
+				maps.Copy(want, testCase.limits)
+				maps.Copy(want, patch)
+				entry := patchFilters(t, live, filtersQwenModel, string(body))
+				for knob, value := range want {
+					if entry.Effective[knob] != value {
+						t.Errorf("after PATCH %s: %s = %v, want %v", body, knob, entry.Effective[knob], value)
+					}
+				}
+				models := decodeInto[modelListResponse](t, live.request(t, http.MethodGet, "/v1/models", "", adminHeaders()))
+				if got := models.Data[0].Architecture.Modality; got != modality {
+					t.Errorf("after PATCH %s: modality = %s, want %s", body, got, modality)
+				}
+			}
+
+			on := maps.Clone(testCase.limits)
+			on[testCase.kind] = "allow"
+			patchAndCheck(on, testCase.modality)
+			patchAndCheck(map[string]any{testCase.kind: "reject"}, "text->text")
+		})
+	}
+}
+
+// Test flow:
+//  1. PATCH all nine video limits, then PATCH each back to null.
+//  2. Assert the effective filters show the set values, and after the reset the general bounds and no ratio.
+func TestPatchSetsAndResetsEveryVideoLimit(t *testing.T) {
+	live := newFiltersHarness(t)
+	live.escrows.models = []string{filtersQwenModel}
+	set := map[string]any{
+		"video_generation_min_seconds": 4.0, "video_generation_max_seconds": 15.0,
+		"video_generation_min_fps": 24.0, "video_generation_max_fps": 30.0,
+		"video_generation_min_width": 480.0, "video_generation_max_width": 1920.0,
+		"video_generation_min_height": 360.0, "video_generation_max_height": 1080.0,
+		"video_generation_aspect_ratios": []any{"16:9", "9:16"},
+	}
+	general := map[string]any{
+		"video_generation_min_seconds": 1.0, "video_generation_max_seconds": 120.0,
+		"video_generation_min_fps": 1.0, "video_generation_max_fps": 120.0,
+		"video_generation_min_width": 16.0, "video_generation_max_width": 4096.0,
+		"video_generation_min_height": 16.0, "video_generation_max_height": 4096.0,
+		"video_generation_aspect_ratios": []any{},
+	}
+	reset := map[string]any{"video_generation": "reject"}
+	for knob := range set {
+		reset[knob] = nil
+	}
+	patch := func(changes map[string]any, want map[string]any) {
+		t.Helper()
+		body, err := json.Marshal(map[string]any{"filters": changes})
+		if err != nil {
+			t.Fatal(err)
+		}
+		entry := patchFilters(t, live, filtersQwenModel, string(body))
+		for knob, value := range want {
+			if !reflect.DeepEqual(entry.Effective[knob], value) {
+				t.Errorf("after PATCH %s: %s = %v, want %v", body, knob, entry.Effective[knob], value)
+			}
+		}
+	}
+
+	patch(set, set)
+	patch(reset, general)
+}
+
+// Test flow:
+//  1. PATCH a video limit outside the general bounds, a minimum above its maximum and a malformed ratio.
+//  2. Assert each is a 400 that names the filter.
+func TestPatchRefusesAVideoLimitNoVideoCouldHave(t *testing.T) {
+	live := newFiltersHarness(t)
+	live.escrows.models = []string{filtersQwenModel}
+	for _, testCase := range []struct{ filters, named string }{
+		{`"video_generation_min_seconds":0`, "video_generation_min_seconds"},
+		{`"video_generation_min_seconds":10,"video_generation_max_seconds":5`, "video_generation_min_seconds"},
+		{`"video_generation_aspect_ratios":["wide"]`, "video_generation_aspect_ratios"},
+	} {
+		answer := live.request(t, http.MethodPatch, "/v1/admin/filters/"+filtersQwenModel, `{"filters":{`+testCase.filters+`}}`, adminHeaders())
+		if answer.Code != http.StatusBadRequest || !strings.Contains(answer.Body.String(), testCase.named) {
+			t.Errorf("%s: %d %s, want 400 naming %s", testCase.filters, answer.Code, answer.Body.String(), testCase.named)
 		}
 	}
 }

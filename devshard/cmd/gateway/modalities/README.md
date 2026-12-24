@@ -6,6 +6,7 @@ A request may carry images, video, audio and text files when its model's profile
 | --- | --- |
 | `vocabulary.go` | the names of the modalities, the `allow` / `reject` switch, the content part types |
 | `settings.go` | a model's settings and their ceilings |
+| `aspect_ratio.go` | the aspect ratios a model's videos may have |
 | `parts.go` | one content part: its shape, its `data:` URL, its media type |
 | `files.go` | which format a file is, and what a picture must weigh |
 | `image_formats.go`, `video_formats.go`, `audio_formats.go` | the form of each format |
@@ -31,8 +32,17 @@ Every field is a filter knob, so it has a default in `filters/presets/default.js
 | `VideoGeneration.Policy` | `video_generation` | `reject` | | only a video model generates videos, on hosts that run its node |
 | `VideoGeneration.MaxPerHost` | `video_generation_max_per_host` | 2 | 64 | how many videos the model's nodes make at once |
 | `VideoGeneration.MaxTokens` | `video_generation_max_tokens` | 500 000 | 235 929 600 | the most one video may cost; the ceiling is the largest video a host accepts |
+| `VideoGeneration.Limits.Seconds` | `video_generation_min_seconds`, `video_generation_max_seconds` | 1, 120 | 1 to 120 | how long a video may be |
+| `VideoGeneration.Limits.FPS` | `video_generation_min_fps`, `video_generation_max_fps` | 1, 120 | 1 to 120 | its frame rate |
+| `VideoGeneration.Limits.Width` | `video_generation_min_width`, `video_generation_max_width` | 16, 4096 | 16 to 4096 | its width in pixels |
+| `VideoGeneration.Limits.Height` | `video_generation_min_height`, `video_generation_max_height` | 16, 4096 | 16 to 4096 | its height in pixels |
+| `VideoGeneration.AspectRatios` | `video_generation_aspect_ratios` | `[]`, any | `W:H`, parts 1 to 4096 | the shapes a video may have ("Aspect ratios") |
 
 The counts and the pixels are limits over one whole request, every message together. `MaxFiles` is vLLM's default limit per prompt; `MaxPixels` is the limit one picture has in both vLLM (`VLLM_MAX_IMAGE_PIXELS`) and Pillow.
+
+## Aspect ratios
+
+Real sizes rarely match a ratio exactly: 832x480 is 1.733 and 16:9 is 1.778. A size has a ratio when the smaller of `width × ratio height` and `height × ratio width` is at least 95% of the larger one, so portrait and landscape are treated alike. The closest two of the host's six ratios differ by a factor of 1.31, so a size accepted for one of them gets the same name from the host. An empty list allows any shape.
 
 ## The context window
 
@@ -106,11 +116,11 @@ A host answers a file it cannot open with an error, after it spent a nonce on it
 | WebP | the RIFF length fits the file; a lossy or lossless frame opens with its signature, and an extended file holds a frame |
 | MP4 | the top-level boxes fill the file, and `moov` holds a track with a video handler, which also leaves out sound, HEIC and AVIF |
 | WebM | a segment with tracks and a cluster follows the EBML header; Matroska passes too |
-| WAV | a `fmt ` chunk with at least one channel and 8 000 to 192 000 samples a second comes before a `data` chunk that is not empty and fits the file; the open length `0xFFFFFFFF` a streaming encoder writes there runs to the end. The RIFF length is not checked, because some recorders write the whole file's size or a placeholder there |
-| MP3 | the header of an MPEG Layer III frame, with a stated bitrate, opens the file or follows its ID3v2 tag; what follows it is not read, so a cut-off file passes |
+| WAV | a `fmt ` chunk with at least one channel and 8 000 to 192 000 samples a second comes before a `data` chunk that is not empty and fits the file; the open length `0xFFFFFFFF` a streaming encoder writes there runs to the end. The RIFF length is not checked, because some recorders write the whole file's size or a placeholder there. The encoding is PCM of up to 32 bits, 32 or 64 bit float, A-law or mu-law of 8 bits, or `WAVE_FORMAT_EXTENSIBLE` with the subformat of one of them. The block alignment is the channels times the bytes of a sample; 24 bit PCM may also stand in 4 bytes, as ALSA's `arecord` writes it. MS ADPCM, IMA ADPCM, GSM and MP3 samples are accepted too, and their sample width and block alignment are not checked, because each packs samples into blocks of its own |
+| MP3 | the header of an MPEG Layer III frame, with a stated bitrate, opens the file or follows its ID3v2 tag. Its frame is whole, by the length its bitrate, sample rate and padding give, and either ends the file or is followed by the header of a frame with the same version, layer and sample rate; the bitrate and the channel mode may change there. What follows the second header is not read, so a file cut off later, a tag at the end and other trailing data pass |
 
 One header and one frame are asked for because a decoder that reads the second one opens a picture of another size than the one checked here.
 
 **A picture must weigh what its pixels cost.** A few hundred bytes can claim a picture that takes half a gigabyte to decode, while a host is paid at most for the request's bytes. A picture may have at most 28 × 28 = 784 pixels for each byte of its file, the area one prompt token covers ("Tokens"). Photos and screenshots are far below that; a nearly blank page saved at a high resolution is not, and the refusal says to send a smaller one. One side may be at most 200 times the other, past which the Qwen vision processors raise an error.
 
-**What is not checked.** Pixels are not decoded: that would take the gateway the memory it protects the hosts from. A file whole in form with damaged pixel data still reaches a host; its refusal costs a host on devshard v6.2.0 or later nothing ([`docs/race.md`](../docs/race.md), "Error misses"). A video's length, frame rate and dimensions are not read, so a small video can still be costly to decode: leave `videos` off for clients you do not trust. The same holds for audio: a WAV below 8 000 samples a second is refused because resampling inflates it, and one above 192 000, the highest rate common recorders write, is taken for a damaged header, but 7 MB of 8 kbit/s MP3 is two hours of sound, so leave `audio` off for them too.
+**What is not checked.** Pixels are not decoded: that would take the gateway the memory it protects the hosts from. A file whole in form with damaged pixel data still reaches a host; its refusal costs a host on devshard v6.2.0 or later nothing ([`docs/race.md`](../docs/race.md), "Error misses"). An engine that fails on it with a `5xx` other than `502`, `503` and `504` ends in a finish at zero cost too, but its host gets an invalid result when that finish is sampled and other hosts can serve the file ([`inference-lifecycle.md`](../../../docs/inference-lifecycle.md#7-a-refused-request-finishes-at-zero-cost), section 7). An engine the file brings down leaves the nonce open, which costs its host a miss and counts towards neither its cut-off nor its ejection ([`docs/capacity.md`](../docs/capacity.md), "The participant limiter: IOCW"). A video's length, frame rate and dimensions are not read, so a small video can still be costly to decode: leave `videos` off for clients you do not trust. The same holds for audio: a WAV below 8 000 samples a second is refused because resampling inflates it, and one above 192 000, the highest rate common recorders write, is taken for a damaged header, but 7 MB of 8 kbit/s MP3 is two hours of sound, so leave `audio` off for them too.

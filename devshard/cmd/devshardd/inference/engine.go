@@ -124,14 +124,15 @@ func (e *Engine) Execute(ctx context.Context, req devshard.ExecuteRequest) (*dev
 		})
 	}
 	return executeWithRecovery(ctx, req, e.payloadRead, e.phase.EpochID(), func(ctx context.Context) (*devshard.ExecuteResult, error) {
-		isNodeAsked := false
+		hasNodeAnswered := false
 		result, err := executeInference(ctx, req, e.payloadStore, e.phase.EpochID(), func(ctx context.Context, model string, body []byte) (*http.Response, error) {
-			isNodeAsked = true
-			return e.executeMLRequest(ctx, model, req.EscrowID, body)
+			resp, err := e.executeMLRequest(ctx, model, req.EscrowID, body)
+			hasNodeAnswered = err == nil
+			return resp, err
 		}, e.chainParams, e.logprobsOptimizationEnabled, func() int {
 			return e.vocabularySize(ctx, req.Model)
 		})
-		if err == nil && result != nil && !result.PartialResponse && isNodeAsked {
+		if err == nil && result != nil && !result.PartialResponse && hasNodeAnswered {
 			e.earnValidationCredit(ctx, req.Model)
 		}
 		return result, err
@@ -146,7 +147,7 @@ func (e *Engine) vocabularySize(ctx context.Context, model string) int {
 }
 
 func (e *Engine) executeMLRequest(ctx context.Context, model, escrowID string, body []byte) (*http.Response, error) {
-	resp, err := e.doWithLockedNode(ctx, observability.PathExecute, model, escrowID, func(endpoint string) (_ *http.Response, err error) {
+	resp, err := e.askNodes(ctx, observability.PathExecute, model, escrowID, func(endpoint string) (_ *http.Response, err error) {
 		callCtx, op := observability.Request.StartMLNodeCall(ctx, model, endpoint)
 		defer op.FinishErr(&err)
 

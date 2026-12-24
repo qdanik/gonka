@@ -6,6 +6,9 @@ import "common/vocabulary"
 // The Hugging Face implementation lives in common/vocabulary, shared with the gateway.
 type VocabularyResolver = vocabulary.Resolver
 
+// contentPartAudioKey is the key of a message part that carries audio.
+const contentPartAudioKey = "input_audio"
+
 // Reasons of an invalid vote, as they appear in the vote's log line.
 const (
 	refusalClaimsTokensReason = "refusal_claims_tokens"

@@ -104,7 +104,7 @@ Its layout is fixed-width where `RFC3339Nano` is not. Retention compares and ord
 
 ## Generated videos
 
-`generated_videos` holds one row per ordered video, so a restart neither loses a video that is being made nor the way to a finished one ([`videos/README.md`](../videos/README.md)). A row names the host, the nonce, the price, the caller who may read it and the variable that holds the escrow owner's key, never the key. It has no prompt and no file. `SaveVideo` changes only the status, the progress and the failure of a row it already has. Rows are removed a week after they were ordered.
+`generated_videos` holds one row per ordered video, so a restart neither loses a video that is being made nor the way to a finished one ([`videos/README.md`](../videos/README.md)). A row names the host, the nonce, the price, the caller who may read it and the variable that holds the escrow owner's key, never the key. It has no prompt and no file, only a hash of the request, by which a repeated order is known; the hash is empty for a caller without a key. `SaveVideo` changes only the status, the progress and the failure of a row it already has. Rows are removed a week after they were ordered.
 
 ## Owed refusal votes
 

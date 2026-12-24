@@ -28,13 +28,13 @@ The routes are in [`api/videos.go`](../api/videos.go), the records in [`store/vi
 | `guidance_scale` | 0 to 20 | the model's |
 | `seed` | an integer from −9007199254740991 to 9007199254740991 (2^53 − 1), because a larger one loses digits in the canonical prompt | the model's |
 
-These are the host's own bounds. A model takes less than that: when its node refuses a value, the video fails as `request_refused` with the host's words and costs nothing.
+These are the host's own bounds. A model's `video_generation_min_*`, `video_generation_max_*` and `video_generation_aspect_ratios` filters narrow the size, length, frame rate and shape, and an order outside them is a 400 before a nonce is spent ([`modalities/README.md`](../modalities/README.md), "Settings"). When the node refuses a value the filters let through, the video fails as `request_refused` with the host's words and costs nothing.
 
 **The price** is `width × height × fps × seconds / 1024` tokens, rounded up, at the price per token the escrow was created with. 1280 × 720 for 4 seconds at 24 fps is 86 400 tokens. The host counts the same way, and `max_tokens` in the nonce carries the number, so the escrow reserves the price before the work starts and one more token for each byte of the request, which the finish gives back. A video that was not made costs nothing, except when the gateway restarts before a host has acknowledged the order, or the escrow closes before the order is sent: that nonce is paid in full.
 
 ## How a video is made
 
-1. `Create` checks that a host has room, has the scheduler commit a nonce on one that does, saves the record and answers the client with status `queued`.
+1. `Create` returns the caller's video of the same request if one is being made ("The same order again"). Otherwise it checks that a host has room, has the scheduler commit a nonce on one that does, saves the record and answers the client with status `queued`.
 2. `exchange` sends the nonce, whether or not the client is still there, because an unsent nonce is paid in full. It leaves 5 seconds after the receipt: the host works on without the connection.
 3. Until the escrow has the host's valid receipt, the same nonce goes to the same host again every 5 seconds: a send may be lost on the way, and only a receipt the escrow accepted counts, not that the host answered. When the nonce's refusal falls due, about 65 seconds after the order, the gateway votes once. The video fails only when that vote refunded the nonce; otherwise the group knows of the host's work, and the video is followed.
 4. `follow` asks the host for the status every 5 seconds and stores what changed. A client's `GET` reads the store and not the host, except for the words of a refused request ("The file").
@@ -48,6 +48,8 @@ These are the host's own bounds. A model takes less than that: when its node ref
 | the host restarts midway | the host goes on with the video by itself |
 | the host goes silent | polled until it has been silent for 10 minutes, then `failed`, `host_unavailable`; the sweep of overdue nonces votes on it as on any other |
 | the host says the video is made, and its finish cannot be fetched for 10 minutes | what the host said last holds: `completed`, with the file |
+
+**The same order again.** What a client sees is in [`docs/operations.md`](../docs/operations.md), "Video generation". The record keeps the SHA-256 of the body for the host (`request_hash`), so a repeat is known after a restart too, whatever the client's bytes looked like, and full hosts do not refuse it. Every check before `Create` applies to a repeat as to any order, the chain's state included. All holders of the admin key are one caller.
 
 **How many at once.** One host makes at most `video_generation_max_per_host` videos of this gateway, 2 by default. Orders are taken one at a time so that the count holds, and with every host full the client gets a 503 with `Retry-After` and no nonce is spent: the scheduler never serves a full host as the last one left (`RequestProfile.StrictExclude`). A host keeps its place taken until its video ends, a lost send's until the refusal is settled.
 

@@ -2,6 +2,8 @@ package videos
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"net/http"
 	"sync"
@@ -24,6 +26,7 @@ const (
 	recordAge      = 7 * 24 * time.Hour
 
 	unknownHostURL = ""
+	neverRepeated  = ""
 )
 
 // What a client is told instead of a video. ErrHostUnreachable and ErrRecordsUnusable stand in for a cause that is only logged, because it names the host, the escrow and the nonce.
@@ -122,15 +125,16 @@ func New(deps Deps) *Service {
 	return &Service{deps: deps, lifetime: lifetime, stop: stop, send: dispatch, starting: make(chan struct{}, 1), making: map[string]store.VideoRecord{}}
 }
 
-// Order is a video a client may have: MaxPerHost is how many one host makes at once.
+// Order is a video a client may have: MaxPerHost is how many one host makes at once. An Anonymous order is never a repeat, because callers without a key share one Caller.
 type Order struct {
 	ID         string
 	Caller     string
+	Anonymous  bool
 	Request    Request
 	MaxPerHost int
 }
 
-// Create commits a nonce for the video on a host with room and returns before the video is made. Starts go one at a time, so the count of a host's videos holds.
+// Create returns the caller's video of the same request if one is being made; otherwise it commits a nonce on a host with room and returns before the video is made. Starts go one at a time, so a host's count holds and the second of two equal orders finds the first.
 func (s *Service) Create(ctx context.Context, order Order) (store.VideoRecord, error) {
 	body, err := order.Request.hostBody()
 	if err != nil {
@@ -144,6 +148,10 @@ func (s *Service) Create(ctx context.Context, order Order) (store.VideoRecord, e
 	}
 	if s.lifetime.Err() != nil {
 		return store.VideoRecord{}, ErrStopped
+	}
+	requestHash := order.hashOf(body)
+	if video, isRepeat := s.beingMade(order.Caller, requestHash); isRepeat {
+		return video, nil
 	}
 	if err := s.deps.Records.DeleteVideosBefore(ctx, s.deps.Now().Add(-recordAge)); err != nil {
 		return store.VideoRecord{}, inPlainWords(ErrRecordsUnusable, order.ID, err)
@@ -174,10 +182,10 @@ func (s *Service) Create(ctx context.Context, order Order) (store.VideoRecord, e
 	if err != nil {
 		return store.VideoRecord{}, err
 	}
-	return s.start(context.WithoutCancel(ctx), order, params, assignment)
+	return s.start(context.WithoutCancel(ctx), order, requestHash, params, assignment)
 }
 
-func (s *Service) start(ctx context.Context, order Order, params user.InferenceParams, assignment scheduler.Assignment) (store.VideoRecord, error) {
+func (s *Service) start(ctx context.Context, order Order, requestHash string, params user.InferenceParams, assignment scheduler.Assignment) (store.VideoRecord, error) {
 	defer assignment.ReleaseEscrow()
 	prepared, isInference := assignment.Nonce.(*user.PreparedInference)
 	if !isInference {
@@ -191,7 +199,7 @@ func (s *Service) start(ctx context.Context, order Order, params user.InferenceP
 	}
 	request := order.Request
 	video := store.VideoRecord{
-		ID: order.ID, Caller: order.Caller, Model: request.Model,
+		ID: order.ID, Caller: order.Caller, RequestHash: requestHash, Model: request.Model,
 		EscrowID: assignment.Escrow, Nonce: prepared.Nonce(), Participant: assignment.Host, HostURL: hostURLOf(session, assignment.Host),
 		Width: request.Width, Height: request.Height, Seconds: request.Seconds, FPS: request.FPS, Tokens: params.MaxTokens,
 		Status: store.VideoQueued, CreatedAt: time.Unix(params.StartedAt, 0),
@@ -303,6 +311,25 @@ func inPlainWords(told error, id string, cause error) error {
 		logging.Warn("video request failed", logkey.Request, id, logkey.Error, cause)
 	}
 	return told
+}
+
+func (o Order) hashOf(body []byte) string {
+	if o.Anonymous {
+		return neverRepeated
+	}
+	digest := sha256.Sum256(body)
+	return hex.EncodeToString(digest[:])
+}
+
+func (s *Service) beingMade(caller, requestHash string) (store.VideoRecord, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, video := range s.making {
+		if requestHash != neverRepeated && video.Caller == caller && video.RequestHash == requestHash {
+			return video, true
+		}
+	}
+	return store.VideoRecord{}, false
 }
 
 func (s *Service) fullHosts(maxPerHost int) []string {

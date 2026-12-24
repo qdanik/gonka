@@ -33,7 +33,7 @@ The `/devshard/{id}/…` prefix pins a request to one escrow instead of letting 
 
 ### Configuring a model's filters
 
-Each model's request filters are a preset, filters set over it, or both (`api/admin_filters.go`). A model nobody configured runs its built-in binding — Kimi-K2.6 `kimi`, MiniMax-M2.7 `minimax`, GLM-5.3-Flash `glm_flash` — or `default`. A setting applies to the next request; no restart.
+Each model's request filters are a preset, filters set over it, or both (`api/admin_filters.go`). A model nobody configured runs its built-in binding — Kimi-K2.6 `kimi`, MiniMax-M2.7 `minimax`, MiniMax-H3 `minimax_h3`, GLM-5.3-Flash `glm_flash` — or `default`. A setting applies to the next request; no restart.
 
 ```sh
 curl -X PUT -H "Authorization: Bearer $DEVSHARD_ADMIN_API_KEY" \
@@ -56,8 +56,9 @@ Every filter a built-in preset uses is a knob; [`filters/README.md`](../filters/
 | `template_kwargs` | `{forced: {...}, denied: [...]}` | kwargs the template always gets, or never sees |
 | `tools`, `parallel_tool_calls`, `reject_json_schema` | `allow`/`reject`, `keep`/`strip`, bool | for a model served without tool calling or schema-guided decoding |
 | `force_zero_penalties`, `reject_structured_outputs`, `allow_safety_identifier`, `keep_reasoning_split`, `default_reasoning_split`, `output_tokens_floor` | as named | Kimi's and MiniMax's deltas, open to any model |
-| `images`, `videos`, `audio`, `files`, `images_max_count`, `videos_max_count`, `audio_max_count`, `files_max_count`, `images_max_pixels`, `image_tokens_cap`, `video_tokens_estimate`, `audio_tokens_estimate` | `allow`/`reject`, integers | whether a request may carry images, video, audio or text files, off for every model, and how much of them; `/v1/admin/modalities` sets the same filters under shorter names ("Media and text files") |
+| `images`, `videos`, `audio`, `files`, `images_max_count`, `videos_max_count`, `audio_max_count`, `files_max_count`, `images_max_pixels`, `image_tokens_cap`, `video_tokens_estimate`, `audio_tokens_estimate` | `allow`/`reject`, integers | whether a request may carry images, video, audio or text files, off for every model, and how much of them ("Media and text files") |
 | `video_generation`, `video_generation_max_per_host`, `video_generation_max_tokens` | `allow`/`reject`, integers | whether the model generates videos through `/v1/videos`, off for every model, how many one host makes at once and the dearest one ("Video generation") |
+| `video_generation_min_seconds`, `video_generation_max_seconds`, `video_generation_min_fps`, `video_generation_max_fps`, `video_generation_min_width`, `video_generation_max_width`, `video_generation_min_height`, `video_generation_max_height`, `video_generation_aspect_ratios` | integers, a list of ratios | the length, frame rate, size and shape of a video the model takes ("Video generation") |
 | `tools_max_count`, `pattern_budget_bytes` | integers, 1 to 256 and 1 to 8192 | how many entries `tools` may carry (default 256) and how many bytes of distinct regular-expression text one request's schemas may carry (default 4096); any value from 1 up to the ceiling is accepted and a value outside that range is a 400; a setting that stores either knob is unreadable to a gateway release that predates it, which runs the model's built-in filters instead |
 
 A new model with a Kimi-like template but its own key and a cooler temperature is one call:
@@ -84,61 +85,64 @@ A PUT or PATCH checks that the chain registers the model. An unknown model answe
 
 #### Media and text files
 
-Images, video, audio and text files are off for every model until an operator turns them on, one model and one kind at a time. `/v1/admin/modalities` does that; a change applies to the next request, without a restart, and is kept across one.
+Images, video, audio and text files are off for every model until an operator turns them on, one model and one kind at a time. A PATCH of `/v1/admin/filters/{model}` does that; a change applies to the next request, without a restart, and is kept across one.
 
 ```sh
-# what every model takes
-curl -H "Authorization: Bearer $DEVSHARD_ADMIN_API_KEY" "$GATEWAY/v1/admin/modalities"
+# what every model takes: the media filters under `effective`
+curl -H "Authorization: Bearer $DEVSHARD_ADMIN_API_KEY" "$GATEWAY/v1/admin/filters"
 
 # turn images on for one model, at most 8 in a request
 curl -X PATCH -H "Authorization: Bearer $DEVSHARD_ADMIN_API_KEY" \
-  "$GATEWAY/v1/admin/modalities/moonshotai/Kimi-K2.6" \
-  -d '{"image":{"enabled":true,"max_files":8}}'
+  "$GATEWAY/v1/admin/filters/moonshotai/Kimi-K2.6" \
+  -d '{"filters":{"images":"allow","images_max_count":8}}'
 
-# turn them off again; the other fields stay as they were set
+# turn them off again; the other filters stay as they were set
 curl -X PATCH -H "Authorization: Bearer $DEVSHARD_ADMIN_API_KEY" \
-  "$GATEWAY/v1/admin/modalities/moonshotai/Kimi-K2.6" \
-  -d '{"image":{"enabled":false}}'
+  "$GATEWAY/v1/admin/filters/moonshotai/Kimi-K2.6" \
+  -d '{"filters":{"images":"reject"}}'
 ```
 
-`GET` and `PATCH` of one model answer the same entry:
+`GET` and `PATCH` of one model answer its entry, and the list holds one entry per model. What holds for the model is under `effective`, whether its preset or its stored setting put it there. An entry, trimmed to the media filters and the token limits:
 
 ```json
 {
   "model": "moonshotai/Kimi-K2.6",
   "on_chain": true,
-  "input_modalities": ["text", "image"],
-  "output_modalities": ["text"],
-  "context_window": {"tokens": 262144, "max_images": 131, "max_pixels_per_image": 64000000},
-  "image": {"enabled": true, "max_files": 8, "max_pixels": 178956970, "tokens_cap": 4096},
-  "video": {"enabled": false, "max_files": 10, "tokens_estimate": 8192},
-  "audio": {"enabled": false, "max_files": 10, "tokens_estimate": 8192},
-  "file": {"enabled": false, "max_files": 10},
-  "video_generation": {"enabled": false, "max_running_per_host": 2, "max_tokens": 500000}
+  "effective": {
+    "images": "allow", "images_max_count": 8, "images_max_pixels": 178956970, "image_tokens_cap": 4096,
+    "videos": "reject", "videos_max_count": 10, "video_tokens_estimate": 8192,
+    "audio": "reject", "audio_max_count": 10, "audio_tokens_estimate": 8192,
+    "files": "reject", "files_max_count": 10,
+    "video_generation": "reject", "video_generation_max_per_host": 2, "video_generation_max_tokens": 500000,
+    "video_generation_min_seconds": 1, "video_generation_max_seconds": 120, "video_generation_min_fps": 1, "video_generation_max_fps": 120,
+    "video_generation_min_width": 16, "video_generation_max_width": 4096, "video_generation_min_height": 16, "video_generation_max_height": 4096,
+    "video_generation_aspect_ratios": []
+  },
+  "limits": {"default_max_tokens": 4096, "max_tokens_cap": 4096, "max_model_len": 262144, "source": "global"}
 }
 ```
 
-`video` is video a client sends; `video_generation` is video a host makes ("Video generation" below).
+`videos` is video a client sends; `video_generation` is video a host makes ("Video generation" below).
 
-| Field | Filter it sets | Default | Range | What it does |
-| --- | --- | --- | --- | --- |
-| `image.enabled`, `video.enabled`, `audio.enabled`, `file.enabled` | `images`, `videos`, `audio`, `files`: `allow` or `reject` | `false` | | a request with a kind that is off is a 400 |
-| `image.max_files`, `video.max_files`, `audio.max_files`, `file.max_files` | `images_max_count`, `videos_max_count`, `audio_max_count`, `files_max_count` | 600, 10, 10, 10 | 1 to 999 | the most files of the kind in one request |
-| `image.max_pixels` | `images_max_pixels` | 178 956 970 | 1 to 178 956 970 | the most pixels the images of one request have together, which bounds the memory a host decodes them in |
-| `image.tokens_cap` | `image_tokens_cap` | 4096 | 1 to 1 048 576 | the most prompt tokens the limiters and the ledgers count for one image, marked `media_estimate`, before its 2 marker tokens; a smaller image counts one token per 28 × 28 pixels, at least 64. 4096 is Kimi-K2.6's limit; set 16384 for a Qwen vision model |
-| `video.tokens_estimate` | `video_tokens_estimate` | 8192 | 1 to 1 048 576 | the prompt tokens one video is counted as in the same places. Neither estimate prices the request, and this one refuses nothing |
-| `audio.tokens_estimate` | `audio_tokens_estimate` | 8192 | 1 to 1 048 576 | the same for one audio clip |
+| Filter | Default | Range | What it does |
+| --- | --- | --- | --- |
+| `images`, `videos`, `audio`, `files`: `allow` or `reject` | `reject` | | a request with a kind that is off is a 400 |
+| `images_max_count`, `videos_max_count`, `audio_max_count`, `files_max_count` | 600, 10, 10, 10 | 1 to 999 | the most files of the kind in one request |
+| `images_max_pixels` | 178 956 970 | 1 to 178 956 970 | the most pixels the images of one request have together, which bounds the memory a host decodes them in |
+| `image_tokens_cap` | 4096 | 1 to 1 048 576 | the most prompt tokens the limiters and the ledgers count for one image, marked `media_estimate`, before its 2 marker tokens; a smaller image counts one token per 28 × 28 pixels, at least 64. 4096 is Kimi-K2.6's limit; set 16384 for a Qwen vision model |
+| `video_tokens_estimate` | 8192 | 1 to 1 048 576 | the prompt tokens one video is counted as in the same places. Neither estimate prices the request, and this one refuses nothing |
+| `audio_tokens_estimate` | 8192 | 1 to 1 048 576 | the same for one audio clip |
 
-`context_window` is read-only: what the model's context length leaves to images. The lower of it and `max_files` holds, and one image may have at most `max_pixels_per_image`; a request past either is a 400 that names the limit. It is absent when the gateway does not know the model's context length. The rule and a table by context length: [`modalities/README.md`](../modalities/README.md), "The context window".
+The model's context length sets two more limits: how many images a request may carry and how many pixels one image may have. They hold beside `images_max_count` and `images_max_pixels`, and a request past any of the four is a 400 that names the limit. The entry does not show these two. To find them, look up the entry's `limits.max_model_len` in the table of [`modalities/README.md`](../modalities/README.md), "The context window". When the entry has no `max_model_len`, the gateway does not know the context length and neither applies.
 
-These are the model's filters under shorter names, one stored setting: a change made here shows in `/v1/admin/filters/{model}` and the other way round, and `{"filters":{"images":"allow"}}` there turns images on too. A field left out stays as it is. To give a field back to its preset, set its filter to `null` through the filters API; `DELETE /v1/admin/filters/{model}` drops the model's whole setting, media included. The chain check, `allow_off_chain` and the 409 over an unreadable row work as for filters, and a value outside its range is refused under the name of the filter it sets. `/v1/models` lists what is on in the model's `input_modalities`. A default for several models at once belongs in their preset file ([`filters/README.md`](../filters/README.md), "Presets live in `presets/`").
+To give a filter back to its preset, set it to `null`; when the setting holds nothing else that is a 400, so use `DELETE /v1/admin/filters/{model}`, which drops the model's whole setting, media included. `/v1/models` lists what is on in the model's `input_modalities`. A default for several models at once belongs in their preset file ([`filters/README.md`](../filters/README.md), "Presets live in `presets/`").
 
 **Turn a kind on only for a model whose hosts take it.** Check first that:
 
 - the model reads that kind of file, and its hosts run vLLM 0.28.0 or later. On an older one an image that came with a refused request fails when it is sent again (CVE-2026-105753), and the gateway cannot prevent that;
 - its hosts run devshard v6.2.0 or later. On an older build the executor signs no finish for a file its ML node refuses, so an honest host is charged a miss for a client's unreadable picture ([`docs/race.md`](./race.md), "Error misses");
 - its hosts take the kind at all. A host that answers it takes none is passed over for another, and the client gets its 400 only when every host asked said the same; `media_refusals` in `/v1/admin/hosts` counts those answers per host;
-- every host's vLLM can decode audio, checked with one clip per host before `audio` is turned on: a host that answers with a 5xx instead of a refusal takes a miss for each such request, and `media_refusals` does not count it;
+- every host's vLLM can decode audio, checked with one clip per host before `audio` is turned on. An engine `5xx` other than `502`, `503` and `504` on a request with files ends in a finish at zero cost; on text it stays a miss. When that finish is sampled, other hosts run the request, and the host gets an invalid result if they can serve it ([`inference-lifecycle.md`](../../../docs/inference-lifecycle.md#7-a-refused-request-finishes-at-zero-cost), section 7). A failure that passes by itself can therefore be judged invalid when other hosts serve the file. `media_refusals` does not count an engine failure;
 - one real request is answered, and the validation verdicts on it are clean;
 - the model tells pictures apart: ask it about a few pictures whose content you know.
 
@@ -160,21 +164,38 @@ What a client may send, and what it costs:
 
 #### Video generation
 
-Generating videos is off for every model until an operator turns it on for one, through the same routes as images:
+Generating videos is off for every model until an operator turns it on for one, through the same route as images:
 
 ```sh
 curl -X PATCH -H "Authorization: Bearer $DEVSHARD_ADMIN_API_KEY" \
-  "$GATEWAY/v1/admin/modalities/$VIDEO_MODEL" \
-  -d '{"video_generation":{"enabled":true,"max_running_per_host":2,"max_tokens":500000}}'
+  "$GATEWAY/v1/admin/filters/$VIDEO_MODEL" \
+  -d '{"filters":{"video_generation":"allow","video_generation_max_per_host":2,"video_generation_max_tokens":500000}}'
 ```
 
-| Field | Filter it sets | Default | Range | What it does |
-| --- | --- | --- | --- | --- |
-| `video_generation.enabled` | `video_generation`: `allow` or `reject` | `false` | | an order for a model that is off is a 400 |
-| `video_generation.max_running_per_host` | `video_generation_max_per_host` | 2 | 1 to 64 | how many videos one host makes for this gateway at once; with every host full an order is a 503 with `Retry-After: 30` |
-| `video_generation.max_tokens` | `video_generation_max_tokens` | 500 000 | 1 to 235 929 600 | the dearest video a client may order; a dearer one is a 400 that names both numbers |
+| Filter | Default | Range | What it does |
+| --- | --- | --- | --- |
+| `video_generation`: `allow` or `reject` | `reject` | | an order for a model that is off is a 400 |
+| `video_generation_max_per_host` | 2 | 1 to 64 | how many videos one host makes for this gateway at once; with every host full an order is a 503 with `Retry-After: 30` |
+| `video_generation_max_tokens` | 500 000 | 1 to 235 929 600 | the dearest video a client may order; a dearer one is a 400 that names both numbers |
+| `video_generation_min_seconds`, `video_generation_max_seconds` | 1, 120 | 1 to 120 | how long a video may be |
+| `video_generation_min_fps`, `video_generation_max_fps` | 1, 120 | 1 to 120 | its frame rate |
+| `video_generation_min_width`, `video_generation_max_width` | 16, 4096 | 16 to 4096 | its width in pixels |
+| `video_generation_min_height`, `video_generation_max_height` | 16, 4096 | 16 to 4096 | its height in pixels |
+| `video_generation_aspect_ratios` | `[]`, any shape | `W:H`, each part 1 to 4096 | the shapes a video may have |
 
-With generation on, `video` is among the model's `output_modalities` in `GET /v1/models` and in the settings above.
+An order outside these is a 400 before any host is asked, for example `model "MiniMaxAI/MiniMax-H3" does not make this video: seconds must be between 4 and 15, got 20`. An order that leaves out `size`, `seconds` or `fps` asks for 1280x720, 4 s and 24 fps, and these are checked like given values. A minimum above its maximum is refused. A size has a ratio when its shape is within 5% of it: 1344x768 and 832x480 count as 16:9, 1280x768 does not. The host sends the engine the nearest of `21:9`, `16:9`, `4:3`, `1:1`, `3:4` and `9:16`, so a model allowed another ratio still gets one of these names.
+
+`MiniMaxAI/MiniMax-H3` has a built-in preset with 4 to 15 seconds, 24 fps, sides of at least 32 pixels and those six ratios; generation stays off until an operator turns it on. 1920x1080 for 15 seconds costs 729 000 tokens, above the default `video_generation_max_tokens`. The engine rounds each side of an H3 video down to a multiple of 32, so 1280x720 is made as 1280x704 and 1920x1080 as 1920x1056, while the gateway checks, prices and shows the size that was ordered; a side under 32 would round to 0.
+
+```sh
+curl -X PATCH -H "Authorization: Bearer $DEVSHARD_ADMIN_API_KEY" \
+  "$GATEWAY/v1/admin/filters/MiniMaxAI/MiniMax-H3" \
+  -d '{"filters":{"video_generation":"allow","video_generation_max_tokens":750000}}'
+```
+
+A gateway older than these filters reads a stored setting that carries one as unreadable and runs the model on its built-in preset, which has video generation off; its PATCH of that model answers 409 until a PUT or DELETE replaces or removes the setting.
+
+With generation on, `video` is among the model's `output_modalities` in `GET /v1/models`.
 
 A client orders a video, asks for it until its `status` is `completed` or `failed`, and fetches the file. An order's body may be 64 KiB; a larger one is a 413:
 
@@ -190,8 +211,12 @@ curl -X DELETE -H "Authorization: Bearer $API_KEY" "$GATEWAY/v1/videos/$VIDEO_ID
 The first two answer the same object:
 
 ```json
-{"id":"video_4f0c...","object":"video","model":"wan","status":"in_progress","progress":40,"created_at":1797982790,"size":"1280x720","seconds":"4","fps":24,"error":null}
+{"id":"video_4f0c...","object":"video","model":"wan","status":"in_progress","progress":0,"created_at":1797982790,"size":"1280x720","seconds":"4","fps":24,"error":null}
 ```
+
+`progress` is 0 until the video is done and then 100, because the ML node reports no steps.
+
+**The same order again.** While a video is `queued` or `in_progress`, the same order with the same key answers 200 with that video and its id, and is not charged again; the order is compared by its fields, `seed` included. To get two variants at once, send different seeds. Once the video is `completed`, `failed` or deleted, the same order makes a new one. Orders without a key are never matched, because all such callers share one identity: each makes its own video. The `X-Request-Id` of a repeat is the first video's id, and a repeat writes no log line.
 
 **What it costs.** `width × height × fps × seconds / 1024` tokens at the escrow's price per token: 86 400 tokens for the order above, 500 000 for about 23 seconds of the same. The price is reserved in the escrow while the video is made, so an escrow must hold it several times over to make videos in parallel. A video that was not made costs nothing, except when the gateway restarts before a host has acknowledged the order, or the escrow closes before the order is sent: that nonce is paid in full.
 
@@ -537,7 +562,7 @@ Three mechanisms withhold work from a host, each on its own trigger, and each is
 | --- | --- | --- |
 | `host withheld from routing` (`perf/tracker.go`) | five failures in a row, or a failure rate from 15% over a volume from 20 | **Warn** — which trigger fired, the rung, the run length, the rate and its volume that tripped it, and how long the withholding lasts |
 | `host back in routing` (`perf/tracker.go`) | first sample after the withholding lapsed, or the epoch boundary cleared it | the rung it decayed to |
-| `host cut off after transport faults` (`limits/reaction.go`) | three cut-off faults in a row — a transport fault, an empty answer that left its nonce open, or a `429`/`503` from a host that carried nothing else of ours for this model when it refused — or one failed half-open probe | **Warn** — which of the two, the backoff depth, and how long the cut-off lasts. The line's name and its `consecutive_transport_faults` reason are what dashboards and log queries match on, so both keep the wording they have whatever the run was made of |
+| `host cut off after transport faults` (`limits/reaction.go`) | three cut-off faults in a row — a transport fault, an empty answer to a text request that left its nonce open, or a `429`/`503` from a host that carried nothing else of ours for this model when it refused — or one failed half-open probe | **Warn** — which of the two, the backoff depth, and how long the cut-off lasts. The line's name and its `consecutive_transport_faults` reason are what dashboards and log queries match on, so both keep the wording they have whatever the run was made of |
 | `host back after its cut-off` (`limits/reaction.go`) | the probe answered, or the epoch boundary closed the cut-off | the backoff depth it decayed to |
 | `host stats reset at epoch` (`app/epoch_reset.go`) | the effective epoch rose | the epoch, the pairs the windows held, how many hosts were withheld and how many cut off |
 | `host denied the crown` (`engine/crown_strikes.go`) | three content-free answers in a row | **Warn** — the strike count. The host keeps drawing nonces and starts a second attempt beside itself, so this is a spend, not only a quality signal |
@@ -814,7 +839,7 @@ How each escrow reaches its hosts is in two series: `devshard_gateway_escrow_ses
 | hosts the gateway distrusts | `GET /v1/admin/suspicious-hosts` |
 | the client API keys, without their values | `GET /v1/admin/api-keys` |
 | which filters each model runs, and where they come from | `GET /v1/admin/filters` |
-| which models take images, video, audio or text files, or generate videos, and how much | `GET /v1/admin/modalities` |
+| which models take images, video, audio or text files, or generate videos, and how much | `GET /v1/admin/filters`, under `effective` |
 | why one host is or is not taking work | `GET /v1/admin/hosts` |
 | how many more tokens each host, model and the network can take | `GET /v1/admin/capacity` |
 

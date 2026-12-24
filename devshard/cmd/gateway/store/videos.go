@@ -12,6 +12,7 @@ import (
 type VideoRecord struct {
 	ID            string
 	Caller        string
+	RequestHash   string
 	Model         string
 	EscrowID      string
 	Nonce         uint64
@@ -29,15 +30,15 @@ type VideoRecord struct {
 	CreatedAt     time.Time
 }
 
-const videoColumns = `id, caller, model, escrow_id, nonce, private_key_env, participant, host_url,
+const videoColumns = `id, caller, request_hash, model, escrow_id, nonce, private_key_env, participant, host_url,
 	width, height, seconds, fps, tokens, status, progress, failure, created_at`
 
 // SaveVideo writes a video's row; a second save replaces what changes while the video is made.
 func (s *Store) SaveVideo(ctx context.Context, video VideoRecord) error {
 	_, err := s.db.ExecContext(ctx, `INSERT INTO generated_videos (`+videoColumns+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET status = excluded.status, progress = excluded.progress, failure = excluded.failure`,
-		video.ID, video.Caller, video.Model, video.EscrowID, video.Nonce, video.PrivateKeyEnv, video.Participant, video.HostURL,
+		video.ID, video.Caller, video.RequestHash, video.Model, video.EscrowID, video.Nonce, video.PrivateKeyEnv, video.Participant, video.HostURL,
 		video.Width, video.Height, video.Seconds, video.FPS, video.Tokens, video.Status, video.Progress, video.Failure,
 		FormatTime(video.CreatedAt))
 	if err != nil {
@@ -100,7 +101,7 @@ func scanVideo(row interface {
 }) (VideoRecord, error) {
 	var video VideoRecord
 	var createdAt string
-	err := row.Scan(&video.ID, &video.Caller, &video.Model, &video.EscrowID, &video.Nonce, &video.PrivateKeyEnv, &video.Participant, &video.HostURL,
+	err := row.Scan(&video.ID, &video.Caller, &video.RequestHash, &video.Model, &video.EscrowID, &video.Nonce, &video.PrivateKeyEnv, &video.Participant, &video.HostURL,
 		&video.Width, &video.Height, &video.Seconds, &video.FPS, &video.Tokens, &video.Status, &video.Progress, &video.Failure,
 		&createdAt)
 	if err != nil {
