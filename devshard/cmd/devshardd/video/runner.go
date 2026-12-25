@@ -122,24 +122,30 @@ func CheckClaim(body, stored []byte, inputTokens, outputTokens uint64) error {
 	return nil
 }
 
-// Generate makes the task's video and keeps the file, or goes on with the one an earlier process ordered. A video that cannot be made is an answer too, at no cost, so the host always has a finish to sign. The error is a broken encoding.
+// Generate makes the task's video and keeps the file, or goes on with the one an earlier process ordered. A video that cannot be made is an answer too, at no cost, so the host always has a finish to sign. A nil lockNode orders nothing: without a kept video the error is ErrNotFound. Any other error is a broken encoding.
 func (r *Runner) Generate(ctx context.Context, task Task, lockNode LockNode) (Answer, error) {
 	key := videoKey{task.EscrowID, task.Nonce}
+	// Before the prompt is parsed, so that a finished video is never recorded as failed.
+	if kept, err := r.library.load(key); err == nil && kept.isFinished() {
+		return Answer{Response: kept.Response, Tokens: kept.Tokens}, nil
+	}
 	request, err := ParseRequest(task.Body)
 	if err != nil {
 		return r.refuse(key, task, newFailure(http.StatusBadRequest, "%s", err))
 	}
+	// A resume without a session knows no model, so the signed body names it.
+	task.Model = cmp.Or(task.Model, request.Model)
 	request.Model = task.Model
 
 	stored, err := r.library.load(key)
 	isKnown := err == nil
 	switch {
-	case isKnown && stored.isFinished():
-		return Answer{Response: stored.Response, Tokens: stored.Tokens}, nil
 	case err != nil && !errors.Is(err, ErrNotFound):
 		return failureAnswer(key, task, newFailure(http.StatusInternalServerError, "the host cannot read its videos"))
 	case isKnown && stored.VideoID == "":
 		return r.refuse(key, task, newFailure(http.StatusBadGateway, "the host restarted before the video was made"))
+	case !isKnown && lockNode == nil:
+		return Answer{}, ErrNotFound
 	case !isKnown && !request.fitsRecord():
 		return r.refuse(key, task, newFailure(http.StatusBadRequest, "the prompt is too long for a video's record of %d bytes", maxRecordSize))
 	}

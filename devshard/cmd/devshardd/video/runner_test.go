@@ -347,6 +347,38 @@ func TestARestartedHostGoesOnWithItsVideo(t *testing.T) {
 }
 
 // Test flow:
+//  1. Make a video, then run the task again with a prompt that no longer parses, as a later binary with tighter limits would see it.
+//  2. Assert the kept answer comes back and the video stays completed.
+func TestAFinishedVideoIsNotFailedByItsPrompt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		runner, library := newTestRunner(t, finishingNode(), t.TempDir())
+		task := catTask(7)
+		want, err := runner.Generate(context.Background(), task, lockTestNode)
+		require.NoError(t, err)
+		task.Body = []byte(`{}`)
+
+		answer, err := runner.Generate(context.Background(), task, nil)
+
+		require.NoError(t, err)
+		require.Equal(t, want, answer)
+		stored, err := library.load(videoKey{testEscrow, 7})
+		require.NoError(t, err)
+		require.Equal(t, StatusCompleted, stored.State.Status)
+	})
+}
+
+// Test flow:
+//  1. Run a task whose video is not kept, with nothing to order it with.
+//  2. Assert it is not found, which a resume of a removed video relies on.
+func TestAResumeOfARemovedVideoFindsNothing(t *testing.T) {
+	runner, _ := newTestRunner(t, finishingNode(), t.TempDir())
+
+	_, err := runner.Generate(context.Background(), catTask(7), nil)
+
+	require.ErrorIs(t, err, ErrNotFound)
+}
+
+// Test flow:
 //  1. Leave a job whose process stopped while it was ordering, so the node's id is not known.
 //  2. Assert the video fails at no cost and no node is asked: it may be making the first one.
 func TestAVideoLostWhileOrderedIsNotStartedAgain(t *testing.T) {
@@ -383,9 +415,9 @@ func TestAVideoIsAskedAboutUntilItIsMade(t *testing.T) {
 				stored, err := library.load(videoKey{testEscrow, 7})
 				require.NoError(t, err)
 				require.Equal(t, "c0de", stored.VideoID)
-				prompts, err := runner.Prompts(testEscrow)
+				kept, err := runner.Kept(func(escrowID string) bool { return escrowID == testEscrow })
 				require.NoError(t, err)
-				require.Equal(t, map[uint64][]byte{7: []byte(prompt)}, prompts)
+				require.Equal(t, []Task{{EscrowID: testEscrow, Nonce: 7, Body: []byte(prompt)}}, kept)
 			}
 			elapsed := time.Since(started)
 			silent := elapsed > time.Hour && elapsed < time.Hour+9*time.Minute || elapsed > 2*time.Hour && elapsed < 2*time.Hour+9*time.Minute

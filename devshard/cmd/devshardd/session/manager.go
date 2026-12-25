@@ -103,6 +103,8 @@ type HostManager struct {
 
 	videos     *video.Library
 	videoSteps *video.Runner
+	// videoEscrows holds the escrows that got a session, which resumes their videos.
+	videoEscrows sync.Map
 
 	// Testenv-only payload withholding (DEVSHARD_TESTENV_PAYLOAD_*). Zero status is off.
 	payloadFaultStatus int
@@ -1115,6 +1117,8 @@ func (m *HostManager) publishRecoveryProgress() {
 // stops the workers between sessions and leaves the rest to lazy recovery.
 func (m *HostManager) RecoverSessionsContext(ctx context.Context) error {
 	startedAt := time.Now()
+	// Deferred to run last, so that it also sees the escrows settled during this recovery.
+	defer m.finishSettledVideos()
 	active, err := m.store.ListActiveSessions()
 	if err != nil {
 		return fmt.Errorf("list active sessions: %w", err)

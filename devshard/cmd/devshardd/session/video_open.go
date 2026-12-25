@@ -23,17 +23,49 @@ func (m *HostManager) SetVideoSteps(runner *video.Runner) {
 	m.videoSteps = runner
 }
 
-// resumeVideos goes on with the videos an earlier process left unfinished, before the session can answer anybody.
+// resumeVideos goes on with the escrow's videos an earlier process left unfinished, before the session can answer anybody.
 func (m *HostManager) resumeVideos(escrowHost *host.Host) {
 	if m.videoSteps == nil {
 		return
 	}
-	prompts, err := m.videoSteps.Prompts(escrowHost.EscrowID())
+	_, hadSession := m.videoEscrows.LoadOrStore(escrowHost.EscrowID(), true)
+	tasks, err := m.videoSteps.Kept(func(escrowID string) bool { return escrowID == escrowHost.EscrowID() })
 	if err != nil {
 		logging.Warn("some videos were not resumed", "escrow_id", escrowHost.EscrowID(), "error", err)
 	}
-	for nonce, prompt := range prompts {
-		escrowHost.ResumeVideo(context.Background(), nonce, prompt)
+	for _, task := range tasks {
+		// A reload does not start the run of an earlier load again.
+		if !escrowHost.ResumeVideo(context.Background(), task.Nonce, task.Body) && !hadSession {
+			go m.finishVideo(task)
+		}
+	}
+}
+
+// finishSettledVideos finishes the videos of settled escrows that got no session in this process. Their owners have paid, but no finish is signed.
+func (m *HostManager) finishSettledVideos() {
+	if m.videoSteps == nil {
+		return
+	}
+	tasks, err := m.videoSteps.Kept(func(escrowID string) bool {
+		meta, err := m.store.GetSessionMeta(escrowID)
+		_, hadSession := m.videoEscrows.Load(escrowID)
+		if err != nil && !errors.Is(err, storage.ErrSessionNotFound) {
+			logging.Warn("a video was not resumed", "escrow_id", escrowID, "error", err)
+		}
+		return err == nil && meta.Status != "active" && !hadSession
+	})
+	if err != nil {
+		logging.Warn("some videos were not resumed", "error", err)
+	}
+	for _, task := range tasks {
+		go m.finishVideo(task)
+	}
+}
+
+// finishVideo finishes a video no session goes on with. It orders nothing new and signs no finish.
+func (m *HostManager) finishVideo(task video.Task) {
+	if _, err := m.videoSteps.Generate(context.Background(), task, nil); err != nil {
+		logging.Warn("a video was not resumed", "escrow_id", task.EscrowID, "nonce", task.Nonce, "error", err)
 	}
 }
 

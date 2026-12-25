@@ -43,6 +43,7 @@ type openedHost struct {
 	user    *signing.Secp256k1Signer
 	members []*signing.Secp256k1Signer
 	asked   []string
+	videos  string
 }
 
 // newOpenedHost starts the host of localSlot, whose ML node answers open and reveal with answerStep, and applies the first diffs of the inference.
@@ -93,15 +94,21 @@ func newOpenedHost(t *testing.T, localSlot, diffs int, isVideoKept bool, answerS
 	t.Cleanup(server.Close)
 	opened.url = server.URL
 
+	opened.applyDiffs(t, diffs, record)
+	return opened
+}
+
+// applyDiffs applies the first diffs of an inference answered with record.
+func (o *openedHost) applyDiffs(t *testing.T, diffs int, record []byte) {
+	t.Helper()
 	promptHash, responseHash := sha256.Sum256([]byte(openedPrompt)), sha256.Sum256(record)
-	signed := testutil.FinishDiffs(t, user, members[openedExecutor], openedEscrow,
+	signed := testutil.FinishDiffs(t, o.user, o.members[openedExecutor], openedEscrow,
 		&types.MsgStartInference{InferenceId: openedInference, PromptHash: promptHash[:], Model: openedModel, InputLength: 10, MaxTokens: 1000, StartedAt: 1000},
 		&types.MsgFinishInference{ResponseHash: responseHash[:], ServedHash: responseHash[:], OutputTokens: 32, ExecutorSlot: openedExecutor})
-	session, err := manager.create(openedEscrow, nil)
+	session, err := o.manager.create(openedEscrow, nil)
 	require.NoError(t, err)
 	_, err = session.Host().HandleRequest(t.Context(), host.HostRequest{Diffs: signed[:diffs]})
 	require.NoError(t, err)
-	return opened
 }
 
 func (o *openedHost) randomness(t *testing.T) []byte {
