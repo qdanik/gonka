@@ -61,7 +61,7 @@ func (unreadableChain) GetHostInfo(string) (*bridge.HostInfo, error) {
 func TestOurOwnChainQueryIsNeverTheExecutorsFault(t *testing.T) {
 	validator := &Validator{bridge: unreadableChain{}}
 
-	step, err := validator.askExecutor(devshardpkg.ValidateRequest{})
+	step, _, err := validator.askExecutor(devshardpkg.ValidateRequest{})
 
 	require.ErrorContains(t, err, "our chain node is down")
 	require.Nil(t, step)
