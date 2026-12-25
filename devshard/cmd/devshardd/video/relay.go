@@ -35,6 +35,9 @@ const (
 // stepTime is long because the executor's host may learn of its own finish up to two minutes late.
 const stepTime = 5 * time.Minute
 
+// relayWriteGrace keeps the write deadline behind stepTime: over HTTP/2 a passed deadline cancels the request's context, which reads as the ML node leaving.
+const relayWriteGrace = 30 * time.Second
+
 // ErrTryAgain marks an ExecutorStep's error that may pass: the executor's host is busy, not connected or has not seen its finish yet.
 var ErrTryAgain = errors.New("the executor's host is not ready")
 
@@ -124,7 +127,7 @@ func (r *Relay) handle(c echo.Context) error {
 	defer cancel()
 	defer context.AfterFunc(allowed.check, cancel)()
 	// Ending ctx does not wake a blocked write. The deadline stays set so that it also bounds the flush of a broken connection; net/http clears it after a whole answer.
-	_ = http.NewResponseController(c.Response()).SetWriteDeadline(time.Now().Add(stepTime))
+	_ = http.NewResponseController(c.Response()).SetWriteDeadline(time.Now().Add(stepTime + relayWriteGrace))
 	message := &relayedMessage{response: c.Response()}
 	if err := allowed.passOn(ctx, answerHash, message); err != nil {
 		allowed.stage = broken
