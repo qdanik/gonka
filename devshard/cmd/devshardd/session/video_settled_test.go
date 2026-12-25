@@ -44,10 +44,25 @@ func (e *countedEngine) Execute(ctx context.Context, request devshardpkg.Execute
 	return e.InferenceEngine.Execute(ctx, request)
 }
 
-// newLeftVideoHost is a restarted host with one unfinished video of openedEscrow on its disk. Its ML node has the video unless isLost; asked counts the node's requests.
+// peerlessBridge knows no peer's URL, so a session makes no peer client: one would dial the network and retry for as long as it is not closed.
+type peerlessBridge struct{ bridge.MainnetBridge }
+
+func (peerlessBridge) GetHostInfo(address string) (*bridge.HostInfo, error) {
+	return &bridge.HostInfo{Address: address}, nil
+}
+
+// newLeftVideoHost is a restarted host with one unfinished video of openedEscrow on its disk. Its ML node has the video unless isLost; asked counts the node's requests. Call it inside a synctest bubble: the host's goroutines and SQLite pool must not cross it.
 func newLeftVideoHost(t *testing.T, isLost bool) (opened *openedHost, asked *atomic.Int32) {
 	t.Helper()
-	opened, asked = newOpenedHost(t, openedExecutor, 1, false, nil), &atomic.Int32{}
+	opened, asked = &openedHost{}, &atomic.Int32{}
+	opened.manager, _, opened.user, opened.members = setupBindTestGroupSignedBy(t, openedEscrow, openedExecutor)
+	opened.manager.bridge = peerlessBridge{opened.manager.bridge}
+	opened.applyDiffs(t, 1, []byte(`{}`))
+	// No peer lookup of that session may still run when a test changes the manager, or when cleanup closes the store.
+	synctest.Wait()
+	t.Cleanup(synctest.Wait)
+	// A failed assertion must not leave a session's workers in the bubble: that panic ends the whole package's run.
+	t.Cleanup(opened.manager.CloseHosts)
 	directory := t.TempDir()
 	opened.videos = directory
 	job, err := json.Marshal(map[string]any{"endpoint": "http://ml-node", "video_id": "c0de", "prompt": []byte(leftPrompt), "state": video.State{Status: video.StatusInProgress}})
@@ -95,15 +110,15 @@ func (o *openedHost) videoStatus(t *testing.T) video.Status {
 func TestARestartedHostFinishesASettledEscrowsVideo(t *testing.T) {
 	for name, want := range map[string]video.Status{"the node has it": video.StatusCompleted, "the node lost it": video.StatusFailed} {
 		t.Run(name, func(t *testing.T) {
-			opened, _ := newLeftVideoHost(t, want == video.StatusFailed)
-			require.NoError(t, opened.manager.store.MarkSettled(openedEscrow))
-
 			synctest.Test(t, func(t *testing.T) {
+				opened, _ := newLeftVideoHost(t, want == video.StatusFailed)
+				require.NoError(t, opened.manager.store.MarkSettled(openedEscrow))
+
 				require.NoError(t, opened.manager.RecoverSessionsContext(context.Background()))
 				synctest.Wait()
-			})
 
-			require.Equal(t, want, opened.videoStatus(t))
+				require.Equal(t, want, opened.videoStatus(t))
+			})
 		})
 	}
 }
@@ -113,11 +128,11 @@ func TestARestartedHostFinishesASettledEscrowsVideo(t *testing.T) {
 //  2. Assert the session runs it once and nothing else asks the ML node.
 //  3. Settle the escrow, look for settled videos, and assert it is still not run again.
 func TestAnActiveEscrowsVideoRunsOnce(t *testing.T) {
-	opened, asked := newLeftVideoHost(t, false)
-	engine := &countedEngine{InferenceEngine: opened.manager.engine}
-	opened.manager.engine = engine
-
 	synctest.Test(t, func(t *testing.T) {
+		opened, asked := newLeftVideoHost(t, false)
+		engine := &countedEngine{InferenceEngine: opened.manager.engine}
+		opened.manager.engine = engine
+
 		require.NoError(t, opened.manager.RecoverSessionsContext(context.Background()))
 		synctest.Wait()
 		require.EqualValues(t, 1, engine.runs.Load())
@@ -135,16 +150,16 @@ func TestAnActiveEscrowsVideoRunsOnce(t *testing.T) {
 //  1. Restart a host with an unfinished video of an active escrow, and stop the recovery before it loads the escrow.
 //  2. Assert the ML node is not asked: the video waits for the escrow's session.
 func TestAnActiveEscrowsVideoWaitsForItsSession(t *testing.T) {
-	opened, asked := newLeftVideoHost(t, false)
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-
 	synctest.Test(t, func(t *testing.T) {
+		opened, asked := newLeftVideoHost(t, false)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
 		require.NoError(t, opened.manager.RecoverSessionsContext(ctx))
 		synctest.Wait()
-	})
 
-	require.Zero(t, asked.Load())
+		require.Zero(t, asked.Load())
+	})
 }
 
 // Test flow:
@@ -152,10 +167,10 @@ func TestAnActiveEscrowsVideoWaitsForItsSession(t *testing.T) {
 //  2. Recover the sessions and assert the video is completed, though no session takes it.
 //  3. See the settlement after the scan, look again, and assert the video is completed and the ML node is not asked again.
 func TestAVideoOfAFinalizedEscrowIsFinished(t *testing.T) {
-	opened, asked := newLeftVideoHost(t, false)
-	finalizeEscrow(t, opened)
-
 	synctest.Test(t, func(t *testing.T) {
+		opened, asked := newLeftVideoHost(t, false)
+		finalizeEscrow(t, opened)
+
 		require.NoError(t, opened.manager.RecoverSessionsContext(context.Background()))
 		synctest.Wait()
 		require.Equal(t, video.StatusCompleted, opened.videoStatus(t))
@@ -190,28 +205,30 @@ func finalizeEscrow(t *testing.T, opened *openedHost) {
 //  1. Ask the host of an active escrow to resume a video of an inference it has no record of, and assert it keeps the video for itself: a later diff can bring the record.
 //  2. Finalize the escrow, ask again, and assert it leaves the video to the caller.
 func TestOnlyAFinalizedEscrowLeavesAVideoWithoutARecordToTheCaller(t *testing.T) {
-	opened, _ := newLeftVideoHost(t, false)
-	session, _, err := opened.manager.recoverStoredSession(openedEscrow)
-	require.NoError(t, err)
-	require.True(t, session.Host().ResumeVideo(t.Context(), openedInference+1, []byte(leftPrompt)))
+	synctest.Test(t, func(t *testing.T) {
+		opened, _ := newLeftVideoHost(t, false)
+		session, _, err := opened.manager.recoverStoredSession(openedEscrow)
+		require.NoError(t, err)
+		require.True(t, session.Host().ResumeVideo(t.Context(), openedInference+1, []byte(leftPrompt)))
 
-	finalizeEscrow(t, opened)
-	session, _, err = opened.manager.recoverStoredSession(openedEscrow)
-	require.NoError(t, err)
+		finalizeEscrow(t, opened)
+		session, _, err = opened.manager.recoverStoredSession(openedEscrow)
+		require.NoError(t, err)
 
-	require.False(t, session.Host().ResumeVideo(t.Context(), openedInference+1, []byte(leftPrompt)))
+		require.False(t, session.Host().ResumeVideo(t.Context(), openedInference+1, []byte(leftPrompt)))
+	})
 }
 
 // Test flow:
 //  1. Restart a host of a finalized escrow whose ML node does not answer yet.
 //  2. Load the escrow's session twice, as a release and a reload do, and assert the node is asked by one run only.
 func TestAReloadedSessionDoesNotRunAVideoAgain(t *testing.T) {
-	opened, asked := newLeftVideoHost(t, false)
-	finalizeEscrow(t, opened)
-	session, _, err := opened.manager.recoverStoredSession(openedEscrow)
-	require.NoError(t, err)
-
 	synctest.Test(t, func(t *testing.T) {
+		opened, asked := newLeftVideoHost(t, false)
+		finalizeEscrow(t, opened)
+		session, _, err := opened.manager.recoverStoredSession(openedEscrow)
+		require.NoError(t, err)
+
 		answer := make(chan struct{})
 		library, err := video.NewLibrary(opened.videos)
 		require.NoError(t, err)
@@ -226,9 +243,11 @@ func TestAReloadedSessionDoesNotRunAVideoAgain(t *testing.T) {
 		opened.manager.resumeVideos(session.Host())
 		synctest.Wait()
 
-		require.EqualValues(t, 1, asked.Load())
+		// Release the node before asserting, so a failure leaves no request blocked in the bubble.
+		runs := asked.Load()
 		close(answer)
 		synctest.Wait()
+		require.EqualValues(t, 1, runs)
 	})
 }
 
@@ -242,13 +261,13 @@ func (settledBridge) GetEscrow(escrowID string) (*bridge.EscrowInfo, error) {
 //  1. Restart a host with an unfinished video of an escrow that was settled while the host was down.
 //  2. Recover the sessions, which learns of the settlement from the chain, and assert the video is completed.
 func TestAVideoOfAnEscrowSettledWhileTheHostWasDownIsFinished(t *testing.T) {
-	opened, _ := newLeftVideoHost(t, false)
-	opened.manager.bridge = settledBridge{opened.manager.bridge}
-
 	synctest.Test(t, func(t *testing.T) {
+		opened, _ := newLeftVideoHost(t, false)
+		opened.manager.bridge = settledBridge{opened.manager.bridge}
+
 		require.NoError(t, opened.manager.RecoverSessionsContext(context.Background()))
 		synctest.Wait()
-	})
 
-	require.Equal(t, video.StatusCompleted, opened.videoStatus(t))
+		require.Equal(t, video.StatusCompleted, opened.videoStatus(t))
+	})
 }
