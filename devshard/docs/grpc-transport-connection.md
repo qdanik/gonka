@@ -287,17 +287,9 @@ and version, and any child of that host and version checks its HMAC with the
 same derived key. No table, barrier, or membership feed is involved, and
 `GONKA_HA` does not change admission.
 
-Shutdown or EOF on `Watch` reopens the stream with the same token; expiry and
-other `Unauthenticated` clear it and `Attach` again. Refresh does not wait for
-`Watch` to be up. A refresh on `_` that the host answers `session expired`
-or `handshake required` also clears the token and Attaches on a door. A renewal on `_` spends a per-peer bucket (burst 4, 4/min)
-before ECDSA instead of the anonymous floor.
+Shutdown or EOF on `Watch` reopens the stream with the same token; expiry and other `Unauthenticated` clear it and `Attach` again. A `Watch` the host refuses at its cap (`too many concurrent watches`) keeps the token too and is retried on the same backoff, no sooner than `Retry-After`. Refresh does not wait for `Watch` to be up. A refresh on `_` that the host answers `session expired` or `handshake required` also clears the token and Attaches on a door. A renewal on `_` spends a per-peer bucket (burst 4, 4/min) before ECDSA instead of the anonymous floor.
 
-A child allows eight concurrent Watches per peer address. That is two replicas,
-two generations during a rolling deploy, and two streams per process while a
-reopen is still unwinding. Replicas of one participant share a signer, so they
-count as one peer, and a second token from that signer shares the cap. A
-reconnect holds the live Watch and the replacement at once.
+A child allows eight concurrent Watches per peer address. That is two replicas, two generations during a rolling deploy, and two streams per process while a reopen is still unwinding. Replicas of one participant share a signer, so they count as one peer, and a second token from that signer shares the cap. A reconnect holds the live Watch and the replacement at once. After a host's URL changes, a process holds one Watch per URL still in use, and they share the cap of eight.
 
 Token layout, key derivation, and lifetime:
 [Peer RPC sessions under HA](./high-availability-architecture.md#peer-rpc-sessions-under-ha).

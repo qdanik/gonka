@@ -2314,8 +2314,7 @@ func (m *HostManager) wireHostToHost(srv *transport.Server, escrowID string, gro
 	srv.StartPeerLookups(slots...)
 }
 
-// peerResolver builds the host-signed client for one slot from escrow_cache
-// or the chain URL. A participant with no URL is transport.ErrPeerURLMissing.
+// peerResolver builds the host-signed client for one slot from the current chain URL, or from the URL in escrow_cache when the chain query fails or returns none. A participant with neither is transport.ErrPeerURLMissing.
 // Failures are logged here because the lookup runs off the bind path.
 func (m *HostManager) peerResolver(escrowID string, group []types.SlotAssignment) transport.PeerResolver {
 	routePrefix := devshardpkg.DefaultRoutePrefix()
@@ -2330,17 +2329,18 @@ func (m *HostManager) peerResolver(escrowID string, group []types.SlotAssignment
 		addrs[int(slot.SlotID)] = slot.ValidatorAddress
 	}
 	resolve := func(slotID int, addr string) (transport.HostPeerClient, error) {
-		url := m.cachedSlotURL(escrowID, addr)
+		url := ""
+		info, err := m.bridge.GetHostInfo(addr)
+		if err == nil && info != nil {
+			url = strings.TrimSpace(info.URL)
+		}
 		if url == "" {
-			info, err := m.bridge.GetHostInfo(addr)
+			url = m.cachedSlotURL(escrowID, addr)
+		}
+		if url == "" {
 			if err != nil {
 				return nil, fmt.Errorf("get host info for slot %d %s: %w", slotID, addr, err)
 			}
-			if info != nil {
-				url = strings.TrimSpace(info.URL)
-			}
-		}
-		if url == "" {
 			return nil, fmt.Errorf("slot %d %s: %w", slotID, addr, transport.ErrPeerURLMissing)
 		}
 		hostHTTP := transport.NewHTTPClient(url, escrowID, m.signer, cfg)
