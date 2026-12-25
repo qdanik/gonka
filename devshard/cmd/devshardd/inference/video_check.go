@@ -48,10 +48,11 @@ func (v *Validator) validateVideo(ctx context.Context, req devshardpkg.ValidateR
 		return nil, fmt.Errorf("find the random value of a video's check: %w", err)
 	}
 	// Before the check: a chain query of our own that fails must not count against the executor.
-	ask, err := v.askExecutor(req)
+	ask, release, err := v.askExecutor(req)
 	if err != nil {
 		return nil, fmt.Errorf("reach the executor of a video: %w", err)
 	}
+	defer release()
 	verdict, err := v.videoChecks.Checker.Check(ctx, video.CheckTask{
 		Model: req.Model, Prompt: promptPayload, Response: responsePayload,
 		Randomness: randomness, Ask: ask,
@@ -91,15 +92,20 @@ func (v *Validator) judgeUnopenedVideo(ctx context.Context, req devshardpkg.Vali
 	return nil, fmt.Errorf("%w: %w", devshardpkg.ErrValidationNotComparable, err)
 }
 
-// askExecutor reaches the executor at its address on the chain, over the signed connection its payloads come through.
-func (v *Validator) askExecutor(req devshardpkg.ValidateRequest) (video.ExecutorStep, error) {
+// askExecutor reaches the executor at its address on the chain, over the signed connection its payloads come through. The caller calls release once the check is over.
+func (v *Validator) askExecutor(req devshardpkg.ValidateRequest) (step video.ExecutorStep, release func(), err error) {
 	executor, err := v.bridge.GetHostInfo(req.ExecutorAddress)
 	if err != nil {
-		return nil, fmt.Errorf("get executor info: %w", err)
+		return nil, nil, fmt.Errorf("get executor info: %w", err)
 	}
-	rpc := v.payloadRPC(executor.URL, req.ExecutorAddress, req.EscrowID)
+	rpc, cached := v.payloadRPC(executor.URL, req.ExecutorAddress, req.EscrowID, resolveValidationEpoch(v.phase, req.EpochID))
 	if rpc == nil {
-		return nil, fmt.Errorf("%w: no connection to the executor", devshardpkg.ErrValidationNotComparable)
+		return nil, nil, fmt.Errorf("%w: no connection to the executor", devshardpkg.ErrValidationNotComparable)
+	}
+	release = func() {
+		if !cached {
+			v.closeUncached(rpc)
+		}
 	}
 	return func(ctx context.Context, randomness, answerHash []byte, write func(piece []byte) error) error {
 		err := rpc.OpenVideo(ctx, &rpcpb.OpenVideoRequest{InferenceId: req.InferenceID, Randomness: randomness, AnswerHash: answerHash}, write)
@@ -107,7 +113,7 @@ func (v *Validator) askExecutor(req devshardpkg.ValidateRequest) (video.Executor
 			return fmt.Errorf("%w: %w", video.ErrTryAgain, err)
 		}
 		return err
-	}, nil
+	}, release, nil
 }
 
 func isExecutorNotReady(err error) bool {
