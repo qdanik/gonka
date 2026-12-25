@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/labstack/echo/v4"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/net/http2"
 )
 
 const (
@@ -195,7 +197,7 @@ func (r *stalledReader) Write([]byte) (int, error) {
 
 // Test flow:
 //  1. Open a step for an ML node that keeps the connection but stops reading after the head, on a fake clock.
-//  2. Assert the write ends with the step, the connection breaks, and the passage is broken, can be closed and does not blame the executor.
+//  2. Assert the write ends shortly after the step, the connection breaks, and the passage is broken, can be closed and does not blame the executor.
 func TestAStalledReaderDoesNotHoldTheRelay(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		started, relay := time.Now(), NewRelay(relayBase)
@@ -211,7 +213,7 @@ func TestAStalledReaderDoesNotHoldTheRelay(t *testing.T) {
 		})
 
 		require.Equal(t, http.StatusOK, reader.Code)
-		require.Equal(t, stepTime, time.Since(started))
+		require.Equal(t, stepTime+relayWriteGrace, time.Since(started))
 		reached, unopened := opening.close()
 		require.Equal(t, broken, reached)
 		require.NoError(t, unopened)
@@ -222,6 +224,45 @@ func TestAStalledReaderDoesNotHoldTheRelay(t *testing.T) {
 type goneReader struct{ *httptest.ResponseRecorder }
 
 func (goneReader) Write([]byte) (int, error) { return 0, errors.New("connection reset") }
+
+// Test flow:
+//  1. On a fake clock, serve the relay over HTTP/2 on an in-memory connection, to an ML node that waits, and let the executor's host stay silent until the step ends and the server has done all that was due by then.
+//  2. Assert the connection breaks when the step ends and the silence is held against the executor.
+func TestSilenceIsHeldAgainstTheExecutorOverHTTP2(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		relay := NewRelay(relayBase)
+		opening := &passage{check: t.Context(), videoID: checkedID, randomness: checkedValue, ask: func(ctx context.Context, _, _ []byte, _ func([]byte) error) error {
+			<-ctx.Done()
+			synctest.Wait()
+			return ctx.Err()
+		}}
+		base, _, err := relay.admit(opening)
+		require.NoError(t, err)
+		web := echo.New()
+		relay.Register(web.Group("/devshard/v1"))
+		handled := make(chan struct{})
+		serverEnd, nodeEnd := net.Pipe()
+		go (&http2.Server{}).ServeConn(serverEnd, &http2.ServeConnOpts{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			defer close(handled)
+			web.ServeHTTP(w, r)
+		})})
+		node, err := (&http2.Transport{}).NewClientConn(nodeEnd)
+		require.NoError(t, err)
+		defer func() { _ = node.Close() }()
+
+		started := time.Now()
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, stepAddress(base, checkedID, "open"), strings.NewReader(openBody))
+		require.NoError(t, err)
+		_, err = node.RoundTrip(request)
+
+		require.Error(t, err)
+		require.Equal(t, stepTime, time.Since(started))
+		<-handled
+		reached, unopened := opening.close()
+		require.Equal(t, broken, reached)
+		require.ErrorIs(t, unopened, context.DeadlineExceeded)
+	})
+}
 
 // Test flow:
 //  1. On a fake clock, let the executor's host send nothing or a part of its message and then hang, and let the ML node hang up while it waits or while it reads.
