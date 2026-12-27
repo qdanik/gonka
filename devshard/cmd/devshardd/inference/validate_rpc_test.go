@@ -405,7 +405,7 @@ func payloadRPCClient(v *Validator, url, addr, escrow string, epoch uint64) *tra
 }
 
 func TestValidator_PayloadRPCRequiresPayloadEndpoint(t *testing.T) {
-	v := NewValidator(nil, nil, nil, nil, "v1", nil, nil, nil, false)
+	v := NewValidator(nil, nil, nil, nil, "v1", nil, nil, nil, false, EndValidationOff)
 	require.Nil(t, payloadRPCClient(v, "http://example", "addr", "escrow-1", 1))
 
 	signer := testutil.MustGenerateKey(t)
@@ -417,7 +417,7 @@ func TestValidator_PayloadRPCRequiresPayloadEndpoint(t *testing.T) {
 }
 
 func TestValidator_PayloadRPCClosesClientsTwoEpochsBack(t *testing.T) {
-	v := NewValidator(nil, nil, nil, nil, "v1", nil, nil, nil, false)
+	v := NewValidator(nil, nil, nil, nil, "v1", nil, nil, nil, false, EndValidationOff)
 	v.SetPayloadRPC(testutil.MustGenerateKey(t), transport.ParseRPCEndpoints(transport.EndpointPayload))
 	t.Cleanup(v.ClosePayloadClients)
 
@@ -434,7 +434,7 @@ func TestValidator_PayloadRPCClosesClientsTwoEpochsBack(t *testing.T) {
 }
 
 func TestValidator_PayloadRPCDoesNotCachePrunedEscrowAfterSweep(t *testing.T) {
-	v := NewValidator(nil, nil, nil, nil, "v1", nil, nil, nil, false)
+	v := NewValidator(nil, nil, nil, nil, "v1", nil, nil, nil, false, EndValidationOff)
 	v.SetPayloadRPC(testutil.MustGenerateKey(t), transport.ParseRPCEndpoints(transport.EndpointPayload))
 	t.Cleanup(v.ClosePayloadClients)
 
@@ -470,7 +470,7 @@ func (failingSignRecorder) SignBytes([]byte) (string, error) {
 }
 
 func TestValidator_FetchPayloadsForClosesUncachedClient(t *testing.T) {
-	v := NewValidator(hostInfoBridge{url: "http://127.0.0.1:1"}, failingSignRecorder{}, nil, nil, "v1", nil, nil, nil, false)
+	v := NewValidator(hostInfoBridge{url: "http://127.0.0.1:1"}, failingSignRecorder{}, nil, nil, "v1", nil, nil, nil, false, EndValidationOff)
 	v.SetPayloadRPC(testutil.MustGenerateKey(t), transport.ParseRPCEndpoints(transport.EndpointPayload))
 	t.Cleanup(v.ClosePayloadClients)
 	var closed []*transport.RPCClient

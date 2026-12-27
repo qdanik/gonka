@@ -4,12 +4,14 @@ import (
 	"encoding/base64"
 	"flag"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
+	"devshard/cmd/devshardd/inference"
 	"devshard/cmd/devshardd/session"
 	"devshard/internal/boolvalue"
 	"devshard/signing"
@@ -46,6 +48,7 @@ type runtimeConfig struct {
 	ValidationRetryInterval time.Duration
 	ValidationLeaseTTL      time.Duration
 	VoteFalseOnFetchFailure bool
+	EndValidation           inference.EndValidationMode
 	ShutdownGrace           time.Duration
 	Node                    ChainNodeConfig
 }
@@ -147,6 +150,12 @@ func loadRuntimeConfig(args []string, protocolVersion, linkBinaryVersion string)
 		return runtimeConfig{}, fmt.Errorf("DEVSHARD_SHUTDOWN_GRACE: %w", err)
 	}
 
+	endValidation, err := inference.ParseEndValidationMode(strings.TrimSpace(os.Getenv("DEVSHARD_END_VALIDATION")))
+	if err != nil {
+		// Every version behind one versiond reads the same variable, so a mode another version knows must not stop this one.
+		slog.Warn("devshardd: unknown DEVSHARD_END_VALIDATION", "using", endValidation, "error", err)
+	}
+
 	return runtimeConfig{
 		Port:                        *port,
 		AdminAddr:                   strings.TrimSpace(os.Getenv("DEVSHARD_ADMIN_ADDR")),
@@ -163,6 +172,7 @@ func loadRuntimeConfig(args []string, protocolVersion, linkBinaryVersion string)
 		ValidationLeaseTTL:          leaseTTL,
 		VoteFalseOnFetchFailure:     envBoolOr("DEVSHARD_VALIDATION_VOTE_FALSE_ON_FETCH_FAILURE", true),
 		ShutdownGrace:               shutdownGrace,
+		EndValidation:               endValidation,
 		Node:                        loadNodeConfigFromEnv(),
 	}, nil
 }

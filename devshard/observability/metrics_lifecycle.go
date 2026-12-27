@@ -25,6 +25,7 @@ var (
 	validationTotal          *prometheus.CounterVec
 	validationOrphanTotal    *prometheus.CounterVec
 	validationFaultTotal     *prometheus.CounterVec
+	validationEndTotal       *prometheus.CounterVec
 	validationQueueDrops     prometheus.Counter
 	payloadRequestTotal      *prometheus.CounterVec
 	payloadFetchTTFB         prometheus.Histogram
@@ -140,6 +141,10 @@ func initRegistry() {
 		Name: "devshard_validation_executor_fault_total",
 		Help: "Validations that voted false because the executor did not serve usable payloads.",
 	}, []string{"reason"})
+	validationEndTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "devshard_validation_end_total",
+		Help: "Endings of passing answers, as judged by the log-only end of answer check.",
+	}, []string{"model", "verdict", "cause"})
 	validationQueueDrops = prometheus.NewCounter(prometheus.CounterOpts{
 		Name: "devshard_validation_queue_drops_total",
 		Help: "Validation jobs dropped because the queue was full.",
@@ -340,6 +345,7 @@ func initRegistry() {
 		validationTotal,
 		validationOrphanTotal,
 		validationFaultTotal,
+		validationEndTotal,
 		validationQueueDrops,
 		payloadRequestTotal,
 		payloadFetchTTFB,
@@ -506,6 +512,11 @@ func IncValidationOrphan(reason Reason) {
 func IncValidationExecutorFault(reason Reason) {
 	ensureMetrics()
 	validationFaultTotal.WithLabelValues(string(reason)).Inc()
+}
+
+func IncValidationEnd(model, verdict, cause string) {
+	ensureMetrics()
+	validationEndTotal.WithLabelValues(model, verdict, cause).Inc()
 }
 
 func IncValidationQueueDrop() {
