@@ -17,8 +17,8 @@ type ErrorDetails struct {
 // IsTerminalErrorResponse reports whether a stored response payload is not a
 // usable completion — an error envelope and/or malformed `data:` JSON.
 //
-// This is the consensus rule for MsgErrorMiss. Every host must compile against
-// this one implementation. There is no independent backstop: verifiers run the
+// This and IsUnfinishedStream are the consensus rule for MsgErrorMiss. Every host must compile against
+// these implementations. There is no independent backstop: verifiers run the
 // same predicate over the same hash-pinned bytes as the gateway, so a
 // misclassification is agreed, not caught.
 //
