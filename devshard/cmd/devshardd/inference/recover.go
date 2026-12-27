@@ -87,6 +87,9 @@ func storedExecutionResult(
 // way verifyFetchedPayloadHashes checks them: the response hash over the bytes,
 // the served hash over their gateway view, usage from the stored response.
 func resultFromStoredResponse(response []byte) (*devshardpkg.ExecuteResult, error) {
+	if completionapi.IsUnfinishedStream(response) {
+		return nil, observability.Classify(observability.ReasonProcessResponseErr, observability.WhereRuntimeExecute, errUnfinishedResponse)
+	}
 	parsed, err := completionapi.NewCompletionResponseFromLinesFromResponsePayload(response)
 	if err != nil {
 		return nil, observability.Classify(observability.ReasonProcessResponseErr, observability.WhereRuntimeExecute, fmt.Errorf("parse stored response: %w", err))

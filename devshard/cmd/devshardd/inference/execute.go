@@ -94,6 +94,9 @@ func executeInference(
 	}, nil
 }
 
+// errUnfinishedResponse keeps a Finish from being signed over a stream that never ended.
+var errUnfinishedResponse = errors.New("response stream ended without an end marker")
+
 func processExecutionHTTPResponse(
 	req devshardpkg.ExecuteRequest,
 	resp *http.Response,
@@ -110,6 +113,10 @@ func processExecutionHTTPResponse(
 		if err := completionapi.ProcessHTTPResponse(resp, processor); err != nil {
 			return nil, fmt.Errorf("process response: %w", err)
 		}
+	}
+
+	if processor.EndedUnfinished() {
+		return nil, errUnfinishedResponse
 	}
 
 	bodyBytes, err := processor.GetResponseBytes()
