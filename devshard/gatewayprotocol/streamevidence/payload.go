@@ -16,3 +16,8 @@ func ProvesErrorMiss(payload []byte) bool {
 	_, isError := completionapi.IsTerminalErrorResponse(payload)
 	return isError
 }
+
+// ProvesUnfinishedMiss reports whether payload is a stream that never ended, which a verifier also takes as a miss.
+func ProvesUnfinishedMiss(payload []byte) bool {
+	return completionapi.IsUnfinishedStream(payload)
+}

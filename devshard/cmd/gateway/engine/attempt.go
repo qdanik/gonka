@@ -10,6 +10,7 @@ import (
 
 	"devshard/cmd/gateway/filters"
 	"devshard/cmd/gateway/scheduler"
+	"devshard/gatewayprotocol/timeoutclaim"
 	"devshard/host"
 )
 
@@ -224,6 +225,10 @@ func runAttempt(ctx context.Context, spec AttemptSpec) {
 }
 
 func holdFinishForClaim(response Response, outcome *AttemptOutcome) {
+	if proof := outcome.MissProof; proof != nil && proof.Unfinished &&
+		(response == nil || !timeoutclaim.Commits(response.FinishTx(), proof.ResponsePayload)) {
+		outcome.MissProof = nil
+	}
 	if response == nil {
 		return
 	}

@@ -767,7 +767,7 @@ func (c *HTTPClient) parseSSEResponse(ctx context.Context, inferenceID uint64, r
 					return &result, ErrSSEStreamTruncated
 				}
 				// Receipt (or [DONE]) still completes the read. A content-bearing
-				// body that never emitted [DONE] is logged and is not an extra miss.
+				// body that never emitted [DONE] is logged here; the race judges whether it is claimed as a miss.
 				if forwardedInference && !sawDone {
 					logging.Error("sse_content_without_done",
 						"subsystem", "transport",

@@ -19,6 +19,7 @@ type MissProof struct {
 	ResponsePayload []byte
 	Complete        bool
 	Truncated       bool
+	Unfinished      bool
 
 	finishTx        []byte
 	releaseFinish   func()
@@ -49,7 +50,7 @@ func (p *MissProof) completeness() MissProofCompleteness {
 		return MissProofNone
 	case p.Truncated:
 		return MissProofTruncated
-	case p.Complete:
+	case p.Complete || p.Unfinished:
 		return MissProofWhole
 	}
 	return MissProofPartial
@@ -57,6 +58,7 @@ func (p *MissProof) completeness() MissProofCompleteness {
 
 type missProver interface {
 	missProof() (MissProof, bool)
+	unfinishedProof() (MissProof, bool)
 	releaseMissProof()
 }
 
@@ -116,4 +118,15 @@ func (r *errorStreamRetainer) proof() (MissProof, bool) {
 		return MissProof{}, false
 	}
 	return MissProof{ResponsePayload: payload, Complete: r.complete, Truncated: r.truncated}, true
+}
+
+func (r *errorStreamRetainer) unfinishedProof() (MissProof, bool) {
+	if r == nil || len(r.lines) == 0 || r.complete || r.truncated {
+		return MissProof{}, false
+	}
+	payload, err := streamevidence.Payload(r.lines)
+	if err != nil || !streamevidence.ProvesUnfinishedMiss(payload) {
+		return MissProof{}, false
+	}
+	return MissProof{ResponsePayload: payload, Unfinished: true}, true
 }

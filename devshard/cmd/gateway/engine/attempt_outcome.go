@@ -196,11 +196,16 @@ func (s *attemptState) missProof(spec AttemptSpec) *MissProof {
 	if !holds {
 		return nil
 	}
-	if s.terminal != TerminalErrorStream {
+	var proof MissProof
+	var held bool
+	switch s.terminal {
+	case TerminalErrorStream:
+		proof, held = prover.missProof()
+	case TerminalWon, TerminalLost, TerminalEmptyStream, TerminalBurnEmpty:
+		proof, held = prover.unfinishedProof()
+	default:
 		prover.releaseMissProof()
-		return nil
 	}
-	proof, held := prover.missProof()
 	if !held {
 		return nil
 	}

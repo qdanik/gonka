@@ -96,7 +96,7 @@ func timeoutVoteKind(vote, fallback TimeoutKind) TimeoutKind {
 }
 
 func (o RaceOutcome) nonceSettled(a AttemptOutcome) bool {
-	return a.FinishApplied && !a.emptyStream() && !a.errorStream()
+	return a.FinishApplied && !a.emptyStream() && !a.errorStream() && !a.claimsMiss()
 }
 
 // timeoutSkipReason names every skip; a diverged escrow state is deliberately not one. See race.md, "Timeout votes".

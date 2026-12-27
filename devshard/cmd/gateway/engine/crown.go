@@ -128,6 +128,14 @@ func (g contentGate) missProof() (MissProof, bool) {
 	return prover.missProof()
 }
 
+func (g contentGate) unfinishedProof() (MissProof, bool) {
+	prover, holds := g.asMissProver()
+	if !holds {
+		return MissProof{}, false
+	}
+	return prover.unfinishedProof()
+}
+
 func (g contentGate) releaseMissProof() {
 	if prover, holds := g.asMissProver(); holds {
 		prover.releaseMissProof()

@@ -23,6 +23,8 @@ func (c provingClassifier) missProof() (MissProof, bool) {
 	return MissProof{ResponsePayload: []byte(`{"events":["data: err"]}`), Complete: true}, true
 }
 
+func (c provingClassifier) unfinishedProof() (MissProof, bool) { return MissProof{}, false }
+
 func (c provingClassifier) releaseMissProof() {}
 
 func runHeldFinishAttempt(t *testing.T, facts chunkFacts) (AttemptOutcome, *atomic.Int32) {

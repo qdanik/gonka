@@ -43,6 +43,8 @@ func (c *sseClassifier) Release() {
 
 func (c *sseClassifier) missProof() (MissProof, bool) { return c.retained.proof() }
 
+func (c *sseClassifier) unfinishedProof() (MissProof, bool) { return c.retained.unfinishedProof() }
+
 func (c *sseClassifier) releaseMissProof() { c.retained.release() }
 
 // facts keeps a capability refusal out of Error, while its message still reaches the perf recorder. See race.md, "An SSE error event counts as a chunk but never crowns".

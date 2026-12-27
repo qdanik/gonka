@@ -57,6 +57,7 @@ func (c *raceCoordinator) apply(event AttemptEvent) {
 }
 
 func (c *raceCoordinator) complete(attempt *liveAttempt, event AttemptEvent) {
+	c.spareCutByPoC(attempt, event.Outcome)
 	attempt.finishWith(event, readNonceFinish(c.target, attempt.nonce))
 	c.retire(attempt)
 
@@ -376,11 +377,22 @@ func pocBypassActive(snapshot chain.PhaseSnapshot, modes config.Modes) bool {
 	return modes.PoCMode == config.PoCModeRelaxed && snapshot.RequestsBlocked
 }
 
+func (c *raceCoordinator) spareCutByPoC(attempt *liveAttempt, outcome *AttemptOutcome) {
+	if outcome == nil || outcome.MissProof == nil || !outcome.MissProof.Unfinished {
+		return
+	}
+	if attempt.inInference && chainGeneratingPoC(c.deps.Snapshots.Snapshot()) {
+		outcome.MissProof.releaseHeldFinish()
+		outcome.MissProof = nil
+	}
+}
+
 // The narrower phase that takes a host away mid-attempt; only the bypass has an attempt running in it.
 func pocGenerating(snapshot chain.PhaseSnapshot, modes config.Modes) bool {
-	if modes.PoCMode != config.PoCModeRelaxed {
-		return false
-	}
+	return modes.PoCMode == config.PoCModeRelaxed && chainGeneratingPoC(snapshot)
+}
+
+func chainGeneratingPoC(snapshot chain.PhaseSnapshot) bool {
 	return snapshot.EpochPhase == chain.EpochPhasePoCGenerate ||
 		snapshot.ConfirmationPoCPhase == chain.ConfirmationPoCGeneration
 }

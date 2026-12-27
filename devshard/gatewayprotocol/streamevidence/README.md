@@ -6,11 +6,12 @@
 - `IsDoneLine`: whether a data line is the `[DONE]` terminator, after `data:` and one optional space, with no further trim. A retained stream that holds it is complete.
 - `Payload`: the response payload of an error-miss claim, the JSON of `completionapi.SerializedStreamedResponse` with the evidence lines as its events. A verifier hashes these bytes and compares them with the response hash or the served hash of the Finish transaction, so the lines kept and their serialization must not change.
 - `ProvesErrorMiss`: whether a payload proves the error a miss claim asserts. It is the check a verifier runs on the claim's response payload (`completionapi.IsTerminalErrorResponse` in `host.VerifyErrorMiss`), which an empty payload never passes. A claim whose payload fails it is rejected by every honest verifier, after a verification round that cannot succeed and in place of the timeout vote or skip the nonce would otherwise get, so the gateway attempts a claim only when it passes. It judges the payload alone: whether `sha256` of the payload matches the Finish is left to the verifier, whose reject the gateway labels by how complete the retained stream was.
+- `ProvesUnfinishedMiss`: whether a payload is a stream that never ended (`completionapi.IsUnfinishedStream`), the second body a verifier accepts for a miss claim. The gateway asks it only of a stream it holds whole, and claims only when the Finish commits those bytes.
 - The envelope keys, in `vocabulary.go`.
 
 ## How the gateway uses it
 
-`devshard/cmd/gateway` uses it in its error-stream retainer (`engine/miss_proof.go`): `DataLines` on each read, `IsDoneLine` for completeness, `Payload` for the proof, which exists only when `ProvesErrorMiss` passes.
+`devshard/cmd/gateway` uses it in its error-stream retainer (`engine/miss_proof.go`): `DataLines` on each read, `IsDoneLine` for completeness, `Payload` for the proof, which exists only when `ProvesErrorMiss` passes for an error stream or `ProvesUnfinishedMiss` for one that never ended.
 
 ## What it does not own
 
