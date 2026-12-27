@@ -124,9 +124,8 @@ var ErrValidationLeaseAbandoned = errors.New("validation lease abandoned")
 // else owns the work. Callers that release the lease should also back off.
 var ErrValidationLeaseTTLExceeded = errors.New("elapsed since acquire exceeds lease TTL")
 
-// ErrValidationDeferred leaves the obligation retryable when local credits are
-// exhausted. It must never mark a lease skipped.
-var ErrValidationDeferred = errors.New("validation deferred: no credit")
+// ErrValidationDeferred leaves the obligation retryable: local credits are exhausted, or the ML node aborted the replay. It must never mark a lease skipped.
+var ErrValidationDeferred = errors.New("validation deferred")
 
 // ErrValidationSkipped signals that a validation attempt was deliberately
 // abandoned without producing a MsgValidation or MsgValidationVote.

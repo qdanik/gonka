@@ -52,7 +52,7 @@ func TestACallerThatStopsReadingStillFinishesTheInference(t *testing.T) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		for _, chunk := range []string{
 			`data: {"id":"x","object":"chat.completion.chunk","created":1,"model":"m",` +
-				`"choices":[{"index":0,"delta":{"content":"Hi"},"finish_reason":null}]}`,
+				`"choices":[{"index":0,"delta":{"content":"Hi"},"logprobs":{"content":[{"token":"13","logprob":-0.25,"top_logprobs":[{"token":"13","logprob":-0.25}]}]},"finish_reason":null}]}`,
 			`data: {"id":"x","object":"chat.completion.chunk","created":1,"model":"m","choices":[],` +
 				`"usage":{"prompt_tokens":7,"completion_tokens":1}}`,
 			"data: [DONE]",

@@ -114,7 +114,7 @@ func (v *Validator) Validate(ctx context.Context, req devshardpkg.ValidateReques
 	// Reject exhausted models before payload fetching. Acquisition later reserves
 	// atomically, since another escrow may spend the credit during the fetch.
 	if !v.CanValidate(req.Model) {
-		return nil, devshardpkg.ErrValidationDeferred
+		return nil, errNoValidationCredit
 	}
 	inferenceID := strconv.FormatUint(req.InferenceID, 10)
 
@@ -497,7 +497,7 @@ func (c *LeaseValidator) CanValidate(model string) bool {
 
 func (c *LeaseValidator) Validate(ctx context.Context, req devshardpkg.ValidateRequest) (*devshardpkg.ValidateResult, error) {
 	if !c.CanValidate(req.Model) {
-		return nil, devshardpkg.ErrValidationDeferred
+		return nil, errNoValidationCredit
 	}
 	epochID := resolveValidationEpoch(c.phase, req.EpochID)
 	acquired, err := c.leases.Acquire(ctx, req.EscrowID, req.InferenceID, epochID, c.owner)

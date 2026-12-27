@@ -625,8 +625,9 @@ func emptyLogprobsResponsePayload() []byte {
 		"id":     "test",
 		"object": "chat.completion",
 		"choices": []map[string]interface{}{{
-			"index":    0,
-			"logprobs": map[string]interface{}{"content": []interface{}{}},
+			"index":         0,
+			"logprobs":      map[string]interface{}{"content": []interface{}{}},
+			"finish_reason": "length",
 		}},
 	})
 	return b

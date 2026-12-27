@@ -156,6 +156,10 @@ func (r *StreamedCompletionResponse) GetEnforcedTokens() (EnforcedTokens, error)
 			}
 
 			if len(choice.Logprobs.Content) == 0 {
+				// vLLM closes an aborted answer with an empty list after the tokens it did send.
+				if isAbortChoice(choice) {
+					continue
+				}
 				logging.Error("Choice has no logprobs content for enforced tokens", types.Validation, "inference_id", c.ID)
 				return EnforcedTokens{}, errors.New("StreamedCompletionResponse: choice has no logprobs content")
 			}

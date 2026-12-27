@@ -129,10 +129,10 @@ func TestExecuteInferenceSignsEveryAnswerThatEnded(t *testing.T) {
 		"length":                     {contentChunk, endedChunk("length"), doneLine},
 		"tool calls":                 {contentChunk, endedChunk("tool_calls"), doneLine},
 		"content filter":             {contentChunk, endedChunk("content_filter"), doneLine},
-		"abort":                      {contentChunk, endedChunk("abort"), doneLine},
+		"abort":                      {scoredChunk, endedChunk("abort"), doneLine},
 		"finish reason without done": {contentChunk, endedChunk("stop")},
-		"done without finish reason": {contentChunk, doneLine},
-		"usage tail without done":    {contentChunk, usage},
+		"done without finish reason": {scoredChunk, doneLine},
+		"usage tail without done":    {scoredChunk, usage},
 		"error after content":        {contentChunk, `data: {"error":{"message":"boom"}}`},
 		"error alone":                {`data: {"error":{"message":"boom"}}`, doneLine},
 		"string error":               {contentChunk, `data: {"error":"boom"}`},
@@ -151,7 +151,7 @@ func TestExecuteInferenceSignsEveryAnswerThatEnded(t *testing.T) {
 	for mode, writer := range writers() {
 		t.Run("plain json/"+mode, func(t *testing.T) {
 			result, err := executeUpstream(&recordingPayloadStore{}, "application/json",
-				`{"choices":[{"index":0,"message":{"content":"Hi"}}],"usage":{"prompt_tokens":7,"completion_tokens":1}}`, writer(), engine.mayBeCutByPoC)
+				`{"choices":[{"index":0,"message":{"content":"Hi"},"finish_reason":"stop"}],"usage":{"prompt_tokens":7,"completion_tokens":1}}`, writer(), engine.mayBeCutByPoC)
 			require.NoError(t, err)
 			require.NotEmpty(t, result.ResponseHash)
 		})

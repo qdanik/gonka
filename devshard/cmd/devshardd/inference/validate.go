@@ -633,6 +633,9 @@ func classifyExecuteValidationErr(err error) error {
 	if err == nil || errors.Is(err, devshardpkg.ErrValidationDeferred) {
 		return err
 	}
+	if errors.Is(err, commonvalidation.ErrReplayAborted) {
+		return fmt.Errorf("%w: %w", devshardpkg.ErrValidationDeferred, err)
+	}
 	var classified *observability.ClassifiedError
 	if errors.As(err, &classified) {
 		return err

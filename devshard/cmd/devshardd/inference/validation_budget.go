@@ -2,6 +2,7 @@ package inference
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"slices"
 	"sort"
@@ -197,10 +198,12 @@ func (e *Engine) sharedCreditHold() time.Duration {
 	return defaultValidationCreditHold
 }
 
+// errNoValidationCredit defers a validation this process has no credit for.
+var errNoValidationCredit = fmt.Errorf("%w: no credit", devshard.ErrValidationDeferred)
+
 // reserveValidationCredit takes one credit for a validation before node
 // acquisition. The caller spends it once an ML node answers and refunds it
 // otherwise. Paths other than validation get a nil credit.
-// ErrValidationDeferred means there is no credit to take.
 func (e *Engine) reserveValidationCredit(ctx context.Context, path observability.Path, model string) (*validationCredit, error) {
 	if path != observability.PathValidate {
 		return nil, nil
@@ -208,7 +211,7 @@ func (e *Engine) reserveValidationCredit(ctx context.Context, path observability
 	if e.sharedCredits == nil {
 		refund, ok := e.validationBudget.reserve(model)
 		if !ok {
-			return nil, devshard.ErrValidationDeferred
+			return nil, errNoValidationCredit
 		}
 		return &validationCredit{spendFn: func() {}, refundFn: refund}, nil
 	}
@@ -221,7 +224,7 @@ func (e *Engine) reserveValidationCredit(ctx context.Context, path observability
 		return nil, err
 	}
 	if !ok {
-		return nil, devshard.ErrValidationDeferred
+		return nil, errNoValidationCredit
 	}
 	stopRenew := e.renewValidationCredit(h, model, hold)
 	settle := func(op string, apply func(context.Context, storage.ValidationCreditHold) error) func() {

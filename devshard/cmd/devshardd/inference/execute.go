@@ -102,6 +102,15 @@ func executeInference(
 // errUnfinishedResponse keeps a Finish from being signed over a stream that never ended outside PoC.
 var errUnfinishedResponse = errors.New("response stream ended without an end marker")
 
+// errAbortedResponse keeps a Finish from being signed over an aborted answer without tokens.
+var errAbortedResponse = errors.New("ML node aborted the answer before its first token")
+
+// isTokenlessAbort leaves an abort below min_tokens to be signed: the client picks min_tokens, so refusing it would let the client turn an abort into a certain miss.
+func isTokenlessAbort(body []byte) bool {
+	response, err := commonvalidation.UnmarshalResponsePayload(body)
+	return err == nil && completionapi.IsAborted(response) && len(response.ExtractLogits()) == 0
+}
+
 func processExecutionHTTPResponse(
 	req devshardpkg.ExecuteRequest,
 	resp *http.Response,
@@ -128,6 +137,9 @@ func processExecutionHTTPResponse(
 
 	if processor.EndedUnfinished() && !signsCut(bodyBytes) {
 		return nil, errUnfinishedResponse
+	}
+	if isTokenlessAbort(bodyBytes) {
+		return nil, errAbortedResponse
 	}
 
 	if req.ResponseWriter != nil && !isSSE {

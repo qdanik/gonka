@@ -201,8 +201,9 @@ func (r *ValidationRetryLoop) handleStaleClaim(ctx context.Context, escrowID str
 
 	if err := r.retryStaleValidation(ctx, escrowID, inferenceID, leaseEpochID); err != nil {
 		if errors.Is(err, devshardpkg.ErrValidationDeferred) {
-			// The claim is no longer stale, even if release failed. Keep looking
-			// for other models; the availability check stops us once all are empty.
+			// No credit or an aborted replay: the claim is no longer stale, even if release failed. Keep looking for other models; the availability check stops us once all credits are empty.
+			slog.Info("devshardd: validation retry: validation deferred",
+				"escrow", escrowID, "inference", inferenceID, "error", err)
 			return
 		}
 		slog.Warn("devshardd: validation retry: validation failed",

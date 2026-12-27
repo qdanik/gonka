@@ -172,6 +172,9 @@ var (
 	errReplayStreamFailed     = errors.New("validator replay stream failed")
 )
 
+// ErrReplayAborted means the validator's own ML node dropped the replay, so it casts no vote and the validation is retried.
+var ErrReplayAborted = errors.New("validator replay aborted by the ML node")
+
 func replayDataLines(body []byte) ([]string, bool) {
 	var lines []string
 	for _, raw := range strings.Split(string(body), "\n") {
@@ -558,6 +561,12 @@ func ExecuteValidationWithPolicy(
 		return nil, err
 	}
 
+	// Before the empty-sentinel and token-count checks: both would blame the executor for a replay this node cut short.
+	finishReasons := completionapi.FinishReasons(responseValidation)
+	if completionapi.IsAborted(responseValidation) {
+		return nil, fmt.Errorf("%w: inference %s, finish reasons %v", ErrReplayAborted, inferenceID, finishReasons)
+	}
+
 	if isEmptySentinel && statusCode == http.StatusOK {
 		logging.Warn("Executor returned error but validator successfully served the prompt", types.Validation,
 			"inferenceId", inferenceID)
@@ -577,6 +586,7 @@ func ExecuteValidationWithPolicy(
 				"inferenceId", inferenceID,
 				"claimedInput", claimedInputTokens, "validationInput", validationUsage.PromptTokens,
 				"claimedOutput", claimedOutputTokens, "validationOutput", validationUsage.CompletionTokens,
+				"enforcedTokens", len(enforcedTokens.Tokens), "validationFinishReasons", finishReasons,
 				"suspected_cause", suspectedCause, "resolution", "invalid")
 			return &InvalidInferenceResult{InferenceId: inferenceID, Reason: "Inflated token counts."}, nil
 		}
