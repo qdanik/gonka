@@ -62,6 +62,8 @@ type Validator struct {
 	fetchPayloads           payloadFetchFunc
 	executeML               mlExecuteFunc
 	closeUncachedRPC        func(*transport.RPCClient)
+	endMode                 EndValidationMode
+	judgeEnd                endJudge
 }
 
 // payloadRPCEntry is a cached executor client and its escrow's epoch. The
@@ -91,6 +93,7 @@ func NewValidator(
 	thresholds ValidationThresholdResolver,
 	vocabularySizes VocabularyResolver,
 	voteFalseOnFetchFailure bool,
+	endMode EndValidationMode,
 ) *Validator {
 	return &Validator{
 		bridge:                  br,
@@ -102,6 +105,7 @@ func NewValidator(
 		thresholds:              thresholds,
 		vocabularySizes:         vocabularySizes,
 		voteFalseOnFetchFailure: voteFalseOnFetchFailure,
+		endMode:                 endMode,
 		payloadHTTPClient:       newPayloadFetchClient(),
 	}
 }
@@ -175,6 +179,9 @@ func (v *Validator) Validate(ctx context.Context, req devshardpkg.ValidateReques
 	if err != nil {
 		return nil, observability.Classify(observability.ReasonValidationBuildErr, observability.WhereRuntimeValidate,
 			fmt.Errorf("evaluate validation result: %w", err))
+	}
+	if valid {
+		v.observeEnd(req, inferenceID, promptPayload, responsePayload, v.chainParams.LogprobsMode(), result)
 	}
 	return &devshardpkg.ValidateResult{Valid: valid}, nil
 }

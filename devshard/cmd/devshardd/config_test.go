@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"devshard/cmd/devshardd/inference"
 	"devshard/cmd/devshardd/session"
 )
 
@@ -136,6 +137,35 @@ func TestLoadRuntimeConfig_LogprobsOptimizationDefaultAndOverride(t *testing.T) 
 			if cfg.LogprobsOptimizationEnabled != tt.want {
 				t.Fatalf("LogprobsOptimizationEnabled got %v, want %v", cfg.LogprobsOptimizationEnabled, tt.want)
 			}
+		})
+	}
+}
+
+// Test flow:
+//  1. Load the runtime config with DEVSHARD_END_VALIDATION empty, "off", "shadow" and two unknown values.
+//  2. Assert a known mode is kept, and that an empty or unknown value means shadow.
+func TestLoadRuntimeConfig_EndValidationMode(t *testing.T) {
+	for _, testCase := range []struct {
+		name string
+		env  string
+		want inference.EndValidationMode
+	}{
+		{name: "empty defaults to shadow", want: inference.EndValidationShadow},
+		{name: "off", env: "off", want: inference.EndValidationOff},
+		{name: "shadow with spaces", env: " shadow ", want: inference.EndValidationShadow},
+		{name: "a later version's mode", env: "vote", want: inference.EndValidationShadow},
+		{name: "bad value", env: "nope", want: inference.EndValidationShadow},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Setenv("DEVSHARD_BINARY_LOG_VERSION", "")
+			t.Setenv("DEVSHARD_VALIDATION_RETRY_INTERVAL", "")
+			t.Setenv("DEVSHARD_VALIDATION_LEASE_TTL", "")
+			t.Setenv("DEVSHARD_SHUTDOWN_GRACE", "")
+			t.Setenv("DEVSHARD_END_VALIDATION", testCase.env)
+
+			cfg, err := loadRuntimeConfig(nil, "v2", "dev-log")
+			require.NoError(t, err)
+			require.Equal(t, testCase.want, cfg.EndValidation)
 		})
 	}
 }

@@ -263,6 +263,7 @@ Important devshard metric families:
 | `devshard_validation_total` | counter | `stage`, `status` | Validation lifecycle events. |
 | `devshard_validation_orphan_total` | counter | `reason` | Validation jobs that did not publish expected validation txs. |
 | `devshard_validation_queue_drops_total` | counter | none | Validation jobs dropped because the queue was full. |
+| `devshard_validation_end_total` | counter | `model`, `verdict`, `cause` | Endings of passing answers, as judged by the log-only end of answer check. `verdict` is `honest`, `false_end` or `unjudged`. `cause` is empty unless unjudged: `logprobs_mode`, `request`, `sampling`, `seed`, `grammar`, `stored`, `ending`, `replay`, `replay_ending`, `stop_string`, `masked` or `panic`. |
 | `devshard_payload_request_total` | counter | `status`, `reason` | Executor payload-serving request outcomes. |
 | `devshard_mlnode_attempts_total` | counter | `path`, `outcome`, `node_id` | ML node attempt outcomes. |
 | `devshard_mlnode_call_seconds` | histogram | `path`, `node_id`, `phase` | ML node latency. |

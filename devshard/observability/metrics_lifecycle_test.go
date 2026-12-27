@@ -241,6 +241,34 @@ func TestDeleteEscrowMetricsRemovesPerEscrowGauges(t *testing.T) {
 	}
 }
 
+// Test flow:
+// 1. Count one ending with a model label unique to this test.
+// 2. Gather the host registry and assert devshard_validation_end_total carries the series.
+func TestIncValidationEndIsCountedOnTheHostRegistry(t *testing.T) {
+	const model = "end-metric-registration-model"
+	IncValidationEnd(model, "unjudged", "masked")
+
+	families, err := Registry().Gather()
+	if err != nil {
+		t.Fatalf("Gather: %v", err)
+	}
+	for _, family := range families {
+		if family.GetName() != "devshard_validation_end_total" {
+			continue
+		}
+		for _, metric := range family.GetMetric() {
+			labels := map[string]string{}
+			for _, label := range metric.GetLabel() {
+				labels[label.GetName()] = label.GetValue()
+			}
+			if labels["model"] == model && labels["verdict"] == "unjudged" && labels["cause"] == "masked" {
+				return
+			}
+		}
+	}
+	t.Fatalf("devshard_validation_end_total{model=%q,verdict=unjudged,cause=masked} is not on the host registry", model)
+}
+
 func TestHostMetricsScrapeIncludesClockMismatch(t *testing.T) {
 	ensureMetrics()
 	headertime.RegisterTimeoutClockMismatch(Registry())

@@ -323,6 +323,7 @@ func buildHostManager(
 		thresholds,
 		vocabularySizes,
 		cfg.VoteFalseOnFetchFailure,
+		cfg.EndValidation,
 	)
 	validator.SetPayloadRPC(chainRuntime.signer, transport.RPCEndpointsFromEnv())
 	closers.Add(validator.ClosePayloadClients)
