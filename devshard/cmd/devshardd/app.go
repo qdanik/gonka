@@ -298,7 +298,7 @@ func buildHostManager(
 	mlNodeMgr := buildMLNodeManager(ctx)
 	mlNodeCapacity := buildMLNodeCapacityCache(ctx, mlClient)
 	vocabularySizes := vocabulary.NewResolver(chainBridge)
-	eng := inference.NewEngine(mlClient, mlNodeMgr, mlNodeCapacity, payloadStore, chainParams, phase, cfg.LogprobsOptimizationEnabled, vocabularySizes)
+	eng := inference.NewEngine(mlClient, mlNodeMgr, mlNodeCapacity, payloadStore, chainParams, phase, cfg.LogprobsOptimizationEnabled, vocabularySizes, chainRuntime.client.InferenceQueryClient())
 
 	instanceAddr := chainRuntime.identity.GetSignerAddress()
 	leaseOwner, err := newLeaseOwner(instanceAddr)

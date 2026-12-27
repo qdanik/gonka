@@ -631,7 +631,7 @@ func shortOutputChecks(
 	logprobsMode string,
 ) ValidationResult {
 	if !isEmptySentinel && len(originalLogits) > 0 {
-		if minTokens := completionapi.MinTokensOf(requestMap); minTokens > 0 && len(originalLogits) < minTokens {
+		if minTokens, below := belowMinTokens(requestMap, originalLogits); below {
 			logging.Warn("validation failed: output below the requested min_tokens", types.Validation,
 				"inferenceId", inferenceID, "outputTokens", len(originalLogits), "minTokens", minTokens)
 			return &InvalidInferenceResult{InferenceId: inferenceID, Reason: "Output shorter than the requested min_tokens."}
@@ -643,6 +643,29 @@ func shortOutputChecks(
 	}
 
 	return CompareLogitsWithPolicy(originalLogits, validationLogits, baseResult, scoring.ForRequest(requestMap), logprobsMode)
+}
+
+func belowMinTokens(requestMap map[string]interface{}, originalLogits []completionapi.Logprob) (int, bool) {
+	minTokens := completionapi.MinTokensOf(requestMap)
+	return minTokens, minTokens > 0 && len(originalLogits) < minTokens
+}
+
+func CheckEnforcedOutput(requestBody, responsePayload []byte) error {
+	var requestMap map[string]interface{}
+	if err := json.Unmarshal(requestBody, &requestMap); err != nil {
+		return fmt.Errorf("unmarshal request: %w", err)
+	}
+	response, err := UnmarshalResponsePayload(responsePayload)
+	if err != nil {
+		return fmt.Errorf("unmarshal response: %w", err)
+	}
+	if _, err := response.GetEnforcedTokens(); err != nil {
+		return fmt.Errorf("get enforced tokens: %w", err)
+	}
+	if minTokens, below := belowMinTokens(requestMap, response.ExtractLogits()); below {
+		return fmt.Errorf("output below the requested min_tokens %d", minTokens)
+	}
+	return nil
 }
 
 func UnmarshalResponsePayload(responsePayload []byte) (completionapi.CompletionResponse, error) {

@@ -257,7 +257,7 @@ func TestOnlyFreshSuccessfulExecutionEarnsCredit(t *testing.T) {
 	store := &memoryPayloads{}
 	phase := new(chain.Phase)
 	phase.SetEpoch(5)
-	e := NewEngine(ml, nil, nil, store, fixedChainParams{}, phase, true, nil)
+	e := NewEngine(ml, nil, nil, store, fixedChainParams{}, phase, true, nil, nil)
 	req := recoveryRequest(t, devshard.RecoveryNone, 5)
 	_, err := e.Execute(context.Background(), req)
 	require.NoError(t, err)
@@ -490,8 +490,8 @@ func (s *sharedCreditFake) RefundValidationCredit(_ context.Context, h storage.V
 
 func TestSharedValidationCreditIsSpendableByTheOtherReplica(t *testing.T) {
 	store := &sharedCreditFake{}
-	earner := NewEngine(nil, nil, nil, nil, nil, nil, false, nil)
-	survivor := NewEngine(nil, nil, nil, nil, nil, nil, false, nil)
+	earner := NewEngine(nil, nil, nil, nil, nil, nil, false, nil, nil)
+	survivor := NewEngine(nil, nil, nil, nil, nil, nil, false, nil, nil)
 	earner.UseSharedValidationCredits(store, "gonka1pair")
 	survivor.UseSharedValidationCredits(store, "gonka1pair")
 
@@ -500,7 +500,7 @@ func TestSharedValidationCreditIsSpendableByTheOtherReplica(t *testing.T) {
 	require.Empty(t, earner.validationBudget.credits["m"], "the shared store replaces the process-local budget")
 	// A replica that has not probed yet must observe the sibling's earn.
 	// survivor's negative probe is cached for creditProbeFresh.
-	late := NewEngine(nil, nil, nil, nil, nil, nil, false, nil)
+	late := NewEngine(nil, nil, nil, nil, nil, nil, false, nil, nil)
 	late.UseSharedValidationCredits(store, "gonka1pair")
 	require.True(t, late.creditAvailable("m"))
 
@@ -522,7 +522,7 @@ func TestSharedCreditOfADeadReplicaReturnsWhenTheHoldLapses(t *testing.T) {
 	dead, ok, err := store.ReserveValidationCredit(context.Background(), "gonka1pair", "m", 20*time.Millisecond)
 	require.NoError(t, err)
 	require.True(t, ok)
-	survivor := NewEngine(nil, nil, nil, nil, nil, nil, false, nil)
+	survivor := NewEngine(nil, nil, nil, nil, nil, nil, false, nil, nil)
 	survivor.UseSharedValidationCredits(store, "gonka1pair")
 	_, err = survivor.reserveValidationCredit(context.Background(), observability.PathValidate, "m")
 	require.ErrorIs(t, err, devshard.ErrValidationDeferred)
@@ -587,7 +587,7 @@ func TestEngineExecuteResolvesVocabularyOnlyForStopTokenIDs(t *testing.T) {
 	phase := new(chain.Phase)
 	phase.SetEpoch(5)
 	resolver := &countingVocabularyResolver{}
-	e := NewEngine(ml, nil, nil, &memoryPayloads{}, fixedChainParams{}, phase, true, resolver)
+	e := NewEngine(ml, nil, nil, &memoryPayloads{}, fixedChainParams{}, phase, true, resolver, nil)
 	execute := func(extra string) error {
 		req := devshard.ExecuteRequest{InferenceID: 1, EscrowID: "e", Model: "m",
 			Prompt: []byte(`{"model":"m","max_tokens":8,"messages":[{"role":"user","content":"hi"}]` + extra + `}`)}

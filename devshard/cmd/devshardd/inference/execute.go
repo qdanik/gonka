@@ -10,6 +10,7 @@ import (
 
 	"common/completionapi"
 	"common/storage/payloads"
+	commonvalidation "common/validation"
 	devshardpkg "devshard"
 	"devshard/observability"
 )
@@ -33,6 +34,7 @@ func executeInference(
 	chainParams ChainParamsProvider,
 	logprobsOptimizationEnabled bool,
 	vocabularySize func() int,
+	mayBeCutByPoC func(context.Context) bool,
 ) (*devshardpkg.ExecuteResult, error) {
 	seed := int32(req.InferenceID)
 	inferenceID := fmt.Sprintf("devshard-%s-%d", req.EscrowID, req.InferenceID)
@@ -55,7 +57,10 @@ func executeInference(
 	processor := completionapi.NewExecutorResponseProcessor(inferenceID, modified.AsksForLogprobs)
 	processor.SetLogprobsOptimization(req.LogprobsOptimizationOverride, logprobsOptimizationEnabled)
 
-	processed, err := processExecutionHTTPResponse(req, resp, inferenceID, processor)
+	signsCut := func(body []byte) bool {
+		return commonvalidation.CheckEnforcedOutput(modified.NewBody, body) == nil && mayBeCutByPoC(ctx)
+	}
+	processed, err := processExecutionHTTPResponse(req, resp, inferenceID, processor, signsCut)
 	if err != nil {
 		return nil, observability.Classify(observability.ReasonProcessResponseErr, observability.WhereRuntimeExecute, err)
 	}
@@ -94,7 +99,7 @@ func executeInference(
 	}, nil
 }
 
-// errUnfinishedResponse keeps a Finish from being signed over a stream that never ended.
+// errUnfinishedResponse keeps a Finish from being signed over a stream that never ended outside PoC.
 var errUnfinishedResponse = errors.New("response stream ended without an end marker")
 
 func processExecutionHTTPResponse(
@@ -102,6 +107,7 @@ func processExecutionHTTPResponse(
 	resp *http.Response,
 	inferenceID string,
 	processor *completionapi.ExecutorResponseProcessor,
+	signsCut func([]byte) bool,
 ) (*processedExecutionResponse, error) {
 	isSSE := completionapi.IsEventStream(resp)
 
@@ -115,13 +121,13 @@ func processExecutionHTTPResponse(
 		}
 	}
 
-	if processor.EndedUnfinished() {
-		return nil, errUnfinishedResponse
-	}
-
 	bodyBytes, err := processor.GetResponseBytes()
 	if err != nil {
 		return nil, fmt.Errorf("get body bytes: %w", err)
+	}
+
+	if processor.EndedUnfinished() && !signsCut(bodyBytes) {
+		return nil, errUnfinishedResponse
 	}
 
 	if req.ResponseWriter != nil && !isSSE {

@@ -4,11 +4,16 @@ import (
 	"context"
 
 	inferenceTypes "github.com/productscience/inference/x/inference/types"
+	"google.golang.org/grpc"
 )
 
 // ChainParamsProvider exposes chain validation parameters.
 type ChainParamsProvider interface {
 	LogprobsMode() string
+}
+
+type EpochInfoQuerier interface {
+	EpochInfo(context.Context, *inferenceTypes.QueryEpochInfoRequest, ...grpc.CallOption) (*inferenceTypes.QueryEpochInfoResponse, error)
 }
 
 // PayloadAuthClient is the narrow signing/query surface used by payload authentication.

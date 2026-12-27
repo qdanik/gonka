@@ -10,12 +10,14 @@ import (
 	"time"
 
 	"common/chain"
+	"common/logging"
 	mlnodeclient "common/nodemanager"
 	mlnodegen "common/nodemanager/gen"
 	"devshard"
 	"devshard/observability"
 	"devshard/storage"
 
+	inferenceTypes "github.com/productscience/inference/x/inference/types"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -60,6 +62,7 @@ type Engine struct {
 	phase                       *chain.Phase
 	logprobsOptimizationEnabled bool
 	vocabularySizes             VocabularyResolver
+	epochInfo                   EpochInfoQuerier
 }
 
 // NewEngine creates an Engine backed by a NodeManager gRPC client and optional
@@ -75,6 +78,7 @@ func NewEngine(
 	phase *chain.Phase,
 	logprobsOptimizationEnabled bool,
 	vocabularySizes VocabularyResolver,
+	epochInfo EpochInfoQuerier,
 ) *Engine {
 	reader, _ := payloadStore.(PayloadReader)
 	return &Engine{
@@ -89,6 +93,43 @@ func NewEngine(
 		phase:                       phase,
 		logprobsOptimizationEnabled: logprobsOptimizationEnabled,
 		vocabularySizes:             vocabularySizes,
+		epochInfo:                   epochInfo,
+	}
+}
+
+const pocPhaseQueryTimeout = 2 * time.Second
+
+func (e *Engine) mayBeCutByPoC(ctx context.Context) bool {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), pocPhaseQueryTimeout)
+	defer cancel()
+	info, err := e.queryEpochInfo(ctx)
+	if err == nil && info.Params.EpochParams == nil {
+		err = errors.New("epoch info has no epoch params")
+	}
+	if err != nil {
+		logging.Warn("Signing a cut answer: the chain phase is unknown", inferenceTypes.Inferences, "error", err)
+		return true
+	}
+	epoch := inferenceTypes.NewEpochContext(info.LatestEpoch, *info.Params.EpochParams)
+	return epoch.GetCurrentPhase(info.BlockHeight) == inferenceTypes.PoCGeneratePhase ||
+		info.ActiveConfirmationPocEvent.GetPhase() == inferenceTypes.ConfirmationPoCPhase_CONFIRMATION_POC_GENERATION
+}
+
+func (e *Engine) queryEpochInfo(ctx context.Context) (*inferenceTypes.QueryEpochInfoResponse, error) {
+	type answer struct {
+		info *inferenceTypes.QueryEpochInfoResponse
+		err  error
+	}
+	answered := make(chan answer, 1)
+	go func() {
+		info, err := e.epochInfo.EpochInfo(ctx, &inferenceTypes.QueryEpochInfoRequest{})
+		answered <- answer{info, err}
+	}()
+	select {
+	case got := <-answered:
+		return got.info, got.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
 }
 
@@ -108,7 +149,7 @@ func (e *Engine) Execute(ctx context.Context, req devshard.ExecuteRequest) (*dev
 			return e.executeMLRequest(ctx, model, req.EscrowID, body)
 		}, e.chainParams, e.logprobsOptimizationEnabled, func() int {
 			return e.vocabularySize(ctx, req.Model)
-		})
+		}, e.mayBeCutByPoC)
 		if err == nil && result != nil && !result.PartialResponse {
 			e.earnValidationCredit(ctx, req.Model)
 		}

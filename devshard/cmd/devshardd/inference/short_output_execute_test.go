@@ -41,7 +41,7 @@ func TestExecuteInferenceShortOutput(t *testing.T) {
 				func(_ context.Context, _ string, body []byte) (*http.Response, error) {
 					require.NoError(t, json.Unmarshal(body, &sent))
 					return nil, refused
-				}, fixedChainParams{}, true, fixedVocabularySize(tc.vocabularySize))
+				}, fixedChainParams{}, true, fixedVocabularySize(tc.vocabularySize), notGeneratingPoC)
 			require.Error(t, err)
 			if !tc.wantSent {
 				require.Nil(t, sent, "the ML node must not see the request")
