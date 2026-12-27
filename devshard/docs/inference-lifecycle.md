@@ -302,6 +302,8 @@ Without `MsgErrorMiss`, the record stays `StatusFinished`. The client
 was shown the host error, the executor was credited `ActualCost`, and
 the record is eligible for validation.
 
+An unfinished stream is a miss too: an events body that carries `choices` and no `[DONE]`, `finish_reason`, `stop_reason`, usage-only tail or error (`completionapi.IsUnfinishedStream`); a body that is ambiguous does not count. The executor refuses to sign a Finish over such a stream, on a live run and from a stored payload (`devshard/cmd/devshardd/inference`), so its nonce has no Finish and takes the ordinary execution timeout.
+
 The gateway starts a miss only when the attempt saw that terminal error (`errorTerminal`), it holds a signed `MsgFinishInference`, and the payload it would send proves the error (`streamevidence.ProvesErrorMiss` in `devshard/gatewayprotocol/streamevidence`, the rule `VerifyErrorMiss` applies and both gateways share). A retriable capability error does not set `errorTerminal`. An error stream with no finish artifact is logged as `error_miss_skipped` (`no_finish_artifact`), and one whose payload does not prove the error as `error_miss_skipped` (`no_error_proof`); in both cases the hold on the attempt's Finish is released at once. Neither is a miss; if the nonce is still open, the ordinary timeout path runs instead. A probe, a phase-transition abort, or an escrow-state block also skips the vote. Content before the error does not by itself suppress the miss.
 
 `VerifyErrorMiss` is local. It accepts only when the record exists and
@@ -310,7 +312,7 @@ inference id, escrow, and executor slot, and the proposer signature
 verifies. A record that is already `StatusFinished` must carry the
 same `ResponseHash` as the finish. The payload must be non-empty, its
 SHA-256 must equal the finish `ResponseHash` or `ServedHash`, and
-`IsTerminalErrorResponse` must accept it. Reject causes are
+`IsTerminalErrorResponse` or `IsUnfinishedStream` must accept it. Reject causes are
 `no_finish_tx`, `sig`, `no_payload`, `hash_mismatch`, and
 `not_error_body`.
 

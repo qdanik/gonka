@@ -45,11 +45,24 @@ func applyStartedInference(t *testing.T, env *serverTestEnv, inferenceID uint64)
 	require.Equal(t, types.StatusStarted, env.server.host.SnapshotState().Inferences[inferenceID].Status)
 }
 
+// Test flow:
+//  1. Start an inference and sign a Finish over an error body, then over an unfinished one.
+//  2. Post each to the verify-error-miss route.
+//  3. Assert the verifier accepts and its signature binds the response hash.
 func TestServer_VerifyErrorMiss_AcceptsAndBindsHash(t *testing.T) {
+	t.Run("error body", func(t *testing.T) { requireMissVoteAccepted(t, engineCoreResponsePayload(t)) })
+	t.Run("unfinished body", func(t *testing.T) {
+		payload, err := json.Marshal(completionapi.SerializedStreamedResponse{Events: []string{`data: {"choices":[{"index":0,"delta":{"content":"Hi"}}]}`}})
+		require.NoError(t, err)
+		requireMissVoteAccepted(t, payload)
+	})
+}
+
+func requireMissVoteAccepted(t *testing.T, payload []byte) {
+	t.Helper()
 	env := setupServerEnv(t)
 	applyStartedInference(t, env, 1)
 
-	payload := engineCoreResponsePayload(t)
 	sum := sha256.Sum256(payload)
 	msg := &types.MsgFinishInference{
 		InferenceId:  1,

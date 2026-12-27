@@ -545,7 +545,7 @@ const (
 	ErrorTimeoutRejectNotErrorBody = "not_error_body"
 )
 
-// VerifyErrorMiss checks whether a finished error/malformed body is a miss.
+// VerifyErrorMiss checks whether a finished error, malformed or unfinished body is a miss.
 //
 // Local computation only: no ctx, ExecutorClient, payload fetcher,
 // SessionConfig, or clock. Gossip is disabled, so finishTx and
@@ -604,7 +604,7 @@ func VerifyErrorMiss(
 		return false, nil, ErrorTimeoutRejectHashMismatch, nil
 	}
 
-	if _, ok := completionapi.IsTerminalErrorResponse(responsePayload); !ok {
+	if _, isError := completionapi.IsTerminalErrorResponse(responsePayload); !isError && !completionapi.IsUnfinishedStream(responsePayload) {
 		return false, nil, ErrorTimeoutRejectNotErrorBody, nil
 	}
 	return true, append([]byte(nil), msg.ResponseHash...), "", nil
