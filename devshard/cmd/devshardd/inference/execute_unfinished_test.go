@@ -27,6 +27,7 @@ import (
 const (
 	contentChunk = `data: {"choices":[{"index":0,"delta":{"content":"Hi"},"finish_reason":null}]}`
 	doneLine     = `data: [DONE]`
+	endUsage     = `data: {"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":2}}`
 	scoredChunk  = `data: {"choices":[{"index":0,"delta":{"content":"Hi"},"logprobs":{"content":[{"token":"13","logprob":-0.25,"top_logprobs":[{"token":"13","logprob":-0.25}]}]},"finish_reason":null}]}`
 )
 

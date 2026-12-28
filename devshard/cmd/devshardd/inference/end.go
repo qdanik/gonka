@@ -24,7 +24,7 @@ func (v *Validator) observeEnd(req devshardpkg.ValidateRequest, inferenceID stri
 		"executor", req.ExecutorAddress, "model", req.Model}
 	defer func() {
 		if r := recover(); r != nil {
-			observability.IncValidationEnd(req.Model, string(commonvalidation.EndUnjudged), endCausePanic)
+			observability.IncValidationEnd(req.Model, string(commonvalidation.EndUnjudged), string(commonvalidation.EndCausePanic))
 			logging.Warn("end of answer check failed", types.Validation, append(fields, "cause", fmt.Sprintf("panic: %v", r))...)
 		}
 	}()
@@ -34,11 +34,11 @@ func (v *Validator) observeEnd(req devshardpkg.ValidateRequest, inferenceID stri
 		judge = commonvalidation.JudgeEnd
 	}
 	verdict, signals := judge(inferenceID, promptPayload, responsePayload, result.GetValidationResponseBytes(), logprobsMode)
-	observability.IncValidationEnd(req.Model, string(verdict), signals.Cause)
+	observability.IncValidationEnd(req.Model, string(verdict), string(signals.Cause))
 	logging.Info("end of answer check", types.Validation, append(fields,
 		"verdict", verdict, "cause", signals.Cause, "kind", signals.Kind,
-		"gapNoisy", signals.GapNoisy, "gapPlain", signals.GapPlain, "masked", signals.Masked,
-		"noisyLimitExceeded", signals.NoisyLimitExceeded, "finishReason", signals.Finish,
+		"gapNoisy", signals.GapNoisy, "gapPlain", signals.GapPlain,
+		"noisyLimitExceeded", signals.NoisyLimitExceeded, "finishReason", signals.FinishReason,
 		"temperature", optionalNumber(signals.Temperature), "topP", optionalNumber(signals.TopP), "topK", optionalNumber(signals.TopK))...)
 }
 

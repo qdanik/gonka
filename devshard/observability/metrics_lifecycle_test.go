@@ -243,30 +243,23 @@ func TestDeleteEscrowMetricsRemovesPerEscrowGauges(t *testing.T) {
 
 // Test flow:
 // 1. Count one ending with a model label unique to this test.
-// 2. Gather the host registry and assert devshard_validation_end_total carries the series.
+// 2. Assert the counter rose by one and the host registry carries devshard_validation_end_total.
 func TestIncValidationEndIsCountedOnTheHostRegistry(t *testing.T) {
+	ensureMetrics()
 	const model = "end-metric-registration-model"
+	before := testutil.ToFloat64(validationEndTotal.WithLabelValues(model, "unjudged", "masked"))
 	IncValidationEnd(model, "unjudged", "masked")
-
-	families, err := Registry().Gather()
+	after := testutil.ToFloat64(validationEndTotal.WithLabelValues(model, "unjudged", "masked"))
+	if after-before != 1 {
+		t.Fatalf("counter delta = %v, want 1", after-before)
+	}
+	series, err := testutil.GatherAndCount(Registry(), "devshard_validation_end_total")
 	if err != nil {
-		t.Fatalf("Gather: %v", err)
+		t.Fatalf("GatherAndCount: %v", err)
 	}
-	for _, family := range families {
-		if family.GetName() != "devshard_validation_end_total" {
-			continue
-		}
-		for _, metric := range family.GetMetric() {
-			labels := map[string]string{}
-			for _, label := range metric.GetLabel() {
-				labels[label.GetName()] = label.GetValue()
-			}
-			if labels["model"] == model && labels["verdict"] == "unjudged" && labels["cause"] == "masked" {
-				return
-			}
-		}
+	if series == 0 {
+		t.Fatal("devshard_validation_end_total is not on the host registry")
 	}
-	t.Fatalf("devshard_validation_end_total{model=%q,verdict=unjudged,cause=masked} is not on the host registry", model)
 }
 
 func TestHostMetricsScrapeIncludesClockMismatch(t *testing.T) {

@@ -45,7 +45,7 @@ func linesEndUnfinished(lines []string) bool {
 		if err := json.Unmarshal(payload, &chunk); err != nil {
 			return false
 		}
-		if carriesValue(chunk.Error) || chunk.Object == "error" || chunk.Choices.ended || (!chunk.Choices.present && carriesValue(chunk.Usage)) {
+		if isErrorEvent(chunk.Error, chunk.Object) || chunk.Choices.ended || (!chunk.Choices.present && carriesValue(chunk.Usage)) {
 			return false
 		}
 		hasChoices = hasChoices || chunk.Choices.present
@@ -84,6 +84,10 @@ func (c *choicesEnding) UnmarshalJSON(data []byte) error {
 		c.ended = c.ended || carriesValue(choice.FinishReason) || carriesValue(choice.StopReason)
 	}
 	return nil
+}
+
+func isErrorEvent(errorField json.RawMessage, object string) bool {
+	return carriesValue(errorField) || object == "error"
 }
 
 // carriesValue treats null and "" as absent.

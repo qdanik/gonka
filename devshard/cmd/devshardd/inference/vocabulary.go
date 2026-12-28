@@ -10,16 +10,13 @@ import (
 // The Hugging Face implementation lives in common/vocabulary, shared with the gateway.
 type VocabularyResolver = vocabulary.Resolver
 
-// EndValidationMode says what a validator does with the ending of a passing answer. There is no voting mode yet.
+// EndValidationMode says what a validator does with the ending of a passing answer.
 type EndValidationMode string
 
 const (
 	EndValidationShadow EndValidationMode = "shadow"
 	EndValidationOff    EndValidationMode = "off"
 )
-
-// endCausePanic is the metric cause of an ending whose check panicked.
-const endCausePanic = "panic"
 
 // ParseEndValidationMode returns EndValidationShadow for an empty value, and also, with an error, for an unknown one.
 func ParseEndValidationMode(value string) (EndValidationMode, error) {

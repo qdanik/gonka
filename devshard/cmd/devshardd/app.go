@@ -275,6 +275,20 @@ func newLeaseOwner(address string) (devshardstorage.LeaseOwner, error) {
 	}, nil
 }
 
+func newValidator(
+	cfg runtimeConfig,
+	chainBridge shardbridge.MainnetBridge,
+	recorder inference.PayloadAuthClient,
+	engine *inference.Engine,
+	phase *chain.Phase,
+	chainParams inference.ChainParamsProvider,
+	thresholds inference.ValidationThresholdResolver,
+	vocabularySizes inference.VocabularyResolver,
+) *inference.Validator {
+	return inference.NewValidator(chainBridge, recorder, engine, phase, cfg.RuntimeVersion, chainParams,
+		thresholds, vocabularySizes, cfg.VoteFalseOnFetchFailure, cfg.EndValidation)
+}
+
 func buildHostManager(
 	ctx context.Context,
 	cfg runtimeConfig,
@@ -313,18 +327,7 @@ func buildHostManager(
 
 	hostInfoCached := shardbridge.NewCachingHostInfo(chainBridge)
 	thresholds := inference.NewValidationThresholdResolver(paramsSetup.Provider, chainBridge)
-	validator := inference.NewValidator(
-		hostInfoCached,
-		chainRuntime.identity,
-		eng,
-		phase,
-		cfg.RuntimeVersion,
-		chainParams,
-		thresholds,
-		vocabularySizes,
-		cfg.VoteFalseOnFetchFailure,
-		cfg.EndValidation,
-	)
+	validator := newValidator(cfg, hostInfoCached, chainRuntime.identity, eng, phase, chainParams, thresholds, vocabularySizes)
 	validator.SetPayloadRPC(chainRuntime.signer, transport.RPCEndpointsFromEnv())
 	closers.Add(validator.ClosePayloadClients)
 

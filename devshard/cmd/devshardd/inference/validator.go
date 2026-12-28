@@ -143,7 +143,8 @@ func (v *Validator) Validate(ctx context.Context, req devshardpkg.ValidateReques
 		return nil, observability.Classify(observability.ReasonPayloadFetchErr, observability.WhereRuntimeValidate, fmt.Errorf("fetch payloads from executor: %w", err))
 	}
 
-	if _, err := completionapi.ModifyRequestBodyWithLogprobsMode(promptPayload, int32(req.InferenceID), v.chainParams.LogprobsMode()); err != nil {
+	logprobsMode := v.chainParams.LogprobsMode()
+	if _, err := completionapi.ModifyRequestBodyWithLogprobsMode(promptPayload, int32(req.InferenceID), logprobsMode); err != nil {
 		tagged := tagExecutorPayloadFault(err)
 		if verdict := executorFaultVerdict(ctx, v.phase, req, epochID, tagged, v.voteFalseOnFetchFailure); verdict != nil {
 			return verdict, nil
@@ -167,7 +168,7 @@ func (v *Validator) Validate(ctx context.Context, req devshardpkg.ValidateReques
 			return v.executeMLRequest(ctx, req.Model, req.EscrowID, body)
 		},
 		req.InputTokens, req.OutputTokens,
-		v.chainParams.LogprobsMode(),
+		logprobsMode,
 		v.vocabularySizes.Resolve(ctx, epochID, req.Model),
 		commonvalidation.DefaultShortOutputScoringPolicy.ForModel(req.Model),
 	)
@@ -181,7 +182,7 @@ func (v *Validator) Validate(ctx context.Context, req devshardpkg.ValidateReques
 			fmt.Errorf("evaluate validation result: %w", err))
 	}
 	if valid {
-		v.observeEnd(req, inferenceID, promptPayload, responsePayload, v.chainParams.LogprobsMode(), result)
+		v.observeEnd(req, inferenceID, promptPayload, responsePayload, logprobsMode, result)
 	}
 	return &devshardpkg.ValidateResult{Valid: valid}, nil
 }

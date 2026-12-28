@@ -8,6 +8,12 @@ import (
 // FinishReasonAbort is the finish_reason vLLM sets on a request it drops, for example when PoC takes the node.
 const FinishReasonAbort = "abort"
 
+// FinishReasonStop and FinishReasonToolCalls are the finish_reasons of an answer the model ended itself.
+const (
+	FinishReasonStop      = "stop"
+	FinishReasonToolCalls = "tool_calls"
+)
+
 // FinishReasons returns the finish_reason of every choice that carries one, in stream order.
 func FinishReasons(response CompletionResponse) []string {
 	var reasons []string
@@ -19,28 +25,63 @@ func FinishReasons(response CompletionResponse) []string {
 	return reasons
 }
 
-// IsAborted reports whether the ML node dropped the request: a choice ended as isAbortChoice says, or the choices carry neither a finish reason nor a token, which is all vLLM streams when it aborts before the first token. A stream with an error event is never aborted.
+// IsAborted reports whether the ML node dropped the request: a choice ended with "abort", or with "tool_calls" and an empty logprobs list, or no choice carries a finish reason or a logprobs entry. A stream with an error event is not aborted.
 func IsAborted(response CompletionResponse) bool {
-	if streamed, ok := response.(*StreamedCompletionResponse); ok {
-		if slices.ContainsFunc(streamed.Lines, carriesError) {
-			return false
-		}
+	if HasErrorEvent(response) {
+		return false
 	}
 	choices := choicesOf(response)
-	ended := false
+	hasFinishReason := false
 	for _, choice := range choices {
 		if isAbortChoice(choice) {
 			return true
 		}
-		ended = ended || choice.FinishReason != ""
+		hasFinishReason = hasFinishReason || choice.FinishReason != ""
 	}
-	return len(choices) > 0 && !ended && len(response.ExtractLogits()) == 0
+	return len(choices) > 0 && !hasFinishReason && len(response.ExtractLogits()) == 0
 }
 
-// isAbortChoice matches "abort", and the "tool_calls" vLLM writes over it once it has streamed a tool call: zero new tokens leave a present but empty logprobs list, where a finished answer carries its last token.
+// EndedAbortedWithoutTokens reports an aborted answer with no logprobs entry. An abort with tokens is still signed, even below min_tokens: see devshard/docs/inference-lifecycle.md.
+func (rt *ExecutorResponseProcessor) EndedAbortedWithoutTokens() bool {
+	if carriesLogprobsEntry(rt.jsonResponseBytes) || slices.ContainsFunc(rt.streamedResponse, func(line string) bool {
+		payload, ok := sseDataJSON(line)
+		return ok && carriesLogprobsEntry(payload)
+	}) {
+		return false
+	}
+	response, err := rt.GetResponse()
+	return err == nil && IsAborted(response) && len(response.ExtractLogits()) == 0
+}
+
+func carriesLogprobsEntry(body []byte) bool {
+	var answer struct {
+		Choices []struct {
+			Logprobs struct {
+				Content []struct{} `json:"content"`
+			} `json:"logprobs"`
+		} `json:"choices"`
+	}
+	if json.Unmarshal(body, &answer) != nil {
+		return false
+	}
+	for _, choice := range answer.Choices {
+		if len(choice.Logprobs.Content) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// HasErrorEvent reports whether a streamed response carries an error event, whatever shape its error takes.
+func HasErrorEvent(response CompletionResponse) bool {
+	streamed, ok := response.(*StreamedCompletionResponse)
+	return ok && slices.ContainsFunc(streamed.Lines, carriesError)
+}
+
+// vLLM writes "tool_calls" over "abort" once it has streamed a tool call: zero new tokens then leave a present but empty logprobs list, where a finished answer carries its last token.
 func isAbortChoice(choice Choice) bool {
 	emptyList := choice.Logprobs.Content != nil && len(choice.Logprobs.Content) == 0
-	return choice.FinishReason == FinishReasonAbort || (choice.FinishReason == "tool_calls" && emptyList)
+	return choice.FinishReason == FinishReasonAbort || (choice.FinishReason == FinishReasonToolCalls && emptyList)
 }
 
 // carriesError reports whether line is an error event, whatever shape its error takes.
@@ -53,7 +94,7 @@ func carriesError(line string) bool {
 		Error  json.RawMessage `json:"error"`
 		Object string          `json:"object"`
 	}
-	return json.Unmarshal(payload, &event) == nil && (carriesValue(event.Error) || event.Object == "error")
+	return json.Unmarshal(payload, &event) == nil && isErrorEvent(event.Error, event.Object)
 }
 
 func choicesOf(response CompletionResponse) []Choice {

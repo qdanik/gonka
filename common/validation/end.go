@@ -24,33 +24,36 @@ const (
 	endKindAppended = "appended"
 )
 
+// EndCause says why an ending was not judged.
+type EndCause string
+
 // Causes of an unjudged ending.
 const (
-	endCauseLogprobsMode = "logprobs_mode"
-	endCauseRequest      = "request"
-	endCauseSampling     = "sampling"
-	endCauseSeed         = "seed"
-	endCauseGrammar      = "grammar"
-	endCauseStored       = "stored"
-	endCauseEnding       = "ending"
-	endCauseReplay       = "replay"
-	endCauseReplayEnding = "replay_ending"
-	endCauseStopString   = "stop_string"
-	endCauseMasked       = "masked"
+	endCauseLogprobsMode EndCause = "logprobs_mode"
+	endCauseRequest      EndCause = "request"
+	endCauseSampling     EndCause = "sampling"
+	endCauseSeed         EndCause = "seed"
+	endCauseGrammar      EndCause = "grammar"
+	endCauseStored       EndCause = "stored"
+	endCauseEnding       EndCause = "ending"
+	endCauseReplay       EndCause = "replay"
+	endCauseReplayEnding EndCause = "replay_ending"
+	endCauseStopString   EndCause = "stop_string"
+	endCauseMasked       EndCause = "masked"
+	EndCausePanic        EndCause = "panic"
 )
 
-// endPlainLimit bounds the gap without noise in nats: it holds even where the recomputed noise does not fit the node.
+// endPlainLimit bounds the gap without noise, in nats, beside endGapLimit in tape.go. It guards against a node whose noise differs from the recomputed one.
 const endPlainLimit = 15.0
 
 // EndSignals is what JudgeEnd read, for the log. The gaps are how far the judged token sits behind the best other candidate.
 type EndSignals struct {
-	Cause                   string
+	Cause                   EndCause
 	Kind                    string
 	GapNoisy                float64
 	GapPlain                float64
-	Masked                  bool
 	NoisyLimitExceeded      bool
-	Finish                  string
+	FinishReason            string
 	Temperature, TopP, TopK *float64
 }
 
@@ -69,7 +72,7 @@ type endRequest struct {
 // JudgeEnd judges the ending of a stored answer from the replay the logprob comparison made, without calling the engine.
 func JudgeEnd(inferenceID string, promptPayload, responsePayload, replayResponse []byte, logprobsMode string) (EndVerdict, EndSignals) {
 	var signals EndSignals
-	unjudged := func(cause string) (EndVerdict, EndSignals) {
+	unjudged := func(cause EndCause) (EndVerdict, EndSignals) {
 		signals.Cause = cause
 		return EndUnjudged, signals
 	}
@@ -77,34 +80,18 @@ func JudgeEnd(inferenceID string, promptPayload, responsePayload, replayResponse
 	if !processedLogprobs(logprobsMode) {
 		return unjudged(endCauseLogprobsMode)
 	}
-	modified, err := completionapi.ModifyRequestBodyWithLogprobsMode(promptPayload, validationReplaySeed(inferenceID), logprobsMode)
-	if err != nil {
-		return unjudged(endCauseRequest)
-	}
-	var request endRequest
-	var requestMap map[string]interface{}
-	if json.Unmarshal(modified.NewBody, &request) != nil || json.Unmarshal(modified.NewBody, &requestMap) != nil {
-		return unjudged(endCauseRequest)
-	}
+	request, requestMap, seed, cause := readEndRequest(inferenceID, promptPayload, logprobsMode)
 	signals.Temperature, signals.TopP, signals.TopK = request.Temperature, request.TopP, request.TopK
-	if request.UseBeamSearch || request.IgnoreEOS || request.EnforcedTokens != nil || request.EnforcedStr != nil {
-		return unjudged(endCauseSampling)
-	}
-	// Parsed as the integer the engine reads: a float64 round trip changes a seed above 2^53.
-	seed, err := strconv.ParseUint(request.Seed.String(), 10, 63)
-	if err != nil {
-		return unjudged(endCauseSeed)
-	}
-	if completionapi.GrammarConstrained(requestMap) {
-		return unjudged(endCauseGrammar)
+	if cause != "" {
+		return unjudged(cause)
 	}
 
 	original, err := UnmarshalResponsePayload(responsePayload)
 	if err != nil {
 		return unjudged(endCauseStored)
 	}
-	signals.Finish = lastOf(completionapi.FinishReasons(original))
-	if !claimsNormalEnd(original, responsePayload, signals.Finish) {
+	signals.FinishReason = lastOf(completionapi.FinishReasons(original))
+	if !claimsNormalEnd(original, signals.FinishReason) {
 		return unjudged(endCauseEnding)
 	}
 	enforced, err := original.GetEnforcedTokens()
@@ -136,16 +123,10 @@ func JudgeEnd(inferenceID string, promptPayload, responsePayload, replayResponse
 		return unjudged(endCauseReplayEnding)
 	}
 
-	// A requested stop id is judged even if the replay ran past it: a validator without the vocabulary replays without the ids.
-	_, endsOnStopID := completionapi.StopTokenIDsOf(requestMap)[enforced.Tokens[answer-1].Token]
-	step := answer - 1
-	signals.Kind = endKindToken
-	if len(replayed) > answer && !endsOnStopID {
-		// A stop string ends an answer on an ordinary token, so an appended end token proves nothing.
-		if hasStopStrings(request.Stop) {
-			return unjudged(endCauseStopString)
-		}
-		step, signals.Kind = answer, endKindAppended
+	step, kind, cause := judgedPosition(request, requestMap, enforced.Tokens[answer-1].Token, answer, len(replayed))
+	signals.Kind = kind
+	if cause != "" {
+		return unjudged(cause)
 	}
 
 	end, ok := tokenID(replayed[step].Token)
@@ -162,7 +143,6 @@ func JudgeEnd(inferenceID string, promptPayload, responsePayload, replayResponse
 	greedy := request.Temperature != nil && *request.Temperature == 0
 	noisy, masked := lag(candidates, end, seed, uint32(step), greedy)
 	if masked {
-		signals.Masked, signals.NoisyLimitExceeded = true, true
 		return unjudged(endCauseMasked)
 	}
 	// Processed logprobs are logits over the temperature the engine sampled at.
@@ -178,9 +158,46 @@ func JudgeEnd(inferenceID string, promptPayload, responsePayload, replayResponse
 	return EndHonest, signals
 }
 
+func readEndRequest(inferenceID string, promptPayload []byte, logprobsMode string) (endRequest, map[string]interface{}, uint64, EndCause) {
+	modified, err := completionapi.ModifyRequestBodyWithLogprobsMode(promptPayload, validationReplaySeed(inferenceID), logprobsMode)
+	if err != nil {
+		return endRequest{}, nil, 0, endCauseRequest
+	}
+	var request endRequest
+	var requestMap map[string]interface{}
+	if json.Unmarshal(modified.NewBody, &request) != nil || json.Unmarshal(modified.NewBody, &requestMap) != nil {
+		return endRequest{}, nil, 0, endCauseRequest
+	}
+	if request.UseBeamSearch || request.IgnoreEOS || request.EnforcedTokens != nil || request.EnforcedStr != nil {
+		return request, requestMap, 0, endCauseSampling
+	}
+	// Parsed as the integer the engine reads: a float64 round trip changes a seed above 2^53.
+	seed, err := strconv.ParseUint(request.Seed.String(), 10, 63)
+	if err != nil {
+		return request, requestMap, 0, endCauseSeed
+	}
+	if completionapi.GrammarConstrained(requestMap) {
+		return request, requestMap, seed, endCauseGrammar
+	}
+	return request, requestMap, seed, ""
+}
+
+func judgedPosition(request endRequest, requestMap map[string]interface{}, lastStored string, answer, replayed int) (int, string, EndCause) {
+	// A requested stop id is judged even if the replay ran past it: a validator without the vocabulary replays without the ids.
+	_, endsOnStopID := completionapi.StopTokenIDsOf(requestMap)[lastStored]
+	if replayed <= answer || endsOnStopID {
+		return answer - 1, endKindToken, ""
+	}
+	// A stop string ends an answer on an ordinary token, so an appended end token proves nothing.
+	if hasStopStrings(request.Stop) {
+		return answer - 1, endKindToken, endCauseStopString
+	}
+	return answer, endKindAppended, ""
+}
+
 // claimsNormalEnd reports whether the stored answer says the model finished it: "stop", "tool_calls", or a [DONE] without any reason.
-func claimsNormalEnd(response completionapi.CompletionResponse, payload []byte, finish string) bool {
-	if _, failed := completionapi.IsTerminalErrorResponse(payload); failed || completionapi.IsAborted(response) {
+func claimsNormalEnd(response completionapi.CompletionResponse, finish string) bool {
+	if completionapi.HasErrorEvent(response) || completionapi.IsAborted(response) {
 		return false
 	}
 	if finish != "" {
@@ -195,7 +212,7 @@ func claimsNormalEnd(response completionapi.CompletionResponse, payload []byte, 
 
 // isNormalFinish reports whether reason says the model finished by itself.
 func isNormalFinish(reason string) bool {
-	return reason == "stop" || reason == "tool_calls"
+	return reason == completionapi.FinishReasonStop || reason == completionapi.FinishReasonToolCalls
 }
 
 func hasStopStrings(stop any) bool {

@@ -39,18 +39,22 @@ func endChunkJSON(p endPos) string {
 	return string(chunk)
 }
 
+func endStream(lines ...string) []byte {
+	return []byte("data: " + strings.Join(lines, "\n\ndata: ") + "\n\n")
+}
+
+func endChunks(positions []endPos) []string {
+	chunks := make([]string, 0, len(positions))
+	for _, p := range positions {
+		chunks = append(chunks, endChunkJSON(p))
+	}
+	return chunks
+}
+
 func endStored(t *testing.T, positions []endPos, tail ...string) []byte {
 	t.Helper()
-	events := []string{`data: {"id":"replay","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant"}}]}`}
-	for _, p := range positions {
-		events = append(events, "data: "+endChunkJSON(p))
-	}
-	for _, line := range tail {
-		events = append(events, "data: "+line)
-	}
-	payload, err := json.Marshal(map[string][]string{"events": events})
-	require.NoError(t, err)
-	return payload
+	lines := append([]string{roleOnlyChunk}, endChunks(positions)...)
+	return executorPayload(t, endStream(append(lines, tail...)...))
 }
 
 func storedStop(t *testing.T, positions []endPos) []byte {
@@ -59,14 +63,8 @@ func storedStop(t *testing.T, positions []endPos) []byte {
 }
 
 func endReplay(finish string, positions []endPos) []byte {
-	var sb strings.Builder
-	for _, p := range positions {
-		sb.WriteString("data: " + endChunkJSON(p) + "\n\n")
-	}
-	sb.WriteString("data: " + finishChunk(finish) + "\n\n")
-	sb.WriteString(`data: {"id":"replay","object":"chat.completion.chunk","choices":[],"usage":{"prompt_tokens":10,"completion_tokens":1,"total_tokens":11}}` + "\n\n")
-	sb.WriteString("data: [DONE]\n\n")
-	return []byte(sb.String())
+	usage := `{"id":"replay","object":"chat.completion.chunk","choices":[],"usage":{"prompt_tokens":10,"completion_tokens":1,"total_tokens":11}}`
+	return endStream(append(endChunks(positions), finishChunk(finish), usage, "[DONE]")...)
 }
 
 func endPrompt(fields string) []byte { return []byte(`{"messages":[]` + fields + `}`) }
@@ -80,7 +78,7 @@ type endCase struct {
 	replay  []byte
 	verdict EndVerdict
 	kind    string
-	cause   string
+	cause   EndCause
 }
 
 func runEndCases(t *testing.T, cases []endCase) {
@@ -98,7 +96,7 @@ func runEndCases(t *testing.T, cases []endCase) {
 }
 
 // Test flow:
-// 1. Store each answer shape of the design: cut at the start, cut mid answer, forged end token, last tokens missing, only the end token missing.
+// 1. Store an answer cut after one token, cut mid answer, cut with a forged end token, and one that lacks only its end token.
 // 2. Replay it with an end token that is either far behind the winner or the likely choice.
 // 3. Assert a cut is false_end on the appended or stored token, and a likely end is honest.
 func TestJudgeEnd_AnswerShapes(t *testing.T) {
@@ -136,6 +134,7 @@ func TestJudgeEnd_HonestEndingsAreNeverFalseEnd(t *testing.T) {
 		{name: "length limit", fields: `,"max_tokens":3`, stored: endStored(t, endText(), finishChunk("length"), "[DONE]"), replay: cutReplay, verdict: EndUnjudged, cause: endCauseEnding},
 		{name: "PoC abort with an empty probability list", stored: endStored(t, endText(), abortedFinalChunk, "[DONE]"), replay: cutReplay, verdict: EndUnjudged, cause: endCauseEnding},
 		{name: "PoC abort without a probability list", stored: endStored(t, endText(), finishChunk("abort"), "[DONE]"), replay: cutReplay, verdict: EndUnjudged, cause: endCauseEnding},
+		{name: "PoC abort after a streamed tool call", stored: endStored(t, endText(), toolAbortChunk, "[DONE]"), replay: cutReplay, verdict: EndUnjudged, cause: endCauseEnding},
 		{name: "unfinished cut without DONE", stored: endStored(t, endText()), replay: cutReplay, verdict: EndUnjudged, cause: endCauseEnding},
 		{name: "structured output", fields: `,"response_format":{"type":"json_object"}`, stored: storedStop(t, endText()), replay: cutReplay, verdict: EndUnjudged, cause: endCauseGrammar},
 	}
@@ -158,7 +157,7 @@ func TestJudgeEnd_UnjudgedCauses(t *testing.T) {
 		prompt []byte
 		stored []byte
 		replay []byte
-		cause  string
+		cause  EndCause
 	}{
 		{name: "raw logprobs", mode: "raw_logprobs", cause: endCauseLogprobsMode},
 		{name: "unreadable request", prompt: []byte(`not json`), cause: endCauseRequest},
@@ -171,6 +170,8 @@ func TestJudgeEnd_UnjudgedCauses(t *testing.T) {
 		{name: "unreadable stored body", stored: []byte(`garbage`), cause: endCauseStored},
 		{name: "stored answer without tokens", stored: endStored(t, nil, finishChunk("stop"), "[DONE]"), cause: endCauseStored},
 		{name: "errored stream", stored: endStored(t, endText(), `{"error":{"message":"boom","type":"InternalServerError","code":500}}`, "[DONE]"), cause: endCauseEnding},
+		{name: "stream with a string error", stored: endStored(t, endText(), `{"error":"boom"}`, "[DONE]"), cause: endCauseEnding},
+		{name: "stream with an error object without a message", stored: endStored(t, endText(), `{"object":"error","code":500}`, "[DONE]"), cause: endCauseEnding},
 		{name: "no replay", replay: []byte{}, cause: endCauseReplay},
 		{name: "unreadable replay", replay: []byte(`garbage`), cause: endCauseReplay},
 		{name: "short replay", replay: endReplay("stop", endText()[:2]), cause: endCauseReplay},
@@ -201,7 +202,7 @@ func TestJudgeEnd_UnjudgedCauses(t *testing.T) {
 
 // Test flow:
 // 1. Give the judged end token the logprob the sampler reports for a token it cut off.
-// 2. Assert the ending is unjudged as masked, and marked as one the noisy limit alone would flag.
+// 2. Assert the ending is unjudged as masked, with no noisy limit reported for a gap nobody computed.
 func TestJudgeEnd_MaskedEndTokenIsUnjudged(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -216,8 +217,7 @@ func TestJudgeEnd_MaskedEndTokenIsUnjudged(t *testing.T) {
 			verdict, signals := JudgeEnd(endInferenceID, endPrompt(""), storedStop(t, tc.stored), endReplay("stop", tc.replay), "processed_logprobs")
 			assert.Equal(t, EndUnjudged, verdict)
 			assert.Equal(t, endCauseMasked, signals.Cause)
-			assert.True(t, signals.Masked)
-			assert.True(t, signals.NoisyLimitExceeded)
+			assert.False(t, signals.NoisyLimitExceeded)
 		})
 	}
 }
@@ -276,20 +276,19 @@ func TestJudgeEnd_BothLimitsMustHold(t *testing.T) {
 // 2. Assert the noisy gap equals 12 plus the noise difference of that seed at the appended position, worked out outside this package from Philox4x32-10.
 func TestJudgeEnd_NoisyGapUsesTheSeedNoiseOfTheJudgedPosition(t *testing.T) {
 	for _, tc := range []struct {
-		name        string
-		inferenceID string
-		fields      string
-		answer      []endPos
-		gapNoisy    float64
+		name     string
+		fields   string
+		answer   []endPos
+		gapNoisy float64
 	}{
-		{name: "default seed, position 1", inferenceID: "715", answer: endText()[:1], gapNoisy: 12.920194},
-		{name: "default seed, position 3", inferenceID: "715", answer: endText(), gapNoisy: 14.545497},
-		{name: "request seed, position 1", inferenceID: "715", fields: `,"seed":12345`, answer: endText()[:1], gapNoisy: 21.300798},
-		{name: "request seed, position 3", inferenceID: "715", fields: `,"seed":12345`, answer: endText(), gapNoisy: 11.185849},
+		{name: "default seed, position 1", answer: endText()[:1], gapNoisy: 12.920194},
+		{name: "default seed, position 3", answer: endText(), gapNoisy: 14.545497},
+		{name: "request seed, position 1", fields: `,"seed":12345`, answer: endText()[:1], gapNoisy: 21.300798},
+		{name: "request seed, position 3", fields: `,"seed":12345`, answer: endText(), gapNoisy: 11.185849},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			replayed := append(append([]endPos{}, tc.answer...), eosAt(-12))
-			_, signals := JudgeEnd(tc.inferenceID, endPrompt(tc.fields), storedStop(t, tc.answer), endReplay("stop", replayed), "processed_logprobs")
+			_, signals := JudgeEnd(endInferenceID, endPrompt(tc.fields), storedStop(t, tc.answer), endReplay("stop", replayed), "processed_logprobs")
 			assert.InDelta(t, tc.gapNoisy, signals.GapNoisy, 1e-4)
 		})
 	}
@@ -301,7 +300,7 @@ func TestJudgeEnd_NoisyGapUsesTheSeedNoiseOfTheJudgedPosition(t *testing.T) {
 func TestJudgeEnd_LargeSeedKeepsTheIntegerTheEngineReads(t *testing.T) {
 	const seed = uint64(1234567890123456800)
 	replayed := append(endText(), eosAt(-12))
-	_, signals := JudgeEnd("715", endPrompt(`,"seed":1234567890123456789`), storedStop(t, endText()), endReplay("stop", replayed), "processed_logprobs")
+	_, signals := JudgeEnd(endInferenceID, endPrompt(`,"seed":1234567890123456789`), storedStop(t, endText()), endReplay("stop", replayed), "processed_logprobs")
 	want, _ := lag(map[int]float64{2: -12, 500: 0}, 2, seed, 3, false)
 	require.Empty(t, signals.Cause)
 	assert.InDelta(t, want, signals.GapNoisy, 1e-9)

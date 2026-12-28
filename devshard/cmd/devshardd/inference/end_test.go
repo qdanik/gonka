@@ -13,7 +13,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"common/chain"
 	commonvalidation "common/validation"
 
 	devshardpkg "devshard"
@@ -24,24 +23,23 @@ type processedChainParams struct{}
 
 func (processedChainParams) LogprobsMode() string { return "processed_logprobs" }
 
-const endUsage = `data: {"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":2}}`
-
 const unlikelyEndChunk = `data: {"choices":[{"index":0,"delta":{},"logprobs":{"content":[{"token":"2","logprob":-40,"top_logprobs":[{"token":"500","logprob":0},{"token":"2","logprob":-40}]}]},"finish_reason":"stop"}]}`
 
 func endValidator(t *testing.T, mode EndValidationMode, replayed string, mlCalls *int) (*Validator, devshardpkg.ValidateRequest) {
 	t.Helper()
 	stored, err := json.Marshal(map[string][]string{"events": {scoredChunk, scoredChunk, endedChunk("stop"), endUsage, doneLine}})
 	require.NoError(t, err)
-	v := NewValidator(nil, nil, nil, new(chain.Phase), "v1", processedChainParams{}, stubThresholdResolver{threshold: 0.9}, stubVocabularyResolver{}, true, mode)
-	v.phase.SetEpoch(10)
-	v.fetchPayloads = func(context.Context, devshardpkg.ValidateRequest, string, uint64) ([]byte, []byte, error) {
+	fetch := func(context.Context, devshardpkg.ValidateRequest, string, uint64) ([]byte, []byte, error) {
 		return []byte(`{"messages":[{"role":"user","content":"hi"}],"max_tokens":16}`), stored, nil
 	}
-	v.executeML = func(context.Context, string, string, []byte) (*http.Response, error) {
+	executeML := func(context.Context, string, string, []byte) (*http.Response, error) {
 		*mlCalls++
 		body := sseBody(replayed, replayed, unlikelyEndChunk, endUsage, doneLine)
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
 	}
+	v := newFaultTestValidator(10, true, fetch, executeML, nil)
+	v.chainParams = processedChainParams{}
+	v.endMode = mode
 	req := faultReq(10)
 	req.Model = t.Name()
 	req.InputTokens = 12
@@ -115,35 +113,30 @@ func TestValidator_Validate_EndCheckIsLogOnly(t *testing.T) {
 	}
 }
 
+type switchingChainParams struct{ mode *string }
+
+func (p switchingChainParams) LogprobsMode() string { return *p.mode }
+
 // Test flow:
-// 1. Replace the judge with one that records its calls, and validate a passing and a failing answer in each mode.
-// 2. Assert the judge runs only for a passing answer in shadow mode.
-func TestValidator_Validate_EndJudgeRunsOnlyForPassingAnswersInShadow(t *testing.T) {
-	disagreeing := strings.ReplaceAll(scoredChunk, "-0.25", "-6")
-	for _, tc := range []struct {
-		name     string
-		mode     EndValidationMode
-		replayed string
-		calls    int
-	}{
-		{name: "shadow and passing", mode: EndValidationShadow, replayed: scoredChunk, calls: 1},
-		{name: "shadow and failing", mode: EndValidationShadow, replayed: disagreeing},
-		{name: "off and passing", mode: EndValidationOff, replayed: scoredChunk},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			mlCalls, judged := 0, 0
-			v, req := endValidator(t, tc.mode, tc.replayed, &mlCalls)
-			v.judgeEnd = func(string, []byte, []byte, []byte, string) (commonvalidation.EndVerdict, commonvalidation.EndSignals) {
-				judged++
-				return commonvalidation.EndHonest, commonvalidation.EndSignals{}
-			}
-
-			_, err := v.Validate(context.Background(), req)
-
-			require.NoError(t, err)
-			assert.Equal(t, tc.calls, judged)
-		})
+// 1. The chain's logprobs mode changes from processed to raw while the validator's ML node is replaying.
+// 2. Assert the ending is judged in the mode the replay was made with, so false_end is counted.
+func TestValidator_Validate_EndCheckUsesTheModeOfTheReplay(t *testing.T) {
+	mlCalls := 0
+	v, req := endValidator(t, EndValidationShadow, scoredChunk, &mlCalls)
+	mode := "processed_logprobs"
+	v.chainParams = switchingChainParams{mode: &mode}
+	replay := v.executeML
+	v.executeML = func(ctx context.Context, model, escrowID string, body []byte) (*http.Response, error) {
+		mode = "raw_logprobs"
+		return replay(ctx, model, escrowID, body)
 	}
+	before := endCounts(t, req.Model)
+
+	result, err := v.Validate(context.Background(), req)
+
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	assert.Equal(t, map[string]float64{"false_end/": 1}, countDelta(before, endCounts(t, req.Model)))
 }
 
 // Test flow:

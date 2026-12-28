@@ -23,14 +23,13 @@ const abortedChunk = `data: {"choices":[{"index":0,"delta":{},"logprobs":{"conte
 // 2. The validator replays the same tokens and ends with "stop".
 // 3. Assert the vote is Valid:true.
 func TestValidator_Validate_ExecutorAbortedAnswerVotesValid(t *testing.T) {
-	const usage = `data: {"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":2}}`
-	stored, err := json.Marshal(map[string][]string{"events": {scoredChunk, scoredChunk, abortedChunk, usage, doneLine}})
+	stored, err := json.Marshal(map[string][]string{"events": {scoredChunk, scoredChunk, abortedChunk, endUsage, doneLine}})
 	require.NoError(t, err)
 	fetch := func(context.Context, devshardpkg.ValidateRequest, string, uint64) ([]byte, []byte, error) {
 		return []byte(`{"messages":[{"role":"user","content":"hi"}],"max_tokens":16}`), stored, nil
 	}
 	executeML := func(context.Context, string, string, []byte) (*http.Response, error) {
-		body := sseBody(scoredChunk, scoredChunk, endedChunk("stop"), usage, doneLine)
+		body := sseBody(scoredChunk, scoredChunk, endedChunk("stop"), endUsage, doneLine)
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
 	}
 	req := faultReq(10)

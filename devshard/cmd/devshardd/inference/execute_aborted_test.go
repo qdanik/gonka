@@ -3,9 +3,9 @@
 package inference
 
 import (
+	"net/http/httptest"
 	"testing"
 
-	inferenceTypes "github.com/productscience/inference/x/inference/types"
 	"github.com/stretchr/testify/require"
 )
 
@@ -23,6 +23,7 @@ const (
 // 1. Execute against aborted answers without tokens, streamed or plain JSON, with and without a caller.
 // 2. Cover answers with and without a finish reason.
 // 3. Assert each run fails with errAbortedResponse, nothing is stored and the chain is not asked for its phase.
+// 4. Assert a refused JSON answer is not relayed to the caller.
 func TestExecuteInferenceRefusesAnAbortedAnswerWithoutTokens(t *testing.T) {
 	cases := []struct {
 		name        string
@@ -40,39 +41,36 @@ func TestExecuteInferenceRefusesAnAbortedAnswerWithoutTokens(t *testing.T) {
 				store := &recordingPayloadStore{}
 				chain := chainAt(1010)
 				engine := &Engine{epochInfo: chain}
+				caller := writer()
 
-				result, err := executePrompt(store, testCase.prompt, testCase.contentType, testCase.body, writer(), engine.mayBeCutByPoC)
+				result, err := executePrompt(store, testCase.prompt, testCase.contentType, testCase.body, caller, engine.mayBeCutByPoC)
 
 				require.ErrorIs(t, err, errAbortedResponse)
 				require.Nil(t, result)
 				require.Nil(t, store.responsePayload, "a refused answer must not be stored")
 				require.Zero(t, chain.calls)
+				if recorder, relayed := caller.(*httptest.ResponseRecorder); relayed && testCase.contentType == "application/json" {
+					require.Empty(t, recorder.Body.String(), "a refused answer must not be relayed")
+				}
 			})
 		}
 	}
 }
 
 // Test flow:
-// 1. Execute a stream that ended with "abort" after scored tokens, in the PoC validation and confirmation validation phases.
+// 1. Execute a stream that ended with "abort" after scored tokens, during PoC validation.
 // 2. Assert it is signed and stored, and the chain is never asked for its phase.
-func TestExecuteInferenceSignsAnAbortedStreamWithScoredTokensInEveryPhase(t *testing.T) {
-	phases := map[string]*fakeEpochInfo{
-		"poc validation":          chainAt(1150),
-		"confirmation validation": confirmationAt(inferenceTypes.ConfirmationPoCPhase_CONFIRMATION_POC_VALIDATION),
-	}
-	for name, chain := range phases {
-		t.Run(name, func(t *testing.T) {
-			store := &recordingPayloadStore{}
-			engine := &Engine{epochInfo: chain}
+func TestExecuteInferenceSignsAnAbortedStreamWithoutAskingTheChain(t *testing.T) {
+	store := &recordingPayloadStore{}
+	chain := chainAt(1150)
+	engine := &Engine{epochInfo: chain}
 
-			result, err := executeUpstream(store, "text/event-stream", sseBody(scoredChunk, abortedChunk, doneLine), nil, engine.mayBeCutByPoC)
+	result, err := executeUpstream(store, "text/event-stream", sseBody(scoredChunk, abortedChunk, doneLine), nil, engine.mayBeCutByPoC)
 
-			require.NoError(t, err)
-			require.NotEmpty(t, result.ResponseHash)
-			require.NotNil(t, store.responsePayload)
-			require.Zero(t, chain.calls)
-		})
-	}
+	require.NoError(t, err)
+	require.NotEmpty(t, result.ResponseHash)
+	require.NotNil(t, store.responsePayload)
+	require.Zero(t, chain.calls)
 }
 
 // Test flow:

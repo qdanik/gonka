@@ -63,18 +63,25 @@ func TestExecuteValidation_AbortedShortReplayIsDeferred(t *testing.T) {
 }
 
 // Test flow:
-// 1. The replay is a role chunk, a usage chunk with no choices and zero completion tokens, and [DONE].
+// 1. The replay has no tokens: only a role chunk, or an "abort" ending, then a usage chunk with zero completion tokens and [DONE].
 // 2. Check it against a normal stored answer and against the empty sentinel.
-// 3. Assert both return ErrReplayAborted and no result.
-func TestExecuteValidation_TokenlessReplayWithoutFinishReasonIsDeferred(t *testing.T) {
-	replay := replaySSE(nil, true, true, roleOnlyChunk)
-	for name, stored := range map[string]string{"stored answer": "42", "empty sentinel": "<EMPTY>"} {
-		t.Run(name, func(t *testing.T) {
+// 3. Assert each returns ErrReplayAborted and no result.
+func TestExecuteValidation_TokenlessAbortedReplayIsDeferred(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		stored     string
+		finalChunk string
+	}{
+		{name: "stored answer, no finish reason", stored: "42", finalChunk: roleOnlyChunk},
+		{name: "empty sentinel, no finish reason", stored: "<EMPTY>", finalChunk: roleOnlyChunk},
+		{name: "empty sentinel, abort", stored: "<EMPTY>", finalChunk: finishChunk("abort")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			result, err := ExecuteValidation(
 				context.Background(), "713",
 				minimalPrompt,
-				responsePayloadJSON(stored, -0.5),
-				staticExecutor(http.StatusOK, replay),
+				responsePayloadJSON(tc.stored, -0.5),
+				staticExecutor(http.StatusOK, replaySSE(nil, true, true, tc.finalChunk)),
 				10, 100, "processed_logprobs", 0,
 			)
 			require.ErrorIs(t, err, ErrReplayAborted)
@@ -105,23 +112,11 @@ func TestExecuteValidation_TokenlessFinishedReplayIsScored(t *testing.T) {
 }
 
 // Test flow:
-// 1. The executor stored the empty sentinel, so the replay runs without enforced tokens.
-// 2. A replay aborted before its first token is deferred, not "prompt is servable".
-// 3. A replay that the node finished ("stop") keeps that invalid verdict.
-func TestExecuteValidation_AbortedEmptySentinelReplayIsDeferred(t *testing.T) {
-	aborted := replaySSE(nil, true, true, finishChunk("abort"))
-	result, err := ExecuteValidation(
-		context.Background(), "711",
-		minimalPrompt,
-		responsePayloadJSON("<EMPTY>", -0.5),
-		staticExecutor(http.StatusOK, aborted),
-		0, 0, "processed_logprobs", 0,
-	)
-	require.ErrorIs(t, err, ErrReplayAborted)
-	assert.Nil(t, result)
-
+// 1. The executor stored the empty sentinel, and the node finishes the replay with a token and "stop".
+// 2. Assert the answer is invalid, because the prompt is servable.
+func TestExecuteValidation_ServedEmptySentinelReplayIsInvalid(t *testing.T) {
 	served := replaySSE(replayPositions([]float64{-0.5}, 0), true, true, finishChunk("stop"))
-	result, err = ExecuteValidation(
+	result, err := ExecuteValidation(
 		context.Background(), "711",
 		minimalPrompt,
 		responsePayloadJSON("<EMPTY>", -0.5),

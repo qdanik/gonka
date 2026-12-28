@@ -171,8 +171,8 @@ func loadRuntimeConfig(args []string, protocolVersion, linkBinaryVersion string)
 		ValidationRetryInterval:     retryInterval,
 		ValidationLeaseTTL:          leaseTTL,
 		VoteFalseOnFetchFailure:     envBoolOr("DEVSHARD_VALIDATION_VOTE_FALSE_ON_FETCH_FAILURE", true),
-		ShutdownGrace:               shutdownGrace,
 		EndValidation:               endValidation,
+		ShutdownGrace:               shutdownGrace,
 		Node:                        loadNodeConfigFromEnv(),
 	}, nil
 }

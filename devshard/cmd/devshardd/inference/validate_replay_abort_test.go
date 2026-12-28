@@ -3,7 +3,6 @@
 package inference
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -23,15 +22,8 @@ import (
 	"devshard/storage"
 )
 
-func replayStreamWithFinish(tokens []string, finishReason string, promptTokens int) []byte {
-	var sb strings.Builder
-	for _, token := range tokens {
-		fmt.Fprintf(&sb, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"x\"},\"logprobs\":{\"content\":[{\"token\":%q,\"logprob\":-0.1,\"top_logprobs\":[{\"token\":%q,\"logprob\":-0.1}]}]}}]}\n\n", token, token)
-	}
-	fmt.Fprintf(&sb, "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":%q}]}\n\n", finishReason)
-	fmt.Fprintf(&sb, "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":%d,\"completion_tokens\":%d}}\n\n", promptTokens, len(tokens))
-	sb.WriteString("data: [DONE]\n\n")
-	return []byte(sb.String())
+func replayedChunk(token string) string {
+	return fmt.Sprintf(`data: {"choices":[{"index":0,"delta":{"content":"x"},"logprobs":{"content":[{"token":%q,"logprob":-0.1,"top_logprobs":[{"token":%q,"logprob":-0.1}]}]}}]}`, token, token)
 }
 
 // Test flow:
@@ -70,7 +62,7 @@ func TestValidator_Validate_AbortedReplayDefersInsteadOfVotingFalse(t *testing.T
 		{name: "abort", storedFinish: "stop", finishReason: "abort", wantDeferred: true},
 		{name: "length", storedFinish: "stop", finishReason: "length"},
 		{name: "stop", storedFinish: "stop", finishReason: "stop"},
-		{name: "executor_abort_replay_stop", storedFinish: "abort", finishReason: "stop"},
+		{name: "executor abort, replay stop", storedFinish: "abort", finishReason: "stop"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stored := []byte(`{"id":"test","object":"chat.completion","choices":[{"index":0,"finish_reason":"` + tc.storedFinish + `","logprobs":{"content":[` + strings.Join(positions, ",") + `]}}]}`)
@@ -80,8 +72,8 @@ func TestValidator_Validate_AbortedReplayDefersInsteadOfVotingFalse(t *testing.T
 			replays := 0
 			executeML := func(context.Context, string, string, []byte) (*http.Response, error) {
 				replays++
-				body := replayStreamWithFinish([]string{"1", "2"}, tc.finishReason, 12)
-				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(body))}, nil
+				body := sseBody(replayedChunk("1"), replayedChunk("2"), endedChunk(tc.finishReason), endUsage, doneLine)
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
 			}
 			leases := &stubLeases{acquireFn: func(context.Context, string, uint64, uint64, storage.LeaseOwner) (bool, error) {
 				return true, nil
