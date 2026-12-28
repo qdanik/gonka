@@ -6,6 +6,8 @@ import (
 	"strings"
 )
 
+// The tape is the sampling noise that vLLM generates from the request seed.
+
 // maskedLogprob is at or above what the engine reports for a token its sampler masked out.
 const maskedLogprob = -9000.0
 

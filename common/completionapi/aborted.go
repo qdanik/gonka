@@ -8,7 +8,7 @@ import (
 // FinishReasonAbort is the finish_reason vLLM sets on a request it drops, for example when PoC takes the node.
 const FinishReasonAbort = "abort"
 
-// FinishReasonStop and FinishReasonToolCalls are the finish_reasons of an answer the model ended itself.
+// FinishReasonStop and FinishReasonToolCalls are the finish_reasons of an answer the model ended. vLLM also writes "tool_calls" over an abort: see isAbortChoice.
 const (
 	FinishReasonStop      = "stop"
 	FinishReasonToolCalls = "tool_calls"
@@ -53,6 +53,7 @@ func (rt *ExecutorResponseProcessor) EndedAbortedWithoutTokens() bool {
 	return err == nil && IsAborted(response) && len(response.ExtractLogits()) == 0
 }
 
+// carriesLogprobsEntry is a cheap first look at the chat form only. EndedAbortedWithoutTokens decides the rest on the parsed response.
 func carriesLogprobsEntry(body []byte) bool {
 	var answer struct {
 		Choices []struct {

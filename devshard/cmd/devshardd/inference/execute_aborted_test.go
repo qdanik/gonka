@@ -49,7 +49,7 @@ func TestExecuteInferenceRefusesAnAbortedAnswerWithoutTokens(t *testing.T) {
 				require.Nil(t, result)
 				require.Nil(t, store.responsePayload, "a refused answer must not be stored")
 				require.Zero(t, chain.calls)
-				if recorder, relayed := caller.(*httptest.ResponseRecorder); relayed && testCase.contentType == "application/json" {
+				if recorder, hasCaller := caller.(*httptest.ResponseRecorder); hasCaller && testCase.contentType == "application/json" {
 					require.Empty(t, recorder.Body.String(), "a refused answer must not be relayed")
 				}
 			})

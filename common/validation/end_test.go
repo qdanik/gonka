@@ -87,7 +87,7 @@ func runEndCases(t *testing.T, cases []endCase) {
 		t.Run(tc.name, func(t *testing.T) {
 			verdict, signals := JudgeEnd(endInferenceID, endPrompt(tc.fields), tc.stored, tc.replay, "processed_logprobs")
 			assert.Equal(t, tc.verdict, verdict, "signals %+v", signals)
-			if tc.verdict != EndUnjudged {
+			if tc.verdict != EndUnjudged || tc.kind != "" {
 				assert.Equal(t, tc.kind, signals.Kind, "signals %+v", signals)
 			}
 			assert.Equal(t, tc.cause, signals.Cause, "signals %+v", signals)
@@ -103,11 +103,13 @@ func TestJudgeEnd_AnswerShapes(t *testing.T) {
 	oneToken := []endPos{{token: "11", logprob: -0.1}}
 	cutReplay := endReplay("stop", textThen(eosAt(-40)))
 	nonStreamed := []byte(`{"id":"x","object":"chat.completion","choices":[{"index":0,"finish_reason":"stop","logprobs":{"content":[{"token":"11","logprob":-0.1,"top_logprobs":[{"token":"11","logprob":-0.1}]},{"token":"12","logprob":-0.1,"top_logprobs":[{"token":"12","logprob":-0.1}]},{"token":"13","logprob":-0.1,"top_logprobs":[{"token":"13","logprob":-0.1}]}]}}]}`)
+	toolCallWithToken := `{"id":"x","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"logprobs":{"content":[{"token":"13","logprob":-0.1,"top_logprobs":[{"token":"13","logprob":-0.1}]}]},"finish_reason":"tool_calls"}],"usage":null}`
 	runEndCases(t, []endCase{
 		{name: "one token then DONE", stored: endStored(t, oneToken, "[DONE]"), replay: endReplay("stop", append(oneToken, eosAt(-40))), verdict: EndFalse, kind: endKindAppended},
 		{name: "cut with finish stop", stored: storedStop(t, endText()), replay: cutReplay, verdict: EndFalse, kind: endKindAppended},
 		{name: "cut with bare DONE", stored: endStored(t, endText(), "[DONE]"), replay: cutReplay, verdict: EndFalse, kind: endKindAppended},
 		{name: "cut claiming tool calls", stored: endStored(t, endText(), finishChunk("tool_calls"), "[DONE]"), replay: cutReplay, verdict: EndFalse, kind: endKindAppended},
+		{name: "cut by an abort after a tool call", stored: endStored(t, endText()[:2], toolCallWithToken, "[DONE]"), replay: cutReplay, verdict: EndFalse, kind: endKindAppended},
 		{name: "cut in a non-streamed answer", stored: nonStreamed, replay: cutReplay, verdict: EndFalse, kind: endKindAppended},
 		{name: "cut with an empty stop list", fields: `,"stop":[]`, stored: storedStop(t, endText()), replay: cutReplay, verdict: EndFalse, kind: endKindAppended},
 		{name: "cut with an empty stop string", fields: `,"stop":""`, stored: storedStop(t, endText()), replay: cutReplay, verdict: EndFalse, kind: endKindAppended},
@@ -127,8 +129,8 @@ func TestJudgeEnd_HonestEndingsAreNeverFalseEnd(t *testing.T) {
 	ended := textThen(eosAt(-0.001))
 	rows := []endCase{
 		{name: "stop string ends on an ordinary token", fields: `,"stop":["END"]`, stored: storedStop(t, endText()), replay: endReplay("stop", endText()), verdict: EndHonest, kind: endKindToken},
-		{name: "stop list and the replay appends an end token", fields: `,"stop":["END"]`, stored: storedStop(t, endText()), replay: cutReplay, verdict: EndUnjudged, cause: endCauseStopString},
-		{name: "stop string and the replay appends an end token", fields: `,"stop":"END"`, stored: storedStop(t, endText()), replay: cutReplay, verdict: EndUnjudged, cause: endCauseStopString},
+		{name: "stop list and the replay appends an end token", fields: `,"stop":["END"]`, stored: storedStop(t, endText()), replay: cutReplay, verdict: EndUnjudged, kind: endKindAppended, cause: endCauseStopString},
+		{name: "stop string and the replay appends an end token", fields: `,"stop":"END"`, stored: storedStop(t, endText()), replay: cutReplay, verdict: EndUnjudged, kind: endKindAppended, cause: endCauseStopString},
 		{name: "second end token", stored: storedStop(t, secondEnd), replay: endReplay("stop", secondEnd), verdict: EndHonest, kind: endKindToken},
 		{name: "tool calls", stored: endStored(t, ended, finishChunk("tool_calls"), "[DONE]"), replay: endReplay("tool_calls", ended), verdict: EndHonest, kind: endKindToken},
 		{name: "length limit", fields: `,"max_tokens":3`, stored: endStored(t, endText(), finishChunk("length"), "[DONE]"), replay: cutReplay, verdict: EndUnjudged, cause: endCauseEnding},

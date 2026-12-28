@@ -29,6 +29,7 @@ type EndCause string
 
 // Causes of an unjudged ending.
 const (
+	endCauseNone         EndCause = ""
 	endCauseLogprobsMode EndCause = "logprobs_mode"
 	endCauseRequest      EndCause = "request"
 	endCauseSampling     EndCause = "sampling"
@@ -82,7 +83,7 @@ func JudgeEnd(inferenceID string, promptPayload, responsePayload, replayResponse
 	}
 	request, requestMap, seed, cause := readEndRequest(inferenceID, promptPayload, logprobsMode)
 	signals.Temperature, signals.TopP, signals.TopK = request.Temperature, request.TopP, request.TopK
-	if cause != "" {
+	if cause != endCauseNone {
 		return unjudged(cause)
 	}
 
@@ -125,7 +126,7 @@ func JudgeEnd(inferenceID string, promptPayload, responsePayload, replayResponse
 
 	step, kind, cause := judgedPosition(request, requestMap, enforced.Tokens[answer-1].Token, answer, len(replayed))
 	signals.Kind = kind
-	if cause != "" {
+	if cause != endCauseNone {
 		return unjudged(cause)
 	}
 
@@ -179,20 +180,20 @@ func readEndRequest(inferenceID string, promptPayload []byte, logprobsMode strin
 	if completionapi.GrammarConstrained(requestMap) {
 		return request, requestMap, seed, endCauseGrammar
 	}
-	return request, requestMap, seed, ""
+	return request, requestMap, seed, endCauseNone
 }
 
-func judgedPosition(request endRequest, requestMap map[string]interface{}, lastStored string, answer, replayed int) (int, string, EndCause) {
+func judgedPosition(request endRequest, requestMap map[string]interface{}, lastStored string, answerLength, replayLength int) (int, string, EndCause) {
 	// A requested stop id is judged even if the replay ran past it: a validator without the vocabulary replays without the ids.
 	_, endsOnStopID := completionapi.StopTokenIDsOf(requestMap)[lastStored]
-	if replayed <= answer || endsOnStopID {
-		return answer - 1, endKindToken, ""
+	if replayLength <= answerLength || endsOnStopID {
+		return answerLength - 1, endKindToken, endCauseNone
 	}
 	// A stop string ends an answer on an ordinary token, so an appended end token proves nothing.
 	if hasStopStrings(request.Stop) {
-		return answer - 1, endKindToken, endCauseStopString
+		return answerLength, endKindAppended, endCauseStopString
 	}
-	return answer, endKindAppended, ""
+	return answerLength, endKindAppended, endCauseNone
 }
 
 // claimsNormalEnd reports whether the stored answer says the model finished it: "stop", "tool_calls", or a [DONE] without any reason.

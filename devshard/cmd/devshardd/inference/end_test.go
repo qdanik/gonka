@@ -19,9 +19,9 @@ import (
 	"devshard/observability"
 )
 
-type processedChainParams struct{}
+type chainParamsFunc func() string
 
-func (processedChainParams) LogprobsMode() string { return "processed_logprobs" }
+func (f chainParamsFunc) LogprobsMode() string { return f() }
 
 const unlikelyEndChunk = `data: {"choices":[{"index":0,"delta":{},"logprobs":{"content":[{"token":"2","logprob":-40,"top_logprobs":[{"token":"500","logprob":0},{"token":"2","logprob":-40}]}]},"finish_reason":"stop"}]}`
 
@@ -38,7 +38,7 @@ func endValidator(t *testing.T, mode EndValidationMode, replayed string, mlCalls
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
 	}
 	v := newFaultTestValidator(10, true, fetch, executeML, nil)
-	v.chainParams = processedChainParams{}
+	v.chainParams = chainParamsFunc(func() string { return "processed_logprobs" })
 	v.endMode = mode
 	req := faultReq(10)
 	req.Model = t.Name()
@@ -113,18 +113,17 @@ func TestValidator_Validate_EndCheckIsLogOnly(t *testing.T) {
 	}
 }
 
-type switchingChainParams struct{ mode *string }
-
-func (p switchingChainParams) LogprobsMode() string { return *p.mode }
-
 // Test flow:
 // 1. The chain's logprobs mode changes from processed to raw while the validator's ML node is replaying.
 // 2. Assert the ending is judged in the mode the replay was made with, so false_end is counted.
 func TestValidator_Validate_EndCheckUsesTheModeOfTheReplay(t *testing.T) {
 	mlCalls := 0
 	v, req := endValidator(t, EndValidationShadow, scoredChunk, &mlCalls)
-	mode := "processed_logprobs"
-	v.chainParams = switchingChainParams{mode: &mode}
+	mode, reads := "processed_logprobs", 0
+	v.chainParams = chainParamsFunc(func() string {
+		reads++
+		return mode
+	})
 	replay := v.executeML
 	v.executeML = func(ctx context.Context, model, escrowID string, body []byte) (*http.Response, error) {
 		mode = "raw_logprobs"
@@ -137,6 +136,13 @@ func TestValidator_Validate_EndCheckUsesTheModeOfTheReplay(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	assert.Equal(t, map[string]float64{"false_end/": 1}, countDelta(before, endCounts(t, req.Model)))
+	assert.Equal(t, 1, reads, "one logprobs mode read per Validate")
+}
+
+func TestNewValidatorKeepsTheEndValidationMode(t *testing.T) {
+	for _, mode := range []EndValidationMode{EndValidationShadow, EndValidationOff} {
+		require.Equal(t, mode, NewValidator(nil, nil, nil, nil, "v1", nil, nil, nil, true, mode).endMode)
+	}
 }
 
 // Test flow:

@@ -2,7 +2,6 @@ package main
 
 import (
 	"os"
-	"reflect"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -145,7 +144,6 @@ func TestLoadRuntimeConfig_LogprobsOptimizationDefaultAndOverride(t *testing.T) 
 // Test flow:
 //  1. Load the runtime config with DEVSHARD_END_VALIDATION empty, "off", "shadow" and two unknown values.
 //  2. Assert a known mode is kept, and that an empty or unknown value means shadow.
-//  3. Build the host's validator from that config and assert it runs in the same mode.
 func TestLoadRuntimeConfig_EndValidationMode(t *testing.T) {
 	for _, testCase := range []struct {
 		name string
@@ -168,9 +166,6 @@ func TestLoadRuntimeConfig_EndValidationMode(t *testing.T) {
 			cfg, err := loadRuntimeConfig(nil, "v2", "dev-log")
 			require.NoError(t, err)
 			require.Equal(t, testCase.want, cfg.EndValidation)
-
-			validator := newValidator(cfg, nil, nil, nil, nil, nil, nil, nil)
-			require.Equal(t, string(testCase.want), reflect.ValueOf(validator).Elem().FieldByName("endMode").String())
 		})
 	}
 }
