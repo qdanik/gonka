@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -29,6 +30,8 @@ import (
 	"devshard/transport/rpcserver"
 	"devshard/types"
 )
+
+const hugeRetryAfterSeconds = "20211507185753197"
 
 func TestFetchSignedPayloads_RPCWhenOptedIn(t *testing.T) {
 	httpguard.SetAllowPrivate(true)
@@ -243,6 +246,11 @@ func TestFetchPayloadsWithRateLimitRetry_StopDuringWaitDoesNotVote(t *testing.T)
 	})
 }
 
+// Test flow:
+// 1. The retry delay is 30s and its cap 60s.
+// 2. No Retry-After, or a shorter one, waits the delay, and a longer one wins.
+// 3. A Retry-After beyond the cap, including one that would overflow a duration, waits the cap.
+// 4. escrow_lookup_limited without Retry-After waits the lookup minute.
 func TestPayloadRateLimitWait(t *testing.T) {
 	setPayloadRateLimitRetryDelay(t, 30*time.Second, 60*time.Second)
 	withRetryAfter := func(v string) error {
@@ -256,6 +264,7 @@ func TestPayloadRateLimitWait(t *testing.T) {
 	require.Equal(t, 30*time.Second, payloadRateLimitWait(withRetryAfter("1")))
 	require.Equal(t, 45*time.Second, payloadRateLimitWait(withRetryAfter("45")))
 	require.Equal(t, 60*time.Second, payloadRateLimitWait(withRetryAfter("600")))
+	require.Equal(t, 60*time.Second, payloadRateLimitWait(withRetryAfter(hugeRetryAfterSeconds)))
 
 	lookup := connect.NewError(connect.CodeResourceExhausted, errors.New("too many escrow lookups"))
 	lookup.Meta().Set(transport.HeaderDevshardError, transport.DevshardErrorEscrowLookupLimited)
@@ -397,6 +406,201 @@ func TestFetchSignedPayloads_RPCRespectsMaxBytes(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, body, resp.ResponsePayload)
 	})
+}
+
+type attachRefusingExecutor struct {
+	rpc      *transport.RPCClient
+	attaches atomic.Int32
+	elapsed  atomic.Int64
+	waiting  chan struct{}
+	admit    chan struct{}
+	watching chan struct{}
+}
+
+func newAttachRefusingExecutor(t *testing.T, refusals int32) *attachRefusingExecutor {
+	t.Helper()
+	httpguard.SetAllowPrivate(true)
+	e := &attachRefusingExecutor{
+		waiting:  make(chan struct{}, 4),
+		admit:    make(chan struct{}),
+		watching: make(chan struct{}, 4),
+	}
+	hostAddr := testutil.MustGenerateKey(t).Address()
+	peer := testutil.MustGenerateKey(t)
+	auth := rpcserver.NewPeerAuthHandler(signing.NewSecp256k1Verifier(), hostAddr, rpcserver.PeerAuthConfig{Heartbeat: 50 * time.Millisecond})
+	lookup := payloadGroupLookup{}
+	serve := func(_ context.Context, _ rpcserver.SessionCore, _ string, req *rpcpb.GetPayloadRequest) (*rpcpb.GetPayloadResponse, error) {
+		return &rpcpb.GetPayloadResponse{InferenceId: req.GetInferenceId(), ResponsePayload: []byte("response")}, nil
+	}
+	mux := rpcserver.NewMux(auth, rpcserver.NewSessionHandler(lookup), rpcserver.WithPayloadService(rpcserver.NewPayloadHandler(lookup, serve)))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/Attach") && e.attaches.Add(1) <= refusals {
+			http.Error(w, "slow down", http.StatusTooManyRequests)
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/Watch") {
+			select {
+			case e.watching <- struct{}{}:
+			default:
+			}
+		}
+		mux.ServeHTTP(w, r.WithContext(rpcserver.WithEscrowID(r.Context(), "escrow-1")))
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(auth.Close)
+
+	start := time.Now()
+	pc := transport.NewPeerConn(transport.PeerConnConfig{
+		BaseURL:      srv.URL,
+		HostAddress:  hostAddr,
+		Signer:       peer,
+		DirectMux:    true,
+		DoorEscrowID: "escrow-1",
+		WatchStale:   time.Minute,
+		Now:          func() time.Time { return start.Add(time.Duration(e.elapsed.Load())) },
+		Jitter:       func(d time.Duration) time.Duration { return d / 2 },
+		Sleep: func(ctx context.Context, d time.Duration) error {
+			if d == 0 {
+				return ctx.Err()
+			}
+			select {
+			case e.waiting <- struct{}{}:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			select {
+			case <-e.admit:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		},
+	})
+	t.Cleanup(pc.Close)
+	e.rpc = transport.NewRPCClient(transport.NewHTTPClient(srv.URL, "escrow-1", peer), pc, transport.ParseRPCEndpoints(transport.EndpointPayload))
+	pc.Start()
+	awaitSignal(t, e.waiting, "the wait after the first 429")
+	return e
+}
+
+func (e *attachRefusingExecutor) attachAgain(t *testing.T) {
+	t.Helper()
+	select {
+	case e.admit <- struct{}{}:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for the attach loop to take the end of its 429 wait")
+	}
+}
+
+func awaitSignal(t *testing.T, signal <-chan struct{}, what string) {
+	t.Helper()
+	select {
+	case <-signal:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for %s", what)
+	}
+}
+
+func setPayloadFetchHeaderTimeout(t *testing.T, timeout time.Duration) {
+	t.Helper()
+	prev := payloadFetchHeaderTimeout
+	payloadFetchHeaderTimeout = timeout
+	t.Cleanup(func() { payloadFetchHeaderTimeout = prev })
+}
+
+// Test flow:
+// 1. An executor answers Attach with a bare 429, so the first payload fetch times out waiting for the session.
+// 2. That fetch reports a rate limit, not an executor fault, with the 30s left of the Attach wait as Retry-After.
+// 3. When the executor accepts the Attach after the rate-limit wait, the retry returns the payload.
+// 4. When it answers 429 again, the retry is the last one and its error is an executor fault.
+func TestFetchSignedPayloads_AttachRateLimitedGetsOneRetryBeforeFault(t *testing.T) {
+	t.Cleanup(transport.ResetOutboundPeerReleaseForTest)
+	setPayloadRateLimitRetryDelay(t, time.Millisecond, time.Millisecond)
+	setPayloadFetchHeaderTimeout(t, 50*time.Millisecond)
+	fetch := func(ctx context.Context, e *attachRefusingExecutor) (*commonvalidation.PayloadResponse, error) {
+		return fetchSignedPayloads(ctx, nil, e.rpc, "http://unused", "path", "42", "val", 1, 10, "sig", 0)
+	}
+
+	t.Run("admitted on the retry", func(t *testing.T) {
+		executor := newAttachRefusingExecutor(t, 1)
+		var errs []error
+		resp, err := fetchPayloadsWithRateLimitRetry(context.Background(), faultReq(10), func(ctx context.Context) (*commonvalidation.PayloadResponse, error) {
+			if len(errs) == 1 {
+				executor.attachAgain(t)
+				awaitSignal(t, executor.watching, "the Watch of the admitted session")
+			}
+			resp, err := fetch(ctx, executor)
+			errs = append(errs, err)
+			return resp, err
+		})
+
+		require.NoError(t, err)
+		require.Equal(t, []byte("response"), resp.ResponsePayload)
+		require.Len(t, errs, 2)
+		require.ErrorIs(t, errs[0], ErrPayloadRateLimited)
+		require.NotErrorIs(t, errs[0], errExecutorPayloadFault)
+		require.Equal(t, 30*time.Second, transport.ConnectRetryAfter(errs[0]))
+	})
+
+	t.Run("rate limited on the retry too", func(t *testing.T) {
+		executor := newAttachRefusingExecutor(t, 2)
+		calls := 0
+		_, err := fetchPayloadsWithRateLimitRetry(context.Background(), faultReq(10), func(ctx context.Context) (*commonvalidation.PayloadResponse, error) {
+			calls++
+			if calls == 2 {
+				executor.attachAgain(t)
+				awaitSignal(t, executor.waiting, "the wait after the second 429")
+			}
+			return fetch(ctx, executor)
+		})
+
+		require.Equal(t, 2, calls, "one rate-limit wait, then no more")
+		require.Equal(t, int32(2), executor.attaches.Load())
+		require.ErrorIs(t, err, errPayloadRateLimitRetried)
+		require.ErrorIs(t, classifyPayloadFetchError(context.Background(), err), errExecutorPayloadFault)
+	})
+}
+
+// Test flow:
+// 1. An executor answers Attach with a bare 429, and the clock then moves on by each case's elapsed time.
+// 2. The Attach timeout error is a rate limit whose Retry-After is what is left of the 30s wait, rounded up to a second.
+func TestAttachTimeoutError_BehindRateLimitCarriesTheRemainingWait(t *testing.T) {
+	executor := newAttachRefusingExecutor(t, 1)
+	cases := []struct {
+		name    string
+		elapsed time.Duration
+		want    time.Duration
+	}{
+		{"nothing elapsed", 0, 30 * time.Second},
+		{"part of a second elapsed", 500 * time.Millisecond, 30 * time.Second},
+		{"ten seconds elapsed", 10 * time.Second, 20 * time.Second},
+		{"wait spent", time.Minute, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			executor.elapsed.Store(int64(tc.elapsed))
+
+			err := attachTimeoutError(executor.rpc, transport.ErrPeerPayloadUnanswered)
+
+			require.ErrorIs(t, err, ErrPayloadRateLimited)
+			require.NotErrorIs(t, err, errExecutorPayloadFault)
+			require.Equal(t, tc.want, transport.ConnectRetryAfter(err))
+		})
+	}
+}
+
+// Test flow:
+// 1. An executor accepts Attach, so no 429 is pending on the connection.
+// 2. The Attach timeout error is an executor fault and not a rate limit.
+func TestAttachTimeoutError_WithoutRateLimitIsExecutorFault(t *testing.T) {
+	rpc := newPayloadRPCClient(t, func(context.Context, rpcserver.SessionCore, string, *rpcpb.GetPayloadRequest) (*rpcpb.GetPayloadResponse, error) {
+		return nil, errors.New("not under test")
+	})
+
+	err := attachTimeoutError(rpc, transport.ErrPeerPayloadUnanswered)
+
+	require.ErrorIs(t, err, errExecutorPayloadFault)
+	require.NotErrorIs(t, err, ErrPayloadRateLimited)
 }
 
 func payloadRPCClient(v *Validator, url, addr, escrow string, epoch uint64) *transport.RPCClient {
