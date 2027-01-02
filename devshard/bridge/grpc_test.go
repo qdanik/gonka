@@ -1,7 +1,11 @@
 package bridge_test
 
 import (
+	"context"
+	"net"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"common/chain"
 	devshardpkg "devshard"
@@ -13,7 +17,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
+	"google.golang.org/grpc/test/bufconn"
 )
 
 func startGRPCBridge(t *testing.T) *bridge.GRPCBridge {
@@ -144,4 +151,36 @@ func TestGRPCBridge_VerifyWarmKey(t *testing.T) {
 	ok, err = b.VerifyWarmKey("gonka1unknown000000000000000000000000000", host)
 	require.NoError(t, err)
 	assert.False(t, ok)
+}
+
+func TestGRPCBridge_GetEscrow_GivesUpOnSilentNode(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		lis := bufconn.Listen(1 << 16)
+		srv := grpc.NewServer(grpc.UnknownServiceHandler(func(_ any, stream grpc.ServerStream) error {
+			<-stream.Context().Done()
+			return stream.Context().Err()
+		}))
+		go func() { _ = srv.Serve(lis) }()
+		t.Cleanup(srv.Stop)
+		conn, err := grpc.NewClient("passthrough:///bufnet",
+			grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return lis.DialContext(ctx) }),
+			grpc.WithTransportCredentials(insecure.NewCredentials()))
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = conn.Close() })
+		b := bridge.NewGRPCBridge(chain.NewFromConn(conn))
+
+		got := make(chan error, 1)
+		go func() {
+			_, err := b.GetEscrow("1")
+			got <- err
+		}()
+
+		select {
+		case err := <-got:
+			require.ErrorIs(t, err, bridge.ErrChainUnavailable)
+			require.Equal(t, codes.DeadlineExceeded, status.Code(err))
+		case <-time.After(time.Minute):
+			t.Fatal("GetEscrow did not return within one minute on a silent node")
+		}
+	})
 }

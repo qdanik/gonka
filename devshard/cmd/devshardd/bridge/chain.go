@@ -19,6 +19,8 @@ import (
 // caller forever.
 const hostInfoQueryTimeout = 10 * time.Second
 
+const escrowQueryTimeout = 10 * time.Second
+
 // Submitter broadcasts dispute state to the chain.
 // Implemented by the wiring layer (e.g. common/chain/tx.Manager).
 type Submitter interface {
@@ -130,7 +132,9 @@ func (b *ChainBridge) GetEscrow(escrowID string) (*bridge.EscrowInfo, error) {
 		return nil, err
 	}
 
-	resp, err := b.client.InferenceQueryClient().DevshardEscrow(context.Background(),
+	ctx, cancel := context.WithTimeout(context.Background(), escrowQueryTimeout)
+	defer cancel()
+	resp, err := b.client.InferenceQueryClient().DevshardEscrow(ctx,
 		&inferencetypes.QueryGetDevshardEscrowRequest{Id: id})
 	if err != nil {
 		return nil, bridge.ClassifyQueryError(fmt.Errorf("DevshardEscrow %s: %w", escrowID, err))

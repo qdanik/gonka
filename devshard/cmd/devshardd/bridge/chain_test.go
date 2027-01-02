@@ -3,12 +3,18 @@ package bridge_test
 import (
 	"context"
 	"errors"
+	"net"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
+	"google.golang.org/grpc/test/bufconn"
 
 	"common/chain"
 	shardbridge "devshard/bridge"
@@ -143,4 +149,36 @@ func TestChainBridge_GetModelSource_ReadsModelSnapshot(t *testing.T) {
 	require.Error(t, err)
 	_, err = chainBridge.GetValidationThreshold(99, "test-model")
 	require.Error(t, err)
+}
+
+func TestChainBridge_GetEscrow_GivesUpOnSilentNode(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		lis := bufconn.Listen(1 << 16)
+		srv := grpc.NewServer(grpc.UnknownServiceHandler(func(_ any, stream grpc.ServerStream) error {
+			<-stream.Context().Done()
+			return stream.Context().Err()
+		}))
+		go func() { _ = srv.Serve(lis) }()
+		t.Cleanup(srv.Stop)
+		conn, err := grpc.NewClient("passthrough:///bufnet",
+			grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return lis.DialContext(ctx) }),
+			grpc.WithTransportCredentials(insecure.NewCredentials()))
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = conn.Close() })
+		b := bridge.NewChainBridge(chain.NewFromConn(conn), nil)
+
+		got := make(chan error, 1)
+		go func() {
+			_, err := b.GetEscrow("1")
+			got <- err
+		}()
+
+		select {
+		case err := <-got:
+			require.ErrorIs(t, err, shardbridge.ErrChainUnavailable)
+			require.Equal(t, codes.DeadlineExceeded, status.Code(err))
+		case <-time.After(time.Minute):
+			t.Fatal("GetEscrow did not return within one minute on a silent node")
+		}
+	})
 }

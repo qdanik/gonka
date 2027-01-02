@@ -18,6 +18,8 @@ import (
 // caller forever.
 const hostInfoQueryTimeout = 10 * time.Second
 
+const escrowQueryTimeout = 10 * time.Second
+
 // GRPCBridge implements MainnetBridge query methods via common/chain gRPC.
 // Notification and action methods return ErrNotImplemented. Its warm-key
 // answers come from the chain's warm-key log through a copy shared by every
@@ -85,7 +87,9 @@ func (b *GRPCBridge) GetEscrow(escrowID string) (*EscrowInfo, error) {
 		return nil, err
 	}
 
-	resp, err := b.client.InferenceQueryClient().DevshardEscrow(context.Background(),
+	ctx, cancel := context.WithTimeout(context.Background(), escrowQueryTimeout)
+	defer cancel()
+	resp, err := b.client.InferenceQueryClient().DevshardEscrow(ctx,
 		&inferencetypes.QueryGetDevshardEscrowRequest{Id: id})
 	if err != nil {
 		return nil, ClassifyQueryError(fmt.Errorf("DevshardEscrow %s: %w", escrowID, err))
